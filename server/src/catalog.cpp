@@ -3536,6 +3536,87 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     if (formation_equip_refine_cost_num_ == 0) {
       formation_equip_refine_cost_num_ = 5;
     }
+    // 巨化 (PM_LayerMainAlphaGerEnormous::refreshGerInfo reads these from
+    // commonconfig; the server enforces enormous_max_level = 150).
+    const uint32_t enormous_max_level = config_u32("enormous_max_level");
+    if (enormous_max_level != 0) enormous_max_level_ = enormous_max_level;
+  }
+
+  {
+    const TsvTable enormous_exp =
+        ParseTsv(ReadFile(decoded_dir + "/xml/alphager_enormous/enormous_exp"));
+    const int exp_level_col = enormous_exp.ColumnIndex("level");
+    const int exp_value_col = enormous_exp.ColumnIndex("exp");
+    if (exp_level_col >= 0 && exp_value_col >= 0) {
+      for (const std::vector<std::string>& row : enormous_exp.rows) {
+        if (row.size() <= static_cast<size_t>(std::max(exp_level_col,
+                                                       exp_value_col))) {
+          continue;
+        }
+        const std::string& raw_level = row[static_cast<size_t>(exp_level_col)];
+        const std::string& raw_exp = row[static_cast<size_t>(exp_value_col)];
+        if (raw_level.empty() || raw_exp.empty() ||
+            !std::all_of(raw_level.begin(), raw_level.end(),
+                         [](unsigned char c) { return std::isdigit(c) != 0; }) ||
+            !std::all_of(raw_exp.begin(), raw_exp.end(),
+                         [](unsigned char c) { return std::isdigit(c) != 0; })) {
+          continue;
+        }
+        const uint32_t level =
+            static_cast<uint32_t>(std::strtoul(raw_level.c_str(), nullptr, 10));
+        const uint64_t exp = std::strtoull(raw_exp.c_str(), nullptr, 10);
+        if (level == 0) continue;
+        enormous_exp_by_level_[level] = exp;
+      }
+    }
+
+    const TsvTable enormous_materials = ParseTsv(
+        ReadFile(decoded_dir + "/xml/alphager_enormous/enormous_materials"));
+    const int material_id_col = enormous_materials.ColumnIndex("id");
+    const int material_ger_col = enormous_materials.ColumnIndex("ger_typeid");
+    const int material_item_col =
+        enormous_materials.ColumnIndex("materials");
+    const int material_exp_col = enormous_materials.ColumnIndex("exp");
+    if (material_id_col >= 0 && material_ger_col >= 0 &&
+        material_item_col >= 0 && material_exp_col >= 0) {
+      const int max_col = std::max(
+          std::max(material_id_col, material_ger_col), material_item_col);
+      const int max_col_all = std::max(max_col, material_exp_col);
+      for (const std::vector<std::string>& row : enormous_materials.rows) {
+        if (row.size() <= static_cast<size_t>(max_col_all)) continue;
+        auto cell = [&row](int col) -> std::string {
+          return row[static_cast<size_t>(col)];
+        };
+        const std::string raw_id = cell(material_id_col);
+        const std::string raw_ger = cell(material_ger_col);
+        const std::string raw_item = cell(material_item_col);
+        const std::string raw_exp = cell(material_exp_col);
+        auto numeric = [](const std::string& raw) {
+          return !raw.empty() &&
+                 std::all_of(raw.begin(), raw.end(), [](unsigned char c) {
+                   return std::isdigit(c) != 0;
+                 });
+        };
+        if (!numeric(raw_ger) || !numeric(raw_item) || !numeric(raw_exp)) {
+          continue;
+        }
+        EnormousMaterialProto proto;
+        proto.id = numeric(raw_id)
+                       ? static_cast<uint32_t>(
+                             std::strtoul(raw_id.c_str(), nullptr, 10))
+                       : 0;
+        proto.ger_type_id = static_cast<uint32_t>(
+            std::strtoul(raw_ger.c_str(), nullptr, 10));
+        proto.material_item_id = static_cast<uint32_t>(
+            std::strtoul(raw_item.c_str(), nullptr, 10));
+        proto.exp = std::strtoull(raw_exp.c_str(), nullptr, 10);
+        if (proto.ger_type_id == 0 || proto.material_item_id == 0 ||
+            proto.exp == 0) {
+          continue;
+        }
+        enormous_materials_by_item_[proto.material_item_id] = proto;
+      }
+    }
   }
 
   for (const StageProto& stage : stages_) {
@@ -3553,6 +3634,10 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
   std::printf("[catalog] %zu z-equip upgrade rows, refine cost item=%u x%u\n",
               z_equip_upgrades_.size(), z_equip_refine_cost_item_,
               z_equip_refine_cost_num_);
+  std::printf("[catalog] %zu enormous exp rows, %zu enormous materials, "
+              "max level=%u\n",
+              enormous_exp_by_level_.size(),
+              enormous_materials_by_item_.size(), enormous_max_level_);
   std::printf("[catalog] %zu formation-equip slots, %zu attr pools, "
               "refine cost item=%u x%u\n",
               formation_equip_slots_.size(), formation_equip_pools_.size(),

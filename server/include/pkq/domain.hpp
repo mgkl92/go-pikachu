@@ -33,6 +33,12 @@ struct Ger {
   // Both are persisted as text on the `ger` row.
   std::array<uint16_t, 5> awake_skill_ids{};
   std::array<std::vector<uint16_t>, 5> reset_awake_skill_ids;
+  // 巨化 (M41 slice 30, schema v72): GerData+0x1b8 enormousExp,
+  // +0x1c0 enormousLevel and +0x1c4 enormousSkin. Only 8-star super spirits
+  // level it up, but the three wire fields ride on every copyAlphaData row.
+  uint64_t enormous_exp = 0;
+  uint32_t enormous_level = 0;
+  uint8_t enormous_skin = 0;
 };
 
 struct ItemStack {

@@ -611,6 +611,8 @@ int SelfTest() {
          "cs_alphaGer_up_fight reply is 0x48B2");
   expect(pkq::ResponseCommandFor(0x48B3) == 0x48B4,
          "cs_alphaGer_down_fight reply is 0x48B4");
+  expect(pkq::ResponseCommandFor(0x48C7) == 0x48C8,
+         "cs_alphaGer_up_enormous_exp reply is 0x48C8");
   expect(pkq::ResponseCommandFor(0x4011) == 0x4012,
          "cs_maintask_info reply is 0x4012");
   expect(pkq::ResponseCommandFor(0x4013) == 0x4014,

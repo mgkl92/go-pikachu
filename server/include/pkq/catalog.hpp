@@ -731,6 +731,22 @@ struct AlphaGerComposeProto {
   uint16_t target = 0;
 };
 
+// `xml/alphager_enormous/enormous_exp` row (PM_AlphaGerManager): the cumulative
+// exp needed to reach `level` (1..150).
+struct EnormousExpProto {
+  uint32_t level = 0;
+  uint64_t exp = 0;
+};
+
+// `xml/alphager_enormous/enormous_materials` row: one material item and the
+// enormous exp it contributes for one super spirit type.
+struct EnormousMaterialProto {
+  uint32_t id = 0;
+  uint32_t ger_type_id = 0;
+  uint32_t material_item_id = 0;
+  uint64_t exp = 0;
+};
+
 // The six task lists `sc_task_get_info` (0x4E88) carries, in wire order. The
 // values are `xml/task`'s own `type` column, which is the same enum
 // PM_TaskSystemInterface::getTaskCountByType @0x1bfa954 and
@@ -1812,6 +1828,29 @@ class Catalog {
     }
     return nullptr;
   }
+  // 巨化 (PM_AlphaGerManager 0x48C7): enormous exp ladder, material table and
+  // commonconfig enormous_max_level.
+  [[nodiscard]] uint32_t EnormousMaxLevel() const {
+    return enormous_max_level_;
+  }
+  [[nodiscard]] const EnormousMaterialProto* FindEnormousMaterial(
+      uint32_t item_id) const {
+    const auto it = enormous_materials_by_item_.find(item_id);
+    return it == enormous_materials_by_item_.end() ? nullptr : &it->second;
+  }
+  [[nodiscard]] uint64_t EnormousExpForLevel(uint32_t level) const {
+    const auto it = enormous_exp_by_level_.find(level);
+    return it == enormous_exp_by_level_.end() ? 0 : it->second;
+  }
+  [[nodiscard]] uint32_t EnormousLevelForExp(uint64_t exp) const {
+    uint32_t level = 0;
+    for (uint32_t i = 1; i <= enormous_max_level_; ++i) {
+      const auto it = enormous_exp_by_level_.find(i);
+      if (it == enormous_exp_by_level_.end() || exp < it->second) break;
+      level = i;
+    }
+    return level;
+  }
   // Target star / item category pools used by random combine: the item types
   // of each `RandomCombine` category, and every catalog item of a star in that
   // category (table order). Category 1 (Monster) is handled against spirits.
@@ -2208,6 +2247,10 @@ class Catalog {
   std::unordered_map<uint16_t, const CombineMegaProto*> mega_by_result_;
   std::vector<MirrorRangeProto> mirror_ranges_;
   std::vector<AlphaGerComposeProto> alpha_ger_composes_;
+  std::unordered_map<uint32_t, uint64_t> enormous_exp_by_level_;
+  std::unordered_map<uint32_t, EnormousMaterialProto>
+      enormous_materials_by_item_;
+  uint32_t enormous_max_level_ = 150;
   std::unordered_map<uint16_t, TrainerZEquipComposeProto> trainer_z_compose_index_;
   std::unordered_map<uint16_t, TrainerZEquipComposeProto> trainer_z_compose_by_need_;
   std::vector<ZEquipUpgradeProto> z_equip_upgrades_;

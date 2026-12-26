@@ -335,9 +335,17 @@ CMD_ALPHA_GER_UP_FIGHT = 0x48B1
 SC_ALPHA_GER_UP_FIGHT = 0x48B2
 CMD_ALPHA_GER_DOWN_FIGHT = 0x48B3
 SC_ALPHA_GER_DOWN_FIGHT = 0x48B4
+SC_ALPHA_GER_UPDATE = 0x48B0    # TK_GerManager::sc_alphaGer_update push
+CMD_ALPHA_GER_UP_ENORMOUS_EXP = 0x48C7
+SC_ALPHA_GER_UP_ENORMOUS_EXP = 0x48C8
 ALPHA_GER_TYPE = 38010          # 8-star super spirit in xml/supergeneral
 ALPHA_GER_ATTR_ATTACK = 101     # copyAlphaData online attr 0x65
 ALPHA_GER_ATTR_HP = 102         # copyAlphaData online attr 0x66
+ALPHA_GER_ENORMOUS_MATERIAL_500 = 33115   # 38010 low material (+500 exp)
+ALPHA_GER_ENORMOUS_MATERIAL_10000 = 33117  # 38010 high material (+10000 exp)
+ALPHA_GER_ENORMOUS_WRONG_MATERIAL = 33118  # belongs to 38020
+ALPHA_GER_ENORMOUS_MAX_LEVEL = 150
+ALPHA_GER_ENORMOUS_MAX_EXP = 20232050
 # cs_ger_intelligence_up_preview (0x2902) is {u64 gerUID}; 0x2903 must echo it.
 CMD_GER_INTELLIGENCE_PREVIEW = 0x2902
 # 批 0 成长确认：升级 0x28B6 -> 0x28B7、升星 0x28B8 -> 0x28B9.
@@ -2106,6 +2114,8 @@ triggered it, which is why call() can just buffer whatever is not its own
         reply_cmd = {0x28A1: 0x28BB,
                      # Alpha-spirit bag list 0x48a9 answers 0x48ab (+2).
                      CMD_ALPHA_GER_BAG_LIST: SC_ALPHA_GER_BAG_LIST,
+                     CMD_ALPHA_GER_UP_ENORMOUS_EXP:
+                         SC_ALPHA_GER_UP_ENORMOUS_EXP,
                      CMD_GER_BOOK_INFO: 0x5AA3,
                      CMD_GER_BOOK_RANK: 0x5AA6,
                      CMD_GER_BOOK_TASK: 0x5AA9,
@@ -2239,7 +2249,9 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # count pushes ride behind study/undo replies.
                                0x2799,
                                # M53 HomeBoss claim pushes refreshed 0x3D56.
-                               SC_HOMEBOSS_INFO):
+                               SC_HOMEBOSS_INFO,
+                               # M41 Alpha 巨化推精灵更新 0x48B0.
+                               SC_ALPHA_GER_UPDATE):
             if response.cmd == reply_cmd:
                 break
             self.pushes.append(response)
@@ -3413,6 +3425,24 @@ def all_ger_records(client: "Client") -> list[dict]:
     return rows
 
 
+def read_alpha_ger_data(r: "Reader") -> dict:
+    """One GerData::copyAlphaData body after its u64 gerUID."""
+    return {
+        "type_id": r.u16(),
+        "quality": r.u16(),
+        "level": r.u16(),
+        "fight_power": r.u128(),
+        "exp": r.u64(),
+        "skin_id": r.u32(),
+        "online_attrs": [(r.u16(), r.u64()) for _ in range(r.u16())],
+        "break_level": r.u16(),
+        "extra_attrs": [(r.u16(), r.u64()) for _ in range(r.u16())],
+        "enormous_exp": r.u64(),
+        "enormous_level": r.u32(),
+        "enormous_skin": r.u8(),
+    }
+
+
 def alpha_ger_bag_list(client: "Client") -> tuple[list[dict], bool]:
     """cs_alphaGer_bagList 0x48A9 -> 0x48AB (GerData::copyAlphaData rows)."""
     reply = client.call(CMD_ALPHA_GER_BAG_LIST)
@@ -3420,21 +3450,8 @@ def alpha_ger_bag_list(client: "Client") -> tuple[list[dict], bool]:
     r = Reader(reply.payload)
     rows = []
     for _ in range(r.u16()):
-        row = {
-            "ger_id": r.u64(),
-            "type_id": r.u16(),
-            "quality": r.u16(),
-            "level": r.u16(),
-            "fight_power": r.u128(),
-            "exp": r.u64(),
-            "skin_id": r.u32(),
-            "online_attrs": [(r.u16(), r.u64()) for _ in range(r.u16())],
-            "break_level": r.u16(),
-            "extra_attrs": [(r.u16(), r.u64()) for _ in range(r.u16())],
-            "enormous_exp": r.u64(),
-            "enormous_level": r.u32(),
-            "enormous_skin": r.u8(),
-        }
+        row = {"ger_id": r.u64()}
+        row.update(read_alpha_ger_data(r))
         rows.append(row)
     return rows, r.pos == len(r.data)
 
@@ -3471,6 +3488,36 @@ def alpha_ger_down_fight(client: "Client", ger_uid: int, mode: int = 1
     r = Reader(reply.payload)
     status, uid, out_mode = r.u8(), r.u64(), r.u8()
     return status, uid, out_mode, r.pos == len(r.data)
+
+
+def alpha_ger_up_enormous_exp(client: "Client", ger_uid: int,
+                               material_id: int, count: int
+                               ) -> tuple[int, int, dict | None, bool]:
+    """cs_alphaGer_up_enormous_exp 0x48C7 -> 0x48C8.
+
+    Returns (echoed gerUID, status, 0x48B0 update row or None, reply_exact).
+    Leaves the pre-push frames in client.pushes for callers to inspect.
+    """
+    client.pushes.clear()
+    reply = client.call(CMD_ALPHA_GER_UP_ENORMOUS_EXP,
+                        struct.pack(">QHH", ger_uid, material_id, count))
+    assert reply.cmd == SC_ALPHA_GER_UP_ENORMOUS_EXP, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out_uid, status = r.u64(), r.u8()
+    done = r.pos == len(r.data)
+    update_row = None
+    for frame in client.pushes:
+        if frame.cmd != SC_ALPHA_GER_UPDATE:
+            continue
+        ur = Reader(frame.payload)
+        assert ur.u8() == 1, "sc_alphaGer_update status must be 1"
+        uid = ur.u64()
+        row = {"ger_id": uid}
+        row.update(read_alpha_ger_data(ur))
+        assert ur.pos == len(ur.data), (
+            f"sc_alphaGer_update left {len(ur.data) - ur.pos} bytes")
+        update_row = row
+    return out_uid, status, update_row, done
 
 
 def pvppoint_push(client: "Client") -> int | None:
@@ -17587,6 +17634,134 @@ def run(port: int, account: str) -> bool:
         f"up2={ag_up2} rows1={ag_rows1} move1={ag_move1} rows2={ag_rows2} "
         f"down={ag_down} rows3={ag_rows3} again={ag_down_again}")
     ag.close()
+
+    # 32. M41 切片 30: Alpha 巨化经验 (PM_AlphaGerManager
+    # 0x48c7 cs_alphaGer_up_enormous_exp -> 0x48c8, pre-push 0x48b0).
+    ax = login_extra(account + "agx")
+    ax_records = all_ger_records(ax)
+    ax_starter_uid = ax_records[0]["ger_id"]
+    ax_draw = mail_draw(ax, mail_grant(ax, MAIL_BOX, MAIL_TID,
+                                       "agx alpha ger", 0, 0,
+                                       ALPHA_GER_TYPE, 1))
+    ax_alpha = next(g for g in all_ger_records(ax)
+                    if g["type_id"] == ALPHA_GER_TYPE)
+    ax_uid = ax_alpha["ger_id"]
+    ax_m1 = mail_draw(ax, mail_grant(
+        ax, MAIL_BOX, MAIL_TID, "agx low material",
+        ALPHA_GER_ENORMOUS_MATERIAL_500, 3))
+    ax_bag_before = dict(bag_items(ax))
+    ax_unknown = alpha_ger_up_enormous_exp(ax, 9999,
+                                           ALPHA_GER_ENORMOUS_MATERIAL_500, 1)
+    ax_non_alpha = alpha_ger_up_enormous_exp(
+        ax, ax_starter_uid, ALPHA_GER_ENORMOUS_MATERIAL_500, 1)
+    ax_nocfg = alpha_ger_up_enormous_exp(ax, ax_uid, 9999, 1)
+    ax_wrong = alpha_ger_up_enormous_exp(
+        ax, ax_uid, ALPHA_GER_ENORMOUS_WRONG_MATERIAL, 1)
+    ax_short = alpha_ger_up_enormous_exp(
+        ax, ax_uid, ALPHA_GER_ENORMOUS_MATERIAL_500, 99)
+    ax_zero = alpha_ger_up_enormous_exp(
+        ax, ax_uid, ALPHA_GER_ENORMOUS_MATERIAL_500, 0)
+    ax_bag_rej = dict(bag_items(ax))
+    ax_bag0, ax_bag0_done = alpha_ger_bag_list(ax)
+    ax_row0 = ax_bag0[0] if ax_bag0 else {}
+    failures += not step(
+        "M41 cs_alphaGer_up_enormous_exp 0x48c7 refuses unknown/non-alpha/"
+        "unknown-material/mismatched/zero/short with 1/1/2/4/5/5 and no "
+        "0x48b0 or inventory change",
+        ax_draw == 1 and ax_m1 == 1
+        and ax_unknown == (9999, 1, None, True)
+        and ax_non_alpha == (ax_starter_uid, 1, None, True)
+        and ax_nocfg == (ax_uid, 2, None, True)
+        and ax_wrong == (ax_uid, 4, None, True)
+        and ax_short == (ax_uid, 5, None, True)
+        and ax_zero == (ax_uid, 5, None, True)
+        and ax_bag_before.get(ALPHA_GER_ENORMOUS_MATERIAL_500) == 3
+        and ax_bag_rej == ax_bag_before
+        and ax_bag0_done and len(ax_bag0) == 1
+        and ax_row0.get("ger_id") == ax_uid
+        and ax_row0.get("enormous_exp") == 0
+        and ax_row0.get("enormous_level") == 0,
+        f"draw={ax_draw} m1={ax_m1} unknown={ax_unknown} "
+        f"non_alpha={ax_non_alpha} nocfg={ax_nocfg} wrong={ax_wrong} "
+        f"short={ax_short} zero={ax_zero} bag={ax_bag_rej} row0={ax_row0}")
+
+    ax_s1 = alpha_ger_up_enormous_exp(
+        ax, ax_uid, ALPHA_GER_ENORMOUS_MATERIAL_500, 2)
+    ax_s1_frames = [f.cmd for f in ax.pushes]
+    ax_bag1 = dict(bag_items(ax))
+    ax_bag_list1, ax_bag_list1_done = alpha_ger_bag_list(ax)
+    ax_row1 = ax_bag_list1[0] if ax_bag_list1 else {}
+    ax_attr1 = alpha_ger_attr(ax, ax_uid, 1)
+    ax_attr_rows = [(ALPHA_GER_ATTR_ATTACK, ax_alpha["attack"]),
+                    (ALPHA_GER_ATTR_HP, ax_alpha["hp"])]
+    ax_upd1 = ax_s1[2] or {}
+    failures += not step(
+        "M41 cs_alphaGer_up_enormous_exp consumes 2x33115 for 1000 exp, "
+        "pre-pushes 0x48b0 with level 2 and updates both bag and snapshot",
+        ax_s1[0] == ax_uid and ax_s1[1] == 0 and ax_s1[3]
+        and ax_upd1.get("ger_id") == ax_uid
+        and ax_upd1.get("enormous_exp") == 1000
+        and ax_upd1.get("enormous_level") == 2
+        and ax_upd1.get("enormous_skin") == 0
+        and SC_ALPHA_GER_UPDATE in ax_s1_frames
+        and 0x2976 in ax_s1_frames
+        and ax_bag1.get(ALPHA_GER_ENORMOUS_MATERIAL_500) == 1
+        and ax_bag_list1_done and len(ax_bag_list1) == 1
+        and ax_row1.get("enormous_exp") == 1000
+        and ax_row1.get("enormous_level") == 2
+        and ax_row1.get("online_attrs") == ax_attr_rows
+        and ax_attr1 == (ax_uid, 1, ax_attr_rows, True),
+        f"res={ax_s1} frames={[hex(c) for c in ax_s1_frames]} upd={ax_upd1} "
+        f"bag={ax_bag1} row={ax_row1} attr={ax_attr1}")
+
+    ax_s2 = alpha_ger_up_enormous_exp(
+        ax, ax_uid, ALPHA_GER_ENORMOUS_MATERIAL_500, 1)
+    ax_s2_frames = [f.cmd for f in ax.pushes]
+    ax_bag2 = dict(bag_items(ax))
+    ax_bag_list2, ax_bag_list2_done = alpha_ger_bag_list(ax)
+    ax_row2 = ax_bag_list2[0] if ax_bag_list2 else {}
+    ax_m2 = mail_draw(ax, mail_grant(
+        ax, MAIL_BOX, MAIL_TID, "agx high material",
+        ALPHA_GER_ENORMOUS_MATERIAL_10000, 2024))
+    ax_s3 = alpha_ger_up_enormous_exp(
+        ax, ax_uid, ALPHA_GER_ENORMOUS_MATERIAL_10000, 2024)
+    ax_s3_frames = [f.cmd for f in ax.pushes]
+    ax_bag3 = dict(bag_items(ax))
+    ax_bag_list3, ax_bag_list3_done = alpha_ger_bag_list(ax)
+    ax_row3 = ax_bag_list3[0] if ax_bag_list3 else {}
+    ax_max = alpha_ger_up_enormous_exp(
+        ax, ax_uid, ALPHA_GER_ENORMOUS_MATERIAL_10000, 1)
+    ax_upd2 = ax_s2[2] or {}
+    ax_upd3 = ax_s3[2] or {}
+    failures += not step(
+        "M41 enormous exp consumes the last 33115 to 1500/level 2 with "
+        "0x297b removal, then caps 2024x33117 at exp 20232050/level 150 and "
+        "refuses further upgrades with status 3",
+        ax_s2[0] == ax_uid and ax_s2[1] == 0 and ax_s2[3]
+        and ax_upd2.get("enormous_exp") == 1500
+        and ax_upd2.get("enormous_level") == 2
+        and SC_ALPHA_GER_UPDATE in ax_s2_frames
+        and 0x297B in ax_s2_frames
+        and ALPHA_GER_ENORMOUS_MATERIAL_500 not in ax_bag2
+        and ax_bag_list2_done and len(ax_bag_list2) == 1
+        and ax_row2.get("enormous_exp") == 1500
+        and ax_row2.get("enormous_level") == 2
+        and ax_m2 == 1
+        and ax_s3[0] == ax_uid and ax_s3[1] == 0 and ax_s3[3]
+        and ax_upd3.get("enormous_exp") == ALPHA_GER_ENORMOUS_MAX_EXP
+        and ax_upd3.get("enormous_level") == ALPHA_GER_ENORMOUS_MAX_LEVEL
+        and SC_ALPHA_GER_UPDATE in ax_s3_frames
+        and 0x297B in ax_s3_frames
+        and ALPHA_GER_ENORMOUS_MATERIAL_10000 not in ax_bag3
+        and ax_bag_list3_done and len(ax_bag_list3) == 1
+        and ax_row3.get("enormous_exp") == ALPHA_GER_ENORMOUS_MAX_EXP
+        and ax_row3.get("enormous_level") == ALPHA_GER_ENORMOUS_MAX_LEVEL
+        and ax_max == (ax_uid, 3, None, True),
+        f"s2={ax_s2} upd2={ax_upd2} frames2={[hex(c) for c in ax_s2_frames]} "
+        f"bag2={ax_bag2} row2={ax_row2} m2={ax_m2} s3={ax_s3} upd3={ax_upd3} "
+        f"frames3={[hex(c) for c in ax_s3_frames]} bag3={ax_bag3} "
+        f"row3={ax_row3} max={ax_max}")
+    ax.close()
 
     viewer.close()
     client.close()

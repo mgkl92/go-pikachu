@@ -197,6 +197,21 @@ inline constexpr uint8_t kAlphaGerDownFightNotFielded = 2;
 inline constexpr uint8_t kAlphaGerDownFightFailed = 3;
 inline constexpr uint16_t kAlphaGerAttrAttack = 101;
 inline constexpr uint16_t kAlphaGerAttrHp = 102;
+//   cs_alphaGer_up_enormous_exp 0x48C7 {u64 gerUID, u16 materialTID, u16 count}
+//       -> 0x48C8 {u64 gerUID, u8 status}; on success the server pre-pushes
+//       0x48B0 {u8 1, u64 gerUID + copyAlphaData body} plus item count frames.
+//   0x48B0 is a push only (PM_AlphaGerManager::sc_alphaGer_update is an empty
+//   shell; TK_GerManager::sc_alphaGer_update parses it), so it has no request.
+inline constexpr uint16_t kScAlphaGerUpdate = 0x48B0;
+inline constexpr uint16_t kCmdAlphaGerUpEnormousExp = 0x48C7;
+inline constexpr uint16_t kScAlphaGerUpEnormousExp = 0x48C8;
+inline constexpr uint8_t kAlphaGerUpEnormousOk = 0;
+inline constexpr uint8_t kAlphaGerUpEnormousNoGer = 1;
+inline constexpr uint8_t kAlphaGerUpEnormousNoConfig = 2;
+inline constexpr uint8_t kAlphaGerUpEnormousMaxLevel = 3;
+inline constexpr uint8_t kAlphaGerUpEnormousMismatch = 4;
+inline constexpr uint8_t kAlphaGerUpEnormousNoMaterial = 5;
+inline constexpr uint8_t kAlphaGerUpEnormousFailed = 6;
 // cs_ger_sell (0x28AE) sends {u16 count, count x u64 gerUID}; 0x28AF answers
 // {u8 status, [u16 n, n x {u8 kind=2, u16 typeID, u32 count}]}.
 inline constexpr uint16_t kCmdGerSell = 0x28AE;   // -> 0x28AF
@@ -3514,6 +3529,8 @@ class World {
   void OnAlphaGerAttr(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnAlphaGerUpFight(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnAlphaGerDownFight(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnAlphaGerUpEnormousExp(SessionState* session, SerBuffer* in,
+                               SerBuffer* out);
   void OnGerLieuPosList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerLieuInfoList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnFormationEffect(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -4015,6 +4032,8 @@ class World {
   // 8-star alpha-spirit record for TK_GerManager::sc_alphaGer_bagList
   // (u64 uid + GerData::copyAlphaData with param_2=true).
   void WriteGerAlphaSnapshot(const Role& role, const Ger& ger, SerBuffer* out);
+  // The copyAlphaData body after the u64 uid (shared by bagList and 0x48B0).
+  void WriteGerAlphaData(const Role& role, const Ger& ger, SerBuffer* out);
   // Alpha online-attribute rows shared by copyAlphaData and cs_alphaGer_attr:
   // u16 count followed by (u16 serverAttr, u64 value) pairs.
   void WriteGerAlphaAttrs(const Role& role, const Ger& ger, SerBuffer* out);

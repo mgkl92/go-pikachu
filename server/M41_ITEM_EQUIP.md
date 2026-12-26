@@ -1,6 +1,6 @@
-# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装、装备兑换、技能宝石合成、技能宝石批量合成、飞机装备加载、专属装备升级、日常奖励面板与阵型装备洗炼（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2` / `0x5462` / `0x5471` / `0x5B09` / `0x27A0` / `0x2985` / `0x2AF9` / `0x2AFD` / `0x46B7` / `0x46B9` / `0x46BA`）
+# M41 ItemManager 装备升/降装、强化、附魔、升星、升品、传奇锻造、完美精炼、传奇锻造进阶、神赐锻造、符文精炼升品、符文传奇锻造、粉色装备升品、符石吞噬、宝物精炼、装备退化、一键换装、装备兑换、技能宝石合成、技能宝石批量合成、飞机装备加载、专属装备升级、日常奖励面板、阵型装备洗炼与 Alpha 巨化经验（`0x2971` / `0x2973` / `0x297C` / `0x297E` / `0x29AB` / `0x299F` / `0x5B0F` / `0x2981` / `0x29AE` / `0x29A6` / `0x29B0` / `0x29B8` / `0x29A8` / `0x29B2` / `0x29B6` / `0x2992` / `0x2989` / `0x29A4` / `0x2990` / `0x29A2` / `0x5462` / `0x5471` / `0x5B09` / `0x27A0` / `0x2985` / `0x2AF9` / `0x2AFD` / `0x46B7` / `0x46B9` / `0x46BA` / `0x48C7`）
 
-> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成 + 切片 21 技能宝石批量合成 + 切片 22 飞机装备加载 + 切片 23 专属装备标记/升级 + 切片 24 日常奖励面板 + 切片 25 Z 纯晶升阶/精炼 + 切片 26 阵型装备洗炼均已完成协议级 + 持久化断言**；
+> 状态：**切片 1 升/降装 + 切片 2 单次强化 + 切片 3 一键强化 + 切片 4 精灵一键强化 + 切片 5 装备附魔 + 切片 6 粉色装备升星 + 切片 7 装备升品 + 切片 8 传奇锻造 + 切片 9 完美精炼 + 切片 10 传奇锻造进阶 + 切片 11 神赐锻造 + 切片 12 符文精炼升品 + 切片 13 符文传奇锻造 + 切片 14 粉色装备升品 + 切片 15 符石吞噬 + 切片 16 宝物精炼 + 切片 17 装备退化 + 切片 18 一键换装 + 切片 19 装备兑换 + 切片 20 技能宝石合成 + 切片 21 技能宝石批量合成 + 切片 22 飞机装备加载 + 切片 23 专属装备标记/升级 + 切片 24 日常奖励面板 + 切片 25 Z 纯晶升阶/精炼 + 切片 26 阵型装备洗炼 + 切片 30 Alpha 巨化经验均已完成协议级 + 持久化断言**；
 > 切片 1 另完成 arm64 原 UI 验收（2026-12-21）。
 > 切片 1 新增 schema v52（`item_equip` 表 + v51→v52 迁移补种），两条 STUB 改为真实 handler：
 > `cs_item_down_equip 0x2971 → 0x2972`、`cs_item_up_equip 0x2973 → 0x2974`。
@@ -53,12 +53,15 @@
 > 见 §33。
 > 切片 29 无 schema/代码改动，完成 `cs_alphaGer_level_up 0x48B5` 反编译/入口取证并冻结
 > （静态 callers=0，客户端无请求构造点，应答仅写未消费字段；见 §34）。
-> 当前断言基线：`vertical_slice` **528 PASS**、`persistence_check` **427 PASS**
+> 切片 30 新增 schema v72（`ger.enormous_exp/enormous_level/enormous_skin` 三列 +
+> v71→v72 条件 ADD COLUMN 迁移），`cs_alphaGer_up_enormous_exp 0x48C7 → 0x48C8`
+> 改为真实 handler，并在成功时 pre-push `0x48B0` Alpha 更新与道具数量帧；见 §35。
+> 当前断言基线：`vertical_slice` **531 PASS**、`persistence_check` **431 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
 > phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条、
-> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条、phase 109 切片 23 五条、phase 110 切片 24 七条、phase 111 切片 25 七条、phase 112 切片 26 六条、phase 113 切片 28 五条）、
-> `stub_report --no-log` **339 implemented / 917 stubs**；
+> phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条、phase 109 切片 23 五条、phase 110 切片 24 七条、phase 111 切片 25 七条、phase 112 切片 26 六条、phase 113 切片 28 五条、phase 114 切片 30 四条）、
+> `stub_report --no-log` **340 implemented / 916 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -1400,7 +1403,7 @@
     `SaveRole`（失败回滚）；状态 `0` 成功 / `1` 非法精灵或 mode / `2` 未上阵 /
     `3` 保存失败。
   - 不新增 schema（仍 v71）：阵型位直接持久化在既有 `role_formation`；enormous
-    经验/等级/皮肤因服务端暂无该状态统一输出 0。
+    经验/等级/皮肤当时因服务端暂无该状态统一输出 0（切片 30 已改为真实持久化值）。
 - **测试与验证**：
   - `vertical_slice.py` 新增 4 条（共 528 PASS）：正常精灵过滤与 38010 行字段、
     101/102 属性与未知 uid 空行、拒绝路径不改变阵型、上阵/换位顶替/下阵清空及
@@ -1437,11 +1440,77 @@
     `persistence_check` 仍 **427 PASS**、`stub_report --no-log` 仍 **339 implemented /
     917 stubs**；参见 `M7_PERSISTENCE.md`。
 
-## 35. 遗留 / 待办
+## 35. 切片 30：Alpha 精灵巨化经验（`cs_alphaGer_up_enormous_exp 0x48C7`）
+
+- **反编译依据**：
+  - `PM_AlphaGerManager::cs_alphaGer_up_enormous_exp @0x12ae9e0` 写
+    `{u8 0, u16 0x48c7, u64 gerUID, u16 materialTID, u16 count}`；唯一调用点
+    `PM_NodeAlphaGerEnormous::endTouch @0x1a40030` 要求节点已激活（`+0x260`）、
+    累计点击次数（`+0x238`）非 0 且 `gerUID`（`+0x240`）非 0，并登记 `0x48c8`
+    应答回调。
+  - `PM_NodeAlphaGerEnormous::onceTouch @0x1a40780` 累积点击次数并用
+    `getPM_AlphaGerEnormousExpByID(level+1)` 计算下一级经验段，调用 `setNum`/
+    `addParticle` 更新巨化面板。
+  - `PM_AlphaGerManager::sc_alphaGer_up_enormous_exp @0x12b0494` 读
+    `{u64 gerUID, u8 status}`；`status=0` 静默，`1..5` 分别走 `TK_Message::showMessage`
+    五条文案（1 精灵不存在 / 2 配置错误 / 3 已达等级上限 / 4 精灵与物品不匹配 /
+    5 道具不足）。
+  - `PM_AlphaGerManager::sc_alphaGer_update @0x12ad8f4` 是空壳；真实解析在
+    `TK_GerManager::sc_alphaGer_update @0x1face94`：先读 `u8 status`，为 1 时读
+    `u64 gerUID` 并调用 `GerData::copyAlphaData @0x1fa6e58` 与 `updateGerData`，
+    再同步排行/训练师数据。`GerData` 的巨化字段为 `+0x1b8 enormousExp(u64)`、
+    `+0x1c0 enormousLevel(u32)`、`+0x1c4 enormousSkin(u8)`，尾部三个字段即
+    `copyAlphaData` 输出。
+- **配表与语义**：
+  - `xml/alphager_enormous/enormous_exp` 153 行（1..150 级累积经验，150 级
+    20232050）；`enormous_materials` 9 种 Alpha 类型 38010..38090 每类 3 档材料
+    （33115/33116/33117 等，经验 500/2000/10000）；`enormous_attr` 为 101 攻击 /
+    102 生命等成长值，`enormous_skill`/`enormous_skin` 为客户端展示用表；
+    `xml/commonconfig` 有 `enormous_max_level=150`、`enormous_unlocked_level=50`、
+    `enormous_max2_level=100`。
+  - 服务端按 `EnormousMaxLevel` 与 `EnormousExpForLevel` 封顶并换算等级；
+    `enormous_attr`/`enormous_skill` 由客户端自行读表展示，`enormous_skin` 服务端
+    只保留/回传持久化字段，不在此协议改写。
+- **实现**：
+  - Catalog 新增 `EnormousExpProto` / `EnormousMaterialProto`，解析
+    `enormous_exp` 与 `enormous_materials`，提供 `EnormousMaxLevel()`、
+    `FindEnormousMaterial(item_id)`、`EnormousExpForLevel(level)`、
+    `EnormousLevelForExp(exp)`；日志输出
+    `%zu enormous exp rows, %zu enormous materials, max level=%u`。
+  - schema v72：`ger` 表新增 `enormous_exp INTEGER NOT NULL DEFAULT 0`、
+    `enormous_level`、`enormous_skin`，v71→v72 用 `PRAGMA table_info(ger)` 守卫
+    条件 ADD COLUMN；`Ger` 增加对应三字段，`LoadGers`/`SaveGers` 读写并钳制负值。
+  - `WriteGerAlphaSnapshot` 拆出 `WriteGerAlphaData`，`0x48AB` 与新 `0x48B0`
+    推送共用尾部 `{u64 enormousExp, u32 enormousLevel, u8 enormousSkin}`，改为输出
+    真实持久化值。
+  - `OnAlphaGerUpEnormousExp` 输入 `{u64 gerUID, u16 materialTID, u16 count}`，
+    校验顺序：1 精灵不存在/非本人 Alpha、2 配置缺失、3 已达
+    `enormous_max_level`、4 材料 `ger_type_id` 与精灵类型不匹配、5 `count==0`
+    或库存不足、6 存档失败；成功时 `newExp = min(maxExp, oldExp + material.exp *
+    count)`、`newLevel = EnormousLevelForExp(newExp)`，扣材料、写三字段并
+    `SaveRole`，失败快照全量回滚。应答 `{u64 gerUID, u8 status}`。
+  - 成功 pre-push `0x48B0 {u8 1, u64 gerUID, copyAlphaData body}` 与
+    `PushItemCounts({materialTID})`（触发 `0x2976`/`0x297B`）；`frame.hpp`
+    `ResponseCommandFor` 显式登记 `0x48C7 → 0x48C8`。
+- **测试与验证**：
+  - `vertical_slice.py` 新增 3 条（共 531 PASS）：1/1/2/4/5/5 拒绝码且无 `0x48B0`
+    与库存变化；2×33115 → exp1000/level2 并收到 `0x48B0` + `0x2976`；最后
+    33115 → exp1500/level2 并删堆 `0x297B`，2024×33117 封顶 20232050/level150，
+    再升返回 status 3。
+  - `persistence_check.py` phase 114（4 条，共 431 PASS）：拒绝路径 DB/背包不变；
+    2×33115 后 `ger` 三列为 `(1000,2,0)`、材料余 1、`user_version=72`；SIGKILL
+    后 1000/2 保留且最后 33115 归零删行；2024×33117 封顶并二次/三次 SIGKILL
+    保留、再升回 3；回拨 v71 `ger` fixture 无三列启动自动迁移到 v72 且旧行读回
+    0/0/0。
+  - `stub_report --no-log`：**340 implemented / 916 stubs**（较切片 29 减少 1 条）；
+    build / `--self-test` / ctest 全绿。
+- 参见 `M7_PERSISTENCE.md`（v72 `ger` 三列与迁移）。
+
+## 36. 遗留 / 待办
 
 - 精炼/锻造/镶嵌等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；
 - 普通装备槽位（类型 1 列表）在客户端上仅走换装/选择流程，未提供独立卸下按钮，
   卸下原 UI 入口以阵型宝石面板验证；
 - 训练师装备槽（gerID=1000，pos `0x6f..`）协议校验已支持，但原训练师 UI 未逐项点验；
-- B8 剩余 921 条协议桩只登记、不批量实施。
+- B8 剩余 916 条协议桩只登记、不批量实施。

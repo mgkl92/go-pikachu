@@ -453,8 +453,14 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             ger_pos_entries,
                             alpha_ger_bag_list, alpha_ger_attr,
                             alpha_ger_up_fight, alpha_ger_down_fight,
+                            alpha_ger_up_enormous_exp,
                             ALPHA_GER_TYPE, ALPHA_GER_ATTR_ATTACK,
-                            ALPHA_GER_ATTR_HP,
+                            ALPHA_GER_ATTR_HP, SC_ALPHA_GER_UPDATE,
+                            ALPHA_GER_ENORMOUS_MATERIAL_500,
+                            ALPHA_GER_ENORMOUS_MATERIAL_10000,
+                            ALPHA_GER_ENORMOUS_WRONG_MATERIAL,
+                            ALPHA_GER_ENORMOUS_MAX_LEVEL,
+                            ALPHA_GER_ENORMOUS_MAX_EXP,
                             read_karos_self,
                             KAROS_PLANE_SPEED, KAROS_PLANE_BLOOD,
                             KAROS_PLAYER_TYPE_ATTACKER, KAROS_ATTACKER_POS,
@@ -506,7 +512,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 71
+SCHEMA_VERSION = 72
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -15167,6 +15173,240 @@ def main() -> int:
             f"bag={ag113_final_bag} attr={ag113_final_attr} "
             f"down={ag113_final_down} version={ag113_final_version}")
         ag113_final.close()
+
+        print("phase 114: M41 Alpha 巨化经验 (0x48C7/0x48C8/0x48B0, schema v72)")
+        ax114_acct = account + "agx114"
+        ax114 = login(args.port, ax114_acct)
+        ax114_uid_role = role_snapshot(ax114)["uid"]
+        ax114_records0 = ger_records(ax114)
+        ax114_starter = (ax114_records0[0]["ger_id"]
+                         if ax114_records0 else 0)
+        ax114_draw = mail_draw(ax114, mail_grant(
+            ax114, MAIL_BOX, MAIL_TID, "ax114 alpha", 0, 0,
+            ALPHA_GER_TYPE, 1))
+        ax114_alpha = next(
+            (g for g in ger_records(ax114)
+             if g["type_id"] == ALPHA_GER_TYPE), None)
+        ax114_ger_uid = ax114_alpha["ger_id"] if ax114_alpha else 0
+        ax114_m1 = mail_draw(ax114, mail_grant(
+            ax114, MAIL_BOX, MAIL_TID, "ax114 low material",
+            ALPHA_GER_ENORMOUS_MATERIAL_500, 3))
+        ax114_bag0 = dict(bag_items(ax114))
+        ax114_unknown = alpha_ger_up_enormous_exp(
+            ax114, 9999, ALPHA_GER_ENORMOUS_MATERIAL_500, 1)
+        ax114_non_alpha = alpha_ger_up_enormous_exp(
+            ax114, ax114_starter, ALPHA_GER_ENORMOUS_MATERIAL_500, 1)
+        ax114_nocfg = alpha_ger_up_enormous_exp(
+            ax114, ax114_ger_uid, 9999, 1)
+        ax114_wrong = alpha_ger_up_enormous_exp(
+            ax114, ax114_ger_uid, ALPHA_GER_ENORMOUS_WRONG_MATERIAL, 1)
+        ax114_short = alpha_ger_up_enormous_exp(
+            ax114, ax114_ger_uid, ALPHA_GER_ENORMOUS_MATERIAL_500, 99)
+        ax114_zero = alpha_ger_up_enormous_exp(
+            ax114, ax114_ger_uid, ALPHA_GER_ENORMOUS_MATERIAL_500, 0)
+        ax114_bag_rej = dict(bag_items(ax114))
+        con = sqlite3.connect(args.db)
+        ax114_db0 = con.execute(
+            "SELECT enormous_exp,enormous_level,enormous_skin FROM ger "
+            "WHERE id=?", (ax114_ger_uid,)).fetchone()
+        ax114_item0 = con.execute(
+            "SELECT count FROM item WHERE role_id=? AND item_id=?",
+            (ax114_uid_role, ALPHA_GER_ENORMOUS_MATERIAL_500)).fetchone()
+        con.close()
+        ax114_s1 = alpha_ger_up_enormous_exp(
+            ax114, ax114_ger_uid, ALPHA_GER_ENORMOUS_MATERIAL_500, 2)
+        ax114_s1_frames = [f.cmd for f in ax114.pushes]
+        ax114_bag1 = dict(bag_items(ax114))
+        ax114_bag_list1, ax114_bag_list1_done = alpha_ger_bag_list(ax114)
+        ax114_row1 = ax114_bag_list1[0] if ax114_bag_list1 else {}
+        con = sqlite3.connect(args.db)
+        ax114_db1 = con.execute(
+            "SELECT enormous_exp,enormous_level,enormous_skin FROM ger "
+            "WHERE id=?", (ax114_ger_uid,)).fetchone()
+        ax114_item1 = con.execute(
+            "SELECT count FROM item WHERE role_id=? AND item_id=?",
+            (ax114_uid_role, ALPHA_GER_ENORMOUS_MATERIAL_500)).fetchone()
+        ax114_version1 = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        ax114_upd1 = ax114_s1[2] or {}
+        failures += not step(
+            "cs_alphaGer_up_enormous_exp 0x48C7 refuses 1/1/2/4/5/5 without "
+            "state change, then 2x33115 yields exp 1000/level 2 in the 0x48B0 "
+            "push, bag and schema v72 ger columns",
+            ax114_draw == 1 and ax114_alpha is not None and ax114_m1 == 1
+            and ax114_unknown == (9999, 1, None, True)
+            and ax114_non_alpha == (ax114_starter, 1, None, True)
+            and ax114_nocfg == (ax114_ger_uid, 2, None, True)
+            and ax114_wrong == (ax114_ger_uid, 4, None, True)
+            and ax114_short == (ax114_ger_uid, 5, None, True)
+            and ax114_zero == (ax114_ger_uid, 5, None, True)
+            and ax114_bag0.get(ALPHA_GER_ENORMOUS_MATERIAL_500) == 3
+            and ax114_bag_rej == ax114_bag0
+            and ax114_db0 == (0, 0, 0)
+            and ax114_item0 == (3,)
+            and ax114_s1[0] == ax114_ger_uid and ax114_s1[1] == 0
+            and ax114_s1[3] and ax114_upd1.get("enormous_exp") == 1000
+            and ax114_upd1.get("enormous_level") == 2
+            and SC_ALPHA_GER_UPDATE in ax114_s1_frames
+            and 0x2976 in ax114_s1_frames
+            and ax114_bag1.get(ALPHA_GER_ENORMOUS_MATERIAL_500) == 1
+            and ax114_bag_list1_done and len(ax114_bag_list1) == 1
+            and ax114_row1.get("enormous_exp") == 1000
+            and ax114_row1.get("enormous_level") == 2
+            and ax114_db1 == (1000, 2, 0)
+            and ax114_item1 == (1,)
+            and ax114_version1 == SCHEMA_VERSION,
+            f"draw={ax114_draw} rej=({ax114_unknown},{ax114_non_alpha},"
+            f"{ax114_nocfg},{ax114_wrong},{ax114_short},{ax114_zero}) "
+            f"bag0={ax114_bag0} db0={ax114_db0}/{ax114_item0} "
+            f"s1={ax114_s1} upd1={ax114_upd1} "
+            f"frames={[hex(c) for c in ax114_s1_frames]} "
+            f"bag1={ax114_bag1} row1={ax114_row1} db1={ax114_db1}/"
+            f"{ax114_item1} version={ax114_version1}")
+        ax114.close()
+        server.kill()
+        server.start()
+        ax114_reload = login(args.port, ax114_acct)
+        ax114_reload_bag, ax114_reload_bag_done = alpha_ger_bag_list(
+            ax114_reload)
+        ax114_reload_row = (ax114_reload_bag[0]
+                            if ax114_reload_bag else {})
+        ax114_reload_items = dict(bag_items(ax114_reload))
+        ax114_s2 = alpha_ger_up_enormous_exp(
+            ax114_reload, ax114_ger_uid, ALPHA_GER_ENORMOUS_MATERIAL_500, 1)
+        ax114_s2_frames = [f.cmd for f in ax114_reload.pushes]
+        ax114_bag2 = dict(bag_items(ax114_reload))
+        ax114_m2 = mail_draw(ax114_reload, mail_grant(
+            ax114_reload, MAIL_BOX, MAIL_TID, "ax114 high material",
+            ALPHA_GER_ENORMOUS_MATERIAL_10000, 2024))
+        ax114_s3 = alpha_ger_up_enormous_exp(
+            ax114_reload, ax114_ger_uid,
+            ALPHA_GER_ENORMOUS_MATERIAL_10000, 2024)
+        ax114_bag3 = dict(bag_items(ax114_reload))
+        ax114_max = alpha_ger_up_enormous_exp(
+            ax114_reload, ax114_ger_uid,
+            ALPHA_GER_ENORMOUS_MATERIAL_10000, 1)
+        con = sqlite3.connect(args.db)
+        ax114_db3 = con.execute(
+            "SELECT enormous_exp,enormous_level,enormous_skin FROM ger "
+            "WHERE id=?", (ax114_ger_uid,)).fetchone()
+        ax114_item2 = con.execute(
+            "SELECT count FROM item WHERE role_id=? AND item_id=?",
+            (ax114_uid_role,
+             ALPHA_GER_ENORMOUS_MATERIAL_500)).fetchone()
+        ax114_item3 = con.execute(
+            "SELECT count FROM item WHERE role_id=? AND item_id=?",
+            (ax114_uid_role,
+             ALPHA_GER_ENORMOUS_MATERIAL_10000)).fetchone()
+        con.close()
+        ax114_upd2 = ax114_s2[2] or {}
+        failures += not step(
+            "after SIGKILL exp 1000/level 2 survives, the last 33115 makes "
+            "exp 1500/level 2 and deletes the item row, then 2024x33117 caps "
+            "at exp 20232050/level 150 and further upgrades answer 3",
+            ax114_reload_bag_done and len(ax114_reload_bag) == 1
+            and ax114_reload_row.get("enormous_exp") == 1000
+            and ax114_reload_row.get("enormous_level") == 2
+            and ax114_reload_items.get(
+                ALPHA_GER_ENORMOUS_MATERIAL_500) == 1
+            and ax114_s2[0] == ax114_ger_uid and ax114_s2[1] == 0
+            and ax114_s2[3] and ax114_upd2.get("enormous_exp") == 1500
+            and ax114_upd2.get("enormous_level") == 2
+            and SC_ALPHA_GER_UPDATE in ax114_s2_frames
+            and 0x297B in ax114_s2_frames
+            and ALPHA_GER_ENORMOUS_MATERIAL_500 not in ax114_bag2
+            and ax114_m2 == 1
+            and ax114_s3[0] == ax114_ger_uid and ax114_s3[1] == 0
+            and ax114_s3[3]
+            and ALPHA_GER_ENORMOUS_MATERIAL_10000 not in ax114_bag3
+            and ax114_max == (ax114_ger_uid, 3, None, True)
+            and ax114_db3 == (ALPHA_GER_ENORMOUS_MAX_EXP,
+                              ALPHA_GER_ENORMOUS_MAX_LEVEL, 0)
+            and ax114_item2 is None and ax114_item3 is None,
+            f"reload_bag={ax114_reload_bag} reload_items="
+            f"{ax114_reload_items} s2={ax114_s2} upd2={ax114_upd2} "
+            f"frames2={[hex(c) for c in ax114_s2_frames]} bag2={ax114_bag2} "
+            f"m2={ax114_m2} s3={ax114_s3} bag3={ax114_bag3} max={ax114_max} "
+            f"db3={ax114_db3} items=({ax114_item2},{ax114_item3})")
+        ax114_reload.close()
+        server.kill()
+        server.start()
+        ax114_final = login(args.port, ax114_acct)
+        ax114_final_bag, ax114_final_bag_done = alpha_ger_bag_list(
+            ax114_final)
+        ax114_final_row = (ax114_final_bag[0]
+                           if ax114_final_bag else {})
+        ax114_final_max = alpha_ger_up_enormous_exp(
+            ax114_final, ax114_ger_uid,
+            ALPHA_GER_ENORMOUS_MATERIAL_10000, 1)
+        con = sqlite3.connect(args.db)
+        ax114_final_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "after another SIGKILL max level 150 and exp 20232050 survive "
+            "with schema v72 and any replay still answers status 3",
+            ax114_final_bag_done and len(ax114_final_bag) == 1
+            and ax114_final_row.get("enormous_exp")
+            == ALPHA_GER_ENORMOUS_MAX_EXP
+            and ax114_final_row.get("enormous_level")
+            == ALPHA_GER_ENORMOUS_MAX_LEVEL
+            and ax114_final_max == (ax114_ger_uid, 3, None, True)
+            and ax114_final_version == SCHEMA_VERSION,
+            f"bag={ax114_final_bag} max={ax114_final_max} "
+            f"version={ax114_final_version}")
+        ax114_final.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        cols = [row[1] for row in con.execute("PRAGMA table_info(ger)")]
+        legacy = [c for c in cols if c not in (
+            "enormous_exp", "enormous_level", "enormous_skin")]
+        col_sql = ", ".join(legacy)
+        con.execute("ALTER TABLE ger RENAME TO ger_v72_old")
+        con.execute(
+            "CREATE TABLE ger("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "role_id INTEGER NOT NULL REFERENCES role(id),"
+            "type_id INTEGER NOT NULL,"
+            "star INTEGER NOT NULL DEFAULT 0,"
+            "level INTEGER NOT NULL DEFAULT 1,"
+            "exp INTEGER NOT NULL DEFAULT 0,"
+            "intelligence_lv INTEGER NOT NULL DEFAULT 1,"
+            "intelligence_exp INTEGER NOT NULL DEFAULT 0,"
+            "awake_skills TEXT NOT NULL DEFAULT '',"
+            "awake_resets TEXT NOT NULL DEFAULT '')")
+        con.execute(
+            f"INSERT INTO ger({col_sql}) SELECT {col_sql} FROM ger_v72_old")
+        con.execute("DROP TABLE ger_v72_old")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_ger_role ON ger(role_id)")
+        con.execute("PRAGMA user_version=71")
+        con.commit()
+        con.close()
+        server.start()
+        ax114_mig = login(args.port, ax114_acct)
+        ax114_mig_bag, ax114_mig_bag_done = alpha_ger_bag_list(ax114_mig)
+        ax114_mig_row = ax114_mig_bag[0] if ax114_mig_bag else {}
+        con = sqlite3.connect(args.db)
+        ax114_mig_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        ax114_mig_cols = [row[1] for row in
+                          con.execute("PRAGMA table_info(ger)")]
+        con.close()
+        failures += not step(
+            "a v71 ger table without enormous columns migrates to schema v72 "
+            "with all three columns and loads the legacy row at 0/0/0",
+            ax114_mig_version == SCHEMA_VERSION
+            and all(name in ax114_mig_cols for name in (
+                "enormous_exp", "enormous_level", "enormous_skin"))
+            and ax114_mig_bag_done and len(ax114_mig_bag) == 1
+            and ax114_mig_row.get("ger_id") == ax114_ger_uid
+            and ax114_mig_row.get("enormous_exp") == 0
+            and ax114_mig_row.get("enormous_level") == 0
+            and ax114_mig_row.get("enormous_skin") == 0,
+            f"version={ax114_mig_version} cols={ax114_mig_cols} "
+            f"bag={ax114_mig_bag}")
+        ax114_mig.close()
 
     finally:
         server.stop()

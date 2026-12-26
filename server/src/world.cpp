@@ -2235,6 +2235,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdAlphaGerAttr: OnAlphaGerAttr(session, in, out); break;
     case kCmdAlphaGerUpFight: OnAlphaGerUpFight(session, in, out); break;
     case kCmdAlphaGerDownFight: OnAlphaGerDownFight(session, in, out); break;
+    case kCmdAlphaGerUpEnormousExp:
+      OnAlphaGerUpEnormousExp(session, in, out);
+      break;
     case kCmdGerLieuPosList: OnGerLieuPosList(session, in, out); break;
     case kCmdGerLieuInfoList: OnGerLieuInfoList(session, in, out); break;
     case kCmdFormationEffect: OnFormationEffect(session, in, out); break;
@@ -2810,20 +2813,26 @@ void World::WriteGerAlphaAttrs(const Role& role, const Ger& ger,
 
 void World::WriteGerAlphaSnapshot(const Role& role, const Ger& ger,
                                   SerBuffer* out) {
+  out->WriteU64(static_cast<uint64_t>(ger.id));
+  WriteGerAlphaData(role, ger, out);
+}
+
+void World::WriteGerAlphaData(const Role& role, const Ger& ger,
+                              SerBuffer* out) {
   const AlphaGerStatValues stats =
       ComputeAlphaGerStats(catalog_, role, ger);
   const uint64_t fight_power =
       static_cast<uint64_t>(stats.attack) * 2 + stats.hp;
   // Success path of GerData::copyAlphaData @0x1fa6e58 with param_2=true
-  // (the list reader has already supplied the u64 uid):
+  // (the reader has already supplied the u64 uid):
   //   u16 typeID, u16 quality, u16 level, u128 fightPower, u64 exp,
   //   u32 skinID, u16 onlineAttrs + n x {u16 serverAttr, u64 value},
   //   u16 breakLevel, u16 extraAttrs + n x {u16 serverAttr, u64 value},
   //   u64 enormousExp, u32 enormousLevel, u8 enormousSkin.
   // Attack/HP are recomputed from the online 0x65/0x66 rows by
-  // PM_DataHelper::caculateAlphaGerAttackAndHp. The server has no enormous/skin
-  // state yet, so those fields stay zero and the records stay parseable.
-  out->WriteU64(static_cast<uint64_t>(ger.id));
+  // PM_DataHelper::caculateAlphaGerAttackAndHp. The enormous fields come from
+  // cs_alphaGer_up_enormous_exp 0x48C7 (schema v72); enormousSkin is preserved
+  // as stored because skins are chosen by the separate skin protocol.
   out->WriteU16(static_cast<uint16_t>(ger.type_id));
   out->WriteU16(ger.star);
   out->WriteU16(ger.level);
@@ -2834,9 +2843,9 @@ void World::WriteGerAlphaSnapshot(const Role& role, const Ger& ger,
   WriteGerAlphaAttrs(role, ger, out);
   out->WriteU16(0);  // breakLevel
   out->WriteU16(0);  // extra attribute rows
-  out->WriteU64(0);  // enormousExp
-  out->WriteU32(0);  // enormousLevel
-  out->WriteU8(0);   // enormousSkin
+  out->WriteU64(ger.enormous_exp);
+  out->WriteU32(ger.enormous_level);
+  out->WriteU8(ger.enormous_skin);
 }
 
 namespace {
@@ -23297,6 +23306,86 @@ void World::OnAlphaGerDownFight(SessionState* session, SerBuffer* in,
               role == nullptr ? 0LL : static_cast<long long>(role->id),
               static_cast<unsigned long long>(ger_uid),
               static_cast<unsigned>(mode), static_cast<unsigned>(status));
+}
+
+void World::OnAlphaGerUpEnormousExp(SessionState* session, SerBuffer* in,
+                                    SerBuffer* out) {
+  uint64_t ger_uid = 0;
+  uint16_t material_id = 0;
+  uint16_t count = 0;
+  const bool parsed =
+      in->ReadU64(&ger_uid) && in->ReadU16(&material_id) && in->ReadU16(&count);
+  Role* role = RoleOf(session);
+  uint8_t status = kAlphaGerUpEnormousNoGer;
+  if (parsed && role != nullptr && catalog_ != nullptr &&
+      repository_ != nullptr) {
+    Ger* ger = role->FindGer(static_cast<int64_t>(ger_uid));
+    if (ger == nullptr || !IsAlphaGerForCatalog(catalog_, ger)) {
+      status = kAlphaGerUpEnormousNoGer;
+    } else {
+      const EnormousMaterialProto* material =
+          catalog_->FindEnormousMaterial(material_id);
+      const uint32_t max_level = catalog_->EnormousMaxLevel();
+      const uint64_t max_exp = catalog_->EnormousExpForLevel(max_level);
+      if (material == nullptr || max_level == 0 || max_exp == 0) {
+        status = kAlphaGerUpEnormousNoConfig;
+      } else if (material->ger_type_id != ger->type_id) {
+        status = kAlphaGerUpEnormousMismatch;
+      } else if (ger->enormous_level >= max_level) {
+        status = kAlphaGerUpEnormousMaxLevel;
+      } else {
+        const ItemStack* stack = role->FindItem(material_id);
+        if (count == 0 || stack == nullptr || stack->count < count) {
+          status = kAlphaGerUpEnormousNoMaterial;
+        } else {
+          const std::vector<ItemStack> old_items = role->items;
+          const uint64_t old_exp = ger->enormous_exp;
+          const uint32_t old_level = ger->enormous_level;
+          const uint8_t old_skin = ger->enormous_skin;
+          const uint64_t added =
+              material->exp * static_cast<uint64_t>(count);
+          const uint64_t new_exp =
+              std::min<uint64_t>(max_exp, old_exp + added);
+          const uint32_t new_level =
+              catalog_->EnormousLevelForExp(new_exp);
+          if (!role->ConsumeItem(material_id, count)) {
+            status = kAlphaGerUpEnormousNoMaterial;
+          } else {
+            ger->enormous_exp = new_exp;
+            ger->enormous_level = new_level;
+            if (repository_->SaveRole(*role)) {
+              status = kAlphaGerUpEnormousOk;
+              // Client TK_GerManager::sc_alphaGer_update 0x48B0 expects
+              // {u8 1, u64 uid + copyAlphaData body} so the enormous panel
+              // compares the new level before the 0x48C8 reply refreshes it.
+              SerBuffer update;
+              update.WriteU8(1);
+              update.WriteU64(static_cast<uint64_t>(ger->id));
+              WriteGerAlphaData(*role, *ger, &update);
+              QueuePrePush(session->id, kScAlphaGerUpdate, update.raw());
+              PushItemCounts(session, {material_id}, /*pre_push=*/true);
+            } else {
+              ger->enormous_exp = old_exp;
+              ger->enormous_level = old_level;
+              ger->enormous_skin = old_skin;
+              role->items = old_items;
+              status = kAlphaGerUpEnormousFailed;
+            }
+          }
+        }
+      }
+    }
+  }
+  // PM_AlphaGerManager::sc_alphaGer_up_enormous_exp @0x12b0494 reads
+  // {u64 gerUID, u8 status} and shows a toast for statuses 1..5.
+  out->WriteU64(ger_uid);
+  out->WriteU8(status);
+  std::printf("[world] alphager up_enormous_exp role=%lld uid=%llu "
+              "material=%u count=%u status=%u\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid),
+              static_cast<unsigned>(material_id),
+              static_cast<unsigned>(count), static_cast<unsigned>(status));
 }
 
 void World::OnExclueEquipFlag(SessionState* session, SerBuffer* in, SerBuffer* out) {

@@ -71,7 +71,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 71;
+constexpr int kSchemaVersion = 72;
 
 namespace {
 
@@ -1557,6 +1557,38 @@ bool Repository::Migrate() {
     version = 71;
     if (!SetUserVersion(version)) return false;
   }
+  // v71 -> v72: 巨化 state on every spirit (M41 slice 30, PM_AlphaGerManager
+  // cs_alphaGer_up_enormous_exp 0x48C7). The three columns mirror
+  // GerData+0x1b8/+0x1c0/+0x1c4 and default to 0 for legacy rows. Column
+  // presence is checked because older migration fixtures rewind user_version
+  // over a database that already has them.
+  if (version < 72) {
+    const std::pair<const char*, const char*> kGerColumns[] = {
+        {"enormous_exp",
+         "ALTER TABLE ger ADD COLUMN enormous_exp INTEGER NOT NULL DEFAULT 0"},
+        {"enormous_level",
+         "ALTER TABLE ger ADD COLUMN enormous_level INTEGER NOT NULL DEFAULT 0"},
+        {"enormous_skin",
+         "ALTER TABLE ger ADD COLUMN enormous_skin INTEGER NOT NULL DEFAULT 0"},
+    };
+    for (const auto& [name, sql] : kGerColumns) {
+      bool present = false;
+      {
+        Statement stmt(db_, "PRAGMA table_info(ger)");
+        while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+          const unsigned char* col = sqlite3_column_text(stmt.stmt, 1);
+          if (col != nullptr &&
+              std::string_view(reinterpret_cast<const char*>(col)) == name) {
+            present = true;
+            break;
+          }
+        }
+      }
+      if (!present && !Exec(sql)) return false;
+    }
+    version = 72;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1742,7 +1774,8 @@ std::optional<Role> Repository::LoadFirstRole() {
 bool Repository::LoadGers(Role* role) {
   Statement stmt(db_,
                  "SELECT id,type_id,star,level,exp,intelligence_lv,intelligence_exp,"
-                 "awake_skills,awake_resets FROM ger WHERE role_id=?1 ORDER BY id");
+                 "awake_skills,awake_resets,enormous_exp,enormous_level,"
+                 "enormous_skin FROM ger WHERE role_id=?1 ORDER BY id");
   stmt.BindInt64(1, role->id);
   while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
     Ger ger;
@@ -1760,6 +1793,15 @@ bool Repository::LoadGers(Role* role) {
     DecodeAwakeResets(
         reinterpret_cast<const char*>(sqlite3_column_text(stmt.stmt, 8)),
         &ger.reset_awake_skill_ids);
+    const sqlite3_int64 enormous_exp = sqlite3_column_int64(stmt.stmt, 9);
+    ger.enormous_exp =
+        enormous_exp < 0 ? 0 : static_cast<uint64_t>(enormous_exp);
+    const int enormous_level = sqlite3_column_int(stmt.stmt, 10);
+    ger.enormous_level =
+        enormous_level < 0 ? 0 : static_cast<uint32_t>(enormous_level);
+    const int enormous_skin = sqlite3_column_int(stmt.stmt, 11);
+    ger.enormous_skin =
+        enormous_skin < 0 ? 0 : static_cast<uint8_t>(enormous_skin & 0xFF);
     role->gers.push_back(ger);
   }
   return true;
@@ -2839,7 +2881,8 @@ bool Repository::SaveGers(Role& role) {
       Statement insert(
           db_,
           "INSERT INTO ger(role_id,type_id,star,level,exp,intelligence_lv,intelligence_exp,"
-          "awake_skills,awake_resets) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)");
+          "awake_skills,awake_resets,enormous_exp,enormous_level,enormous_skin) "
+          "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)");
       insert.BindInt64(1, role.id);
       insert.BindInt64(2, ger.type_id);
       insert.BindInt(3, ger.star);
@@ -2849,6 +2892,9 @@ bool Repository::SaveGers(Role& role) {
       insert.BindInt64(7, static_cast<int64_t>(ger.intelligence_exp));
       insert.BindText(8, EncodeAwakeSkills(ger.awake_skill_ids));
       insert.BindText(9, EncodeAwakeResets(ger.reset_awake_skill_ids));
+      insert.BindInt64(10, static_cast<int64_t>(ger.enormous_exp));
+      insert.BindInt(11, static_cast<int>(ger.enormous_level));
+      insert.BindInt(12, static_cast<int>(ger.enormous_skin));
       sqlite3_step(insert.stmt);
       ger.id = sqlite3_last_insert_rowid(db_);
       continue;
@@ -2858,7 +2904,8 @@ bool Repository::SaveGers(Role& role) {
     Statement stmt(
         db_,
         "UPDATE ger SET type_id=?1,level=?2,exp=?3,star=?4,intelligence_lv=?5,"
-        "intelligence_exp=?6,awake_skills=?7,awake_resets=?8 WHERE id=?9");
+        "intelligence_exp=?6,awake_skills=?7,awake_resets=?8,"
+        "enormous_exp=?9,enormous_level=?10,enormous_skin=?11 WHERE id=?12");
     stmt.BindInt(1, ger.type_id);
     stmt.BindInt(2, ger.level);
     stmt.BindInt64(3, ger.exp);
@@ -2867,7 +2914,10 @@ bool Repository::SaveGers(Role& role) {
     stmt.BindInt64(6, static_cast<int64_t>(ger.intelligence_exp));
     stmt.BindText(7, EncodeAwakeSkills(ger.awake_skill_ids));
     stmt.BindText(8, EncodeAwakeResets(ger.reset_awake_skill_ids));
-    stmt.BindInt64(9, ger.id);
+    stmt.BindInt64(9, static_cast<int64_t>(ger.enormous_exp));
+    stmt.BindInt(10, static_cast<int>(ger.enormous_level));
+    stmt.BindInt(11, static_cast<int>(ger.enormous_skin));
+    stmt.BindInt64(12, ger.id);
     sqlite3_step(stmt.stmt);
   }
   // Drop the rows this role no longer owns.  Without this, removing a spirit
