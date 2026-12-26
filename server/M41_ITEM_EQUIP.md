@@ -51,6 +51,8 @@
 > `cs_alphaGer_attr 0x48AD → 0x48AE`、`cs_alphaGer_up_fight 0x48B1 → 0x48B2`、
 > `cs_alphaGer_down_fight 0x48B3 → 0x48B4` 四条真实 handler（复用 `role_formation`）；
 > 见 §33。
+> 切片 29 无 schema/代码改动，完成 `cs_alphaGer_level_up 0x48B5` 反编译/入口取证并冻结
+> （静态 callers=0，客户端无请求构造点，应答仅写未消费字段；见 §34）。
 > 当前断言基线：`vertical_slice` **528 PASS**、`persistence_check` **427 PASS**
 > （含 phase 71 切片 1、phase 90 切片 2/3/4 五条、phase 91 切片 5 五条、
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
@@ -1409,7 +1411,33 @@
   - `stub_report --no-log`：**339 implemented / 917 stubs**（较切片 27 减少 4 条）；
     build / `--self-test` / ctest 全绿。
 
-## 34. 遗留 / 待办
+## 34. 切片 29：Alpha 精灵升级取证与冻结（`cs_alphaGer_level_up 0x48B5`）
+
+- **反编译依据**：
+  - `PM_AlphaGerManager::cs_alphaGer_level_up @0x12ad69c`（size 204）写
+    `{u8 0, u16 0x48b5, u64 param_1}`，期望应答 `0x48b6`；静态调用图
+    `callers=0`，全 readable 检索仅见定义与 `RegisterProto`/`UnRegisterProto`
+    注册应答 `0x48b6`，没有任何 UI/启动/业务路径调用请求构造。
+  - `PM_AlphaGerManager::sc_alphaGer_level_up @0x12ade34`（size 56）仅
+    `ReadUINT64(this+0x38)` 与 `ReadUINT16(this+0x42)`；不调用 `TK_Message`、
+    不做通知、不修改 `GerData`/`TK_GerManager`，也没有任何 getter 或 UI 消费
+    `this+0x42` 字段。`PM_AlphaGerManager::onServerMsgRecv` 注册 `0x48b6`
+    仅出于与 `RegisterProto` 对称的完整路由。
+- **配表与入口取证**：
+  - 配表存在 `xml/alpha_ger_equip/alphager_exp`（600 级 `level/exp`），但
+    `0x48B5` 请求只有一个 `u64`（`gerUID` 疑似）且无升级材料/道具/数量字段；
+    响应也不携带经验/等级/状态变化，无法构成真实升级扣费与持久化闭环。
+  - 现有 Alpha 精灵升级材料/经验改动走 `0x48C7 cs_alphaGer_up_enormous_exp`
+    （`PM_NodeAlphaGerEnormous::endTouch` 调用，callers=1）；`0x48B5` 无入口，
+    也不在 `TK_SceneLoading::initDataOnFrame` 或任意面板回调中出现。
+- **冻结结论**：
+  - `0x48B5` 属于无调用点、无入口、响应无状态效果的残留死协议；不写空 handler，
+    保持既有 generated stub 并登记到 `M54_CLOSURE_SCOPE.md` §6。
+  - 无代码改动、无 schema 迁移、无状态写入，`vertical_slice` 仍 **528 PASS**、
+    `persistence_check` 仍 **427 PASS**、`stub_report --no-log` 仍 **339 implemented /
+    917 stubs**；参见 `M7_PERSISTENCE.md`。
+
+## 35. 遗留 / 待办
 
 - 精炼/锻造/镶嵌等其它装备后端逻辑仍为 STUB；
 - 其它装备后端命令仍待按证据逐条实现；

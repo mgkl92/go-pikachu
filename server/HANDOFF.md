@@ -313,6 +313,12 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   验证见 `M41_ITEM_EQUIP.md` §17、`vertical_slice.py`（当前 490 PASS，新增 3 条）、
   `persistence_check.py` phase 98（当前 383 PASS，4 条）、`stub_report` 当前
   319/937。
+- M41 切片 29 已完成 Alpha 精灵 `cs_alphaGer_level_up 0x48B5` 取证冻结
+  （静态 callers=0、无请求构造点，`sc_alphaGer_level_up` 仅写未消费的
+  `this+0x38`/`this+0x42` 字段且无状态效果），无代码/handler/schema 改动，
+  移入 `M54_CLOSURE_SCOPE.md` §6 延期清单；`vertical_slice` 528 /
+  `persistence_check` 427 / `stub_report` 339/917 不变。验证见
+  `M41_ITEM_EQUIP.md` §34。
 - M41 切片 28 已完成 Alpha 精灵 `cs_alphaGer_bagList 0x48A9 → 0x48AB`、
   `cs_alphaGer_attr 0x48AD → 0x48AE`、`cs_alphaGer_up_fight 0x48B1 → 0x48B2`、
   `cs_alphaGer_down_fight 0x48B3 → 0x48B4`（无 schema 改动，复用 `role_formation`；
@@ -576,6 +582,9 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
 - A1 `cs_item_compound 0x2987`（callers=0、配表 Compose* 全 0 且旧 Types 缺失）与
   `cs_item_use_info 0x298D`（启动静态表已客户端自读、无服务端覆盖状态）：按 M41
   切片 27 取证冻结并登记于 `M54_CLOSURE_SCOPE.md` §6，不写空 handler。
+- A1 `cs_alphaGer_level_up 0x48B5`（静态 callers=0、无请求构造点，
+  `sc_alphaGer_level_up` 仅写未消费字段且无状态效果）：按 M41 切片 29 取证冻结并
+  登记于 `M54_CLOSURE_SCOPE.md` §6，不写空 handler。
 
 - `cs_home_up_stage 0x5145`：唯一调用点 `PM_LayerHomeLandBook::onLevelUpClick`，面板只由
   `PM_LayerHomeMainStruct::onWorkBookClick` 打开，struct 只在

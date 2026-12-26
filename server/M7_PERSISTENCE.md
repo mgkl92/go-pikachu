@@ -112,7 +112,9 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > M41 切片 27 仅完成 `0x2987 cs_item_compound` / `0x298D cs_item_use_info`
 > 反编译/配表/入口取证并冻结：无 schema 迁移、无状态写入、无新增持久化 phase。
 > M41 切片 28 的 Alpha 精灵四协议同样无 schema 迁移（复用 `role_formation`），
-> 新增 phase 113 五条，schema 仍 v71、断言共 427 条。
+> 新增 phase 113 五条，schema 仍 v71、断言共 427 条。切片 29 的
+> `0x48B5 cs_alphaGer_level_up` 仅做取证冻结，无 schema 迁移、无状态写入、
+> 无新增持久化 phase；schema v71 与 427 条断言保持。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |
