@@ -626,6 +626,8 @@ CMD_GER_BATCH_UPRANK = 0x28FA
 SC_GER_BATCH_UPRANK = 0x28FB
 CMD_GER_PINKGER_UP_RANK = 0x35E9
 SC_GER_PINKGER_UP_RANK = 0x35EA
+CMD_GER2_EXCHANGE = 0x47E7
+SC_GER2_EXCHANGE = 0x47E8
 # 资质: upgrade 0x2900 -> 0x2901, preview 0x2902 -> 0x2903.
 CMD_ROLE_CAN_TRANSMIGRATION = 0x27B7
 CMD_ROLE_DO_TRANSMIGRATION = 0x27B5
@@ -18346,6 +18348,259 @@ def main() -> int:
             f"gold_db={ae126_final_db_gold} item32106={ae126_final_db_item} "
             f"v={ae126_final_version}")
         ae126.close()
+
+        # Phase 127: 小百变怪换体 cs_ger2_exchange (0x47e7 -> 0x47e8). A
+        # 37350 spirit converts its type in place to a supergeneral
+        # sub_star=1 candidate from getSRGerListByRank(current quality); the
+        # branch target 37250 requires quality > 6 from evolution_more, while
+        # the base 37230 is always allowed. Formation/home guard/home cirrus
+        # sources are rejected, and the conversion persists across SIGKILL.
+        print("\nPhase 127: 小百变怪换体 (0x47E7 -> 0x47E8, schema v75)")
+        ae127_acct = "ae127_" + str(args.port)
+        ae127 = login(args.port, ae127_acct)
+        role_id = role_snapshot(ae127)["uid"]
+        ae127.close()
+
+        server.stop()
+        con = sqlite3.connect(args.db)
+        starter_uid = con.execute(
+            "SELECT id FROM ger WHERE role_id=? ORDER BY id LIMIT 1",
+            (role_id,)).fetchone()[0]
+
+        def ae127_add(ger_type, star, level=1, exp=0):
+            cur = con.execute(
+                "INSERT INTO ger(role_id, type_id, star, level, exp) "
+                "VALUES(?,?,?,?,?)",
+                (role_id, ger_type, star, level, exp))
+            return cur.lastrowid
+
+        src_base = ae127_add(37350, 5, 23, 12345)
+        src_branch_locked = ae127_add(37350, 6, 17, 777)
+        src_branch_ok = ae127_add(37350, 7, 19, 222)
+        src_team = ae127_add(37350, 3)
+        src_home = ae127_add(37350, 4)
+        src_cirrus = ae127_add(37350, 4)
+        con.execute(
+            "INSERT INTO role_formation(role_id, pos, ger_id) VALUES(?,?,?) "
+            "ON CONFLICT(role_id,pos) DO UPDATE SET ger_id=excluded.ger_id",
+            (role_id, 2, src_team))
+        con.execute(
+            "INSERT INTO homeland(role_id, monster_uid) VALUES(?,?) "
+            "ON CONFLICT(role_id) DO UPDATE SET monster_uid=excluded.monster_uid",
+            (role_id, src_home))
+        con.execute(
+            "INSERT OR REPLACE INTO home_cirrus(role_id, cirrus_index, is_win, "
+            "timestamp, ger_id, cost_type) VALUES(?,1,0,0,?,0)",
+            (role_id, src_cirrus))
+        con.execute("UPDATE role SET gold=12345 WHERE id=?", (role_id,))
+        con.commit()
+        con.close()
+
+        server.start()
+        ae127 = login(args.port, ae127_acct)
+        drain_pushes(ae127)
+
+        def ae127_send(cli, source, target):
+            reply = cli.call(CMD_GER2_EXCHANGE,
+                             struct.pack(">QI", source, target))
+            r = Reader(reply.payload)
+            status = r.u8()
+            return reply.cmd, status, r.pos == len(r.data)
+
+        def ae127_states(cli):
+            return {g["ger_id"]: (g["type_id"], g["star"], g["level"],
+                                  g["exp"])
+                    for g in ger_records(cli)}
+
+        bad_cases = [
+            (starter_uid, 37010),         # source is not 37350
+            (9999, 37010),                # unknown source uid
+            (src_base, 0),                # zero target type
+            (src_base, 9999),             # unknown target type
+            (src_base, 5020),             # normal general row
+            (src_base, 38010),            # supergeneral super_star=0
+            (src_base, 47010),            # supergeneral super_star=2
+            (src_base, 37350),            # 37350 is excluded from the list
+            (src_branch_locked, 37250),   # branch target needs quality > 6
+            (src_team, 37010),            # in role_formation
+            (src_home, 37010),            # homeland guard
+            (src_cirrus, 37010),          # assigned to home_cirrus
+        ]
+        ae127_rejects = [ae127_send(ae127, source, target)
+                         for source, target in bad_cases]
+        ae127_raw_rejects = []
+        for payload in (
+            b"",
+            struct.pack(">Q", src_base),
+            struct.pack(">QI", src_base, 0x00010000),
+        ):
+            reply = ae127.call(CMD_GER2_EXCHANGE, payload)
+            r = Reader(reply.payload)
+            ae127_raw_rejects.append(
+                (reply.cmd, r.u8(), r.pos == len(r.data)))
+        ae127_rej_adds = ger_adds(ae127)
+        drain_pushes(ae127)
+        ae127_rej_states = ae127_states(ae127)
+        ae127_rej_gold = read_gold(ae127)
+        drain_pushes(ae127)
+        con = sqlite3.connect(args.db)
+        ae127_rej_db = dict(con.execute(
+            "SELECT id, type_id FROM ger WHERE role_id=?",
+            (role_id,)).fetchall())
+        con.close()
+        ae127_rej_ok = (
+            ae127_rejects == [(SC_GER2_EXCHANGE, 2, True)] * len(bad_cases)
+            and ae127_raw_rejects == [(SC_GER2_EXCHANGE, 2, True)] * 3
+            and ae127_rej_adds == []
+            and ae127_rej_gold == 12345
+            and ae127_rej_states[starter_uid][0] == 5020
+            and ae127_rej_states[src_base] == (37350, 5, 23, 12345)
+            and ae127_rej_states[src_branch_locked] == (37350, 6, 17, 777)
+            and ae127_rej_states[src_branch_ok] == (37350, 7, 19, 222)
+            and ae127_rej_states[src_team][0] == 37350
+            and ae127_rej_states[src_home][0] == 37350
+            and ae127_rej_states[src_cirrus][0] == 37350
+            and all(ae127_rej_db.get(uid) == 37350
+                    for uid in (src_base, src_branch_locked, src_branch_ok,
+                                src_team, src_home, src_cirrus))
+        )
+        failures += not step(
+            "0x47e7/0x47e8 rejects non-37350/unknown sources, invalid targets, "
+            "quality-gated branch 37250, team/home/cirrus and malformed payloads",
+            ae127_rej_ok,
+            f"rejects={ae127_rejects} raw={ae127_raw_rejects} "
+            f"adds={ae127_rej_adds} gold={ae127_rej_gold} "
+            f"states={ {k: ae127_rej_states[k] for k in (src_base, src_branch_locked, src_branch_ok)} } "
+            f"db={ae127_rej_db}")
+
+        ae127_ok_base = ae127_send(ae127, src_base, 37010)
+        ae127_base_adds = ger_adds(ae127)
+        drain_pushes(ae127)
+        ae127_base_states = ae127_states(ae127)
+        ae127_base_gold = read_gold(ae127)
+        drain_pushes(ae127)
+        con = sqlite3.connect(args.db)
+        ae127_base_db = con.execute(
+            "SELECT type_id, star, level, exp FROM ger WHERE id=?",
+            (src_base,)).fetchone()
+        con.close()
+        ae127_base_ok = (
+            ae127_ok_base == (SC_GER2_EXCHANGE, 1, True)
+            and [(g["ger_id"], g["type_id"], g["star"], g["level"], g["exp"])
+                 for g in ae127_base_adds]
+            == [(src_base, 37010, 5, 23, 12345)]
+            and ae127_base_states[src_base] == (37010, 5, 23, 12345)
+            and ae127_base_gold == 12345
+            and ae127_base_db == (37010, 5, 23, 12345)
+        )
+        failures += not step(
+            "0x47e8 converts 37350 q5->37010 in place, keeps star/level/exp, "
+            "pushes sc_ger_new_list and leaves gold untouched",
+            ae127_base_ok,
+            f"reply={ae127_ok_base} adds={ae127_base_adds} "
+            f"state={ae127_base_states.get(src_base)} "
+            f"gold={ae127_base_gold} db={ae127_base_db}")
+
+        ae127_ok_tree = ae127_send(ae127, src_branch_locked, 37230)
+        ae127_tree_adds = ger_adds(ae127)
+        drain_pushes(ae127)
+        ae127_ok_branch = ae127_send(ae127, src_branch_ok, 37250)
+        ae127_branch_adds = ger_adds(ae127)
+        drain_pushes(ae127)
+        ae127_final_states = ae127_states(ae127)
+        ae127_final_gold = read_gold(ae127)
+        drain_pushes(ae127)
+        con = sqlite3.connect(args.db)
+        ae127_final_db = dict(con.execute(
+            "SELECT id, type_id FROM ger WHERE role_id=?",
+            (role_id,)).fetchall())
+        ae127_final_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        ae127_tree_ok = (
+            ae127_ok_tree == (SC_GER2_EXCHANGE, 1, True)
+            and [(g["ger_id"], g["type_id"], g["star"])
+                 for g in ae127_tree_adds]
+            == [(src_branch_locked, 37230, 6)]
+            and ae127_ok_branch == (SC_GER2_EXCHANGE, 1, True)
+            and [(g["ger_id"], g["type_id"], g["star"])
+                 for g in ae127_branch_adds]
+            == [(src_branch_ok, 37250, 7)]
+            and ae127_final_states[src_branch_locked] == (37230, 6, 17, 777)
+            and ae127_final_states[src_branch_ok] == (37250, 7, 19, 222)
+            and ae127_final_gold == 12345
+            and ae127_final_db.get(src_branch_locked) == 37230
+            and ae127_final_db.get(src_branch_ok) == 37250
+            and ae127_final_version == SCHEMA_VERSION
+        )
+        failures += not step(
+            "0x47e8 allows base 37230 at q6 and branch 37250 at q7, pushing "
+            "each sc_ger_new_list update and persisting both at v75",
+            ae127_tree_ok,
+            f"tree={ae127_ok_tree}/{ae127_tree_adds} "
+            f"branch={ae127_ok_branch}/{ae127_branch_adds} "
+            f"states={ {k: ae127_final_states[k] for k in (src_branch_locked, src_branch_ok)} } "
+            f"db={ae127_final_db.get(src_branch_locked)}/"
+            f"{ae127_final_db.get(src_branch_ok)} gold={ae127_final_gold} "
+            f"v={ae127_final_version}")
+
+        ae127.close()
+        server.kill()
+        server.start()
+        ae127 = login(args.port, ae127_acct)
+        ae127_reload_states = ae127_states(ae127)
+        ae127_reload_adds = ger_adds(ae127)
+        drain_pushes(ae127)
+        ae127_replay_base = ae127_send(ae127, src_base, 37010)
+        ae127_replay_branch = ae127_send(ae127, src_branch_ok, 37250)
+        ae127_replay_tree = ae127_send(ae127, src_branch_locked, 37250)
+        ae127_replay_adds = ger_adds(ae127)
+        drain_pushes(ae127)
+        ae127_reload_gold = read_gold(ae127)
+        ae127_reload_states_after = ae127_states(ae127)
+        drain_pushes(ae127)
+        con = sqlite3.connect(args.db)
+        ae127_reload_db = dict(con.execute(
+            "SELECT id, type_id FROM ger WHERE role_id=?",
+            (role_id,)).fetchall())
+        ae127_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        ae127_reload_ok = (
+            ae127_reload_adds == []
+            and ae127_reload_states[src_base] == (37010, 5, 23, 12345)
+            and ae127_reload_states[src_branch_locked] == (37230, 6, 17, 777)
+            and ae127_reload_states[src_branch_ok] == (37250, 7, 19, 222)
+            and ae127_reload_states[starter_uid][0] == 5020
+            and ae127_reload_states[src_team][0] == 37350
+            and ae127_reload_states[src_home][0] == 37350
+            and ae127_reload_states[src_cirrus][0] == 37350
+            and ae127_replay_base == (SC_GER2_EXCHANGE, 2, True)
+            and ae127_replay_branch == (SC_GER2_EXCHANGE, 2, True)
+            and ae127_replay_tree == (SC_GER2_EXCHANGE, 2, True)
+            and ae127_replay_adds == []
+            and ae127_reload_gold == 12345
+            and ae127_reload_states_after[src_base] == (37010, 5, 23, 12345)
+            and ae127_reload_states_after[src_branch_locked] == (37230, 6, 17, 777)
+            and ae127_reload_states_after[src_branch_ok] == (37250, 7, 19, 222)
+            and ae127_reload_db.get(src_base) == 37010
+            and ae127_reload_db.get(src_branch_locked) == 37230
+            and ae127_reload_db.get(src_branch_ok) == 37250
+            and ae127_reload_db.get(src_team) == 37350
+            and ae127_reload_db.get(src_home) == 37350
+            and ae127_reload_db.get(src_cirrus) == 37350
+            and ae127_reload_version == SCHEMA_VERSION
+        )
+        failures += not step(
+            "SIGKILL reload retains converted 37010/37230/37250 types and "
+            "replays reject non-37350 sources without pushes or changes",
+            ae127_reload_ok,
+            f"reload={ae127_reload_states} adds={ae127_reload_adds} "
+            f"replays={ae127_replay_base}/{ae127_replay_branch}/"
+            f"{ae127_replay_tree} replay_adds={ae127_replay_adds} "
+            f"gold={ae127_reload_gold} after={ae127_reload_states_after} "
+            f"db={ae127_reload_db} v={ae127_reload_version}")
+        ae127.close()
 
     finally:
         server.stop()

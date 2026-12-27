@@ -1262,6 +1262,12 @@ class Catalog {
   [[nodiscard]] bool IsSuperGerRankTreeFood(uint16_t family_type,
                                              uint8_t quality,
                                              uint16_t food_type) const;
+  // 小百变怪换体 (cs_ger2_exchange 0x47e7): the client's getSRGerListByRank
+  // builds its choices from supergeneral rows with super_star == 1 (excluding
+  // 37350). A branch target (evolution_more gerTypeID2) only appears once the
+  // current quality is strictly greater than the row's threshold.
+  [[nodiscard]] bool IsSuperGerExchangeTarget(uint16_t ger_type_id,
+                                              uint8_t quality) const;
   [[nodiscard]] const SkillProto* FindSkill(uint16_t id) const;
   [[nodiscard]] const std::unordered_map<uint16_t, SkillProto>& skills() const {
     return skills_;

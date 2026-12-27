@@ -452,6 +452,16 @@ inline constexpr uint16_t kCmdGerPinkGerUpRank = 0x35E9;
 inline constexpr uint8_t kGerPinkGerUpRankOk = 1;
 inline constexpr uint8_t kGerPinkGerUpRankFailed = 2;
 
+// 小百变怪换体 cs_ger2_exchange (0x47e7) is the SR exchange panel: the
+// request is {u64 gerUID, u32 targetGerTypeID}; sc_ger2_exchange (0x47e8)
+// is {u8 status} (1 success, anything else rejected). Only 小百变怪 (37350)
+// can be transformed, it must not be in the formation, on the homestead or in
+// home_cirrus, and the target must be one of getSRGerListByRank's candidates.
+inline constexpr uint16_t kCmdGer2Exchange = 0x47E7;
+inline constexpr uint8_t kGer2ExchangeOk = 1;
+inline constexpr uint8_t kGer2ExchangeFailed = 2;
+inline constexpr uint32_t kGerExchangeSourceTypeId = 37350;
+
 // 觉醒 (M46f phase 2): four client commands from TK_GerManager. Each reply is
 // {u8 status, ...} where status 1 means success.
 //   cs_awake_ger 0x5079 {u64 gerUID, u8 slot} -> sc_awake_ger 0x507A
@@ -3689,6 +3699,7 @@ class World {
                                  SerBuffer* out);
   void OnGerBatchUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerPinkGerUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGer2Exchange(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialSelect(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialClear(SessionState* session, SerBuffer* in, SerBuffer* out);

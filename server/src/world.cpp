@@ -2223,6 +2223,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGerPinkGerUpRank:
       OnGerPinkGerUpRank(session, in, out);
       break;
+    case kCmdGer2Exchange:
+      OnGer2Exchange(session, in, out);
+      break;
     case kCmdAwakeGer: OnAwakeGer(session, in, out); break;
     case kCmdAwakeRecastGer: OnAwakeRecastGer(session, in, out); break;
     case kCmdAwakeExchangeSkill: OnAwakeExchangeSkill(session, in, out); break;
@@ -4683,6 +4686,69 @@ void World::OnGerPinkGerUpRank(SessionState* session, SerBuffer* in,
               static_cast<unsigned long long>(ger_uid), food_uids.size(),
               static_cast<unsigned>(target->star),
               static_cast<long long>(role->gold));
+}
+
+void World::OnGer2Exchange(SessionState* session, SerBuffer* in,
+                           SerBuffer* out) {
+  // cs_ger2_exchange (0x47e7) {u64 gerUID, u32 targetTypeID} ->
+  // sc_ger2_exchange (0x47e8) {u8 status}. PM_LayerGerExchangeMain sends
+  // the selected 小百变怪 (37350) uid and a type from getSRGerListByRank(current
+  // quality); the server changes the same spirit row's type in place and
+  // pushes the refreshed snapshot through sc_ger_new_list.
+  uint64_t ger_uid = 0;
+  uint32_t target_type = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU64(&ger_uid) || !in->ReadU32(&target_type) ||
+      role == nullptr || catalog_ == nullptr || repository_ == nullptr ||
+      target_type == 0 || target_type > 0xFFFF) {
+    out->WriteU8(kGer2ExchangeFailed);
+    return;
+  }
+  size_t index = 0;
+  Ger* source = nullptr;
+  for (; index < role->gers.size(); ++index) {
+    if (static_cast<uint64_t>(role->gers[index].id) == ger_uid) {
+      source = &role->gers[index];
+      break;
+    }
+  }
+  if (source == nullptr || source->type_id != kGerExchangeSourceTypeId ||
+      !catalog_->IsSuperGerExchangeTarget(
+          static_cast<uint16_t>(target_type), source->star)) {
+    out->WriteU8(kGer2ExchangeFailed);
+    return;
+  }
+  const bool in_formation =
+      std::find(role->formation.begin(), role->formation.end(),
+                static_cast<int64_t>(ger_uid)) != role->formation.end();
+  bool in_home_cirrus = false;
+  for (const Role::HomeCirrusState& state : role->home_cirrus) {
+    if (state.ger_id == ger_uid) {
+      in_home_cirrus = true;
+      break;
+    }
+  }
+  if (in_formation || in_home_cirrus ||
+      role->homeland_monster_uid == static_cast<int64_t>(ger_uid)) {
+    out->WriteU8(kGer2ExchangeFailed);
+    return;
+  }
+  const Role old_role = *role;
+  role->gers[index].type_id = target_type;
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    out->WriteU8(kGer2ExchangeFailed);
+    return;
+  }
+  PushGersNew(session, *role, {index});
+  out->WriteU8(kGer2ExchangeOk);
+  std::printf("[world] ger2_exchange role=%lld uid=%llu type=%u->%u "
+              "status=1 quality=%u\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid),
+              static_cast<unsigned>(kGerExchangeSourceTypeId),
+              static_cast<unsigned>(target_type),
+              static_cast<unsigned>(role->gers[index].star));
 }
 
 void World::OnGerSecondTransmigration(SessionState* session, SerBuffer* in,

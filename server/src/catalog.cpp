@@ -4163,6 +4163,25 @@ bool Catalog::IsSuperGerRankTreeFood(uint16_t family_type, uint8_t quality,
   return quality <= branch_it->second;
 }
 
+bool Catalog::IsSuperGerExchangeTarget(uint16_t ger_type_id,
+                                       uint8_t quality) const {
+  if (ger_type_id == 0 || ger_type_id == 37350) return false;
+  const auto super_it = super_gers_.find(ger_type_id);
+  if (super_it == super_gers_.end() || super_it->second.sub_star != 1) {
+    return false;
+  }
+  const auto base_it = super_ger_rank_bases_.find(ger_type_id);
+  if (base_it == super_ger_rank_bases_.end() ||
+      base_it->second == ger_type_id) {
+    return true;
+  }
+  const auto tree_it = super_ger_rank_trees_.find(base_it->second);
+  if (tree_it == super_ger_rank_trees_.end()) return false;
+  const auto branch_it = tree_it->second.find(ger_type_id);
+  if (branch_it == tree_it->second.end()) return false;
+  return quality > branch_it->second;
+}
+
 const SkillProto* Catalog::FindSkill(uint16_t id) const {
   const auto it = skills_.find(id);
   return it == skills_.end() ? nullptr : &it->second;

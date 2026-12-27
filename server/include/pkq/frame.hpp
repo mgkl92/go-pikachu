@@ -173,6 +173,9 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // 闪光升阶 (PM_NodeGerRankUpNewPanel): cs_pinkger_up_rank 0x35e9 answers
     // with sc_pinkger_up_rank 0x35ea.
     case 0x35E9: return 0x35EA;  // cs_pinkger_up_rank -> sc_pinkger_up_rank
+    // 小百变怪换体 (PM_LayerGerExchangeMain): cs_ger2_exchange 0x47e7 answers
+    // with sc_ger2_exchange 0x47e8.
+    case 0x47E7: return 0x47E8;  // cs_ger2_exchange -> sc_ger2_exchange
     // 专属装备 (PM_ExcluEquipManager): flag 0x27a0 -> 0x27a1 and level-up
     // 0x2985 -> 0x2986 both keep request+1; listed explicitly so the client's
     // request/response pairs cannot drift.

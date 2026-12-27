@@ -393,9 +393,8 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   phase 123 五条（金币不足、13 条非法目标/材料/数量拒绝、7010 q20→21
   spconst7003 扣 30,000,000+2 体、20701 q25→26 spconst7001 扣
   48,000,000+4 体、SIGKILL 后保留与空料重放拒绝）；schema 仍 v75，无新表。
-- 仍待办：`0x35E9 cs_pinkger_up_rank`、
-  `0x35FD cs_pinkger_branch_up_rank`、`0x47E7 cs_ger2_exchange`，以及
-  `superger_rank` 神格与转生链。
+- 已由后续切片完成：`0x35E9 cs_pinkger_up_rank`（§4.7）、`0x47E7 cs_ger2_exchange`
+  （§4.8）；仍待办：`0x35FD cs_pinkger_branch_up_rank` 与 `superger_rank` 神格/转生链。
 
 ---
 
@@ -419,9 +418,9 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   phase 124 四条（7 条非法目标/缺料/截断拒绝、7010 q24→25 与 20711 q29→30
   消耗与推送、余 20047×10、SIGKILL 后保留、重放双目标回 2）；schema 仍 v75，
   无新表。
-- 仍待办：`0x35E9 cs_pinkger_up_rank`、
-  `0x35FD cs_pinkger_branch_up_rank`、`0x47E7 cs_ger2_exchange`，以及
-  `superger_rank` 神格链与 `ger_rank` 普通升阶链的剩余命令。
+- 已由后续切片完成：`0x35E9 cs_pinkger_up_rank`（§4.7）、`0x47E7 cs_ger2_exchange`
+  （§4.8）；仍待办：`0x35FD cs_pinkger_branch_up_rank`、`superger_rank` 神格链与
+  `ger_rank` 普通升阶链的剩余命令。
 
 ---
 
@@ -452,9 +451,9 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   611,248 金币 + 600 星之砂并删 3 只材料落 v75、缺金币 B 与缺砂 A 拒绝、SIGKILL
   保留、补足后 7010 q6→q8 余 700 砂与闪光目标 27010 q5→q6 扣 700 砂至
   4,718,767 金币、再次 SIGKILL 保留与重放删料回 2）；schema 仍 v75，无新表。
-- 仍待办：`0x35E9 cs_pinkger_up_rank`、`0x35FD cs_pinkger_branch_up_rank`、
-  `0x47E7 cs_ger2_exchange`，以及 `superger_rank` 神格链与 `ger_rank` 普通升阶链
-  的剩余命令。
+- 已由后续切片完成：`0x35E9 cs_pinkger_up_rank`（§4.7）、`0x47E7 cs_ger2_exchange`
+  （§4.8）；仍待办：`0x35FD cs_pinkger_branch_up_rank`、`superger_rank` 神格链与
+  `ger_rank` 普通升阶链的剩余命令。
 
 ---
 
@@ -492,8 +491,34 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   37010 本体并落 v75；SIGKILL 保留与缺金缺料重放拒绝；32106 不足拒绝不扣；
   分支树 37230 q6→q7 接受 37230 q2 + 37250 q5 两本体；最终 SIGKILL 保留）；
   schema 仍 v75，无新表。
-- 仍待办：`0x35FD cs_pinkger_branch_up_rank`、`0x47E7 cs_ger2_exchange`，
-  以及 `ger_rank` 普通升阶链与水晶/魂装链的剩余命令。
+- 已由后续切片完成：`0x47E7 cs_ger2_exchange`（§4.8）；仍待办：
+  `0x35FD cs_pinkger_branch_up_rank`、`ger_rank` 普通升阶链与水晶/魂装链的剩余命令。
+
+---
+
+## 4.8 小百变怪换体 `cs_ger2_exchange` 0x47E7 → 0x47E8（M54 A2 切片 5）
+
+- 协议：`TK_GerManager::cs_ger2_exchange` 写 `{u64 gerUID, u32 targetType}`；
+  应答 `sc_ger2_exchange 0x47E8` 仅 `{u8 status}`（1 成功，2 失败），无尾随字段。
+  `PM_LayerGerExchangeMain` 选源取 `37350`（小百变怪），成功后本地清空选择刷新。
+- 配表与规则：`Catalog::IsSuperGerExchangeTarget(type_id, quality)` 只接受
+  `xml/supergeneral` 中 `super_star == 1` 且非 `37350` 的目标。基础目标
+  （`super_ger_rank_bases_` 缺失或自映射）恒可换；分支目标（如
+  `37230`→`37250`）要求源当前品质大于 `evolution_more` 阈值（`37230`/`37250`
+  的最小品质为 6，源需 `quality > 6`，即 q7 起可换分支高阶）。
+- 成功条件：源存在于本人主表 `role.gers` 且 `type_id == 37350`；目标 id 非 0、
+  不超过 `0xFFFF`、非自身 `37350` 且 `IsSuperGerExchangeTarget` 通过；源不在
+  `role.formation`、不是 `homeland.monster_uid`、也未被任何
+  `home_cirrus[*].ger_id` 引用。
+- 状态变更：原地替换 `GerRole::type_id`，保留 `star/level/exp/skin_id` 等全部养成
+  数据，不扣金币/材料；保存前取整份 `Role` 快照，`SaveRole` 失败回滚；成功后
+  `PushGersNew(session, *role, {index})` 发 `0x28EA` 单行刷新并回 `{u8 1}`。
+- 失败路径只回 `{u8 2}`，不改状态不写库：未知源 uid、非 37350 源、目标 0/
+  超 0xFFFF、未知或 `super_star != 1` 目标、`37350` 目标、源品质不足的分支目标、
+  主阵/家园/环绕物占用、截断或空包。
+- 校验：`vertical_slice.py` 步骤 26f（8 条拒绝回包）；`persistence_check.py`
+  phase 127 四条（12 条非法源/目标/占用与 3 条畸形包拒绝；基础/分支成功换型、
+  `0x28EA` 推送、SIGKILL 保留与重放拒绝）。schema 仍 v75，无新表。
 
 ---
 
@@ -517,8 +542,8 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
    同时 `GerData::copyData` 的 `speed(+0x180)` 字段改用 table 的 type 27（不再恒 0）。
    `vertical_slice` 的第 5 步改成读真实帧（校验 12=100 / 15=15 / 27=38、70/70 字节
    消费），第 12 步（升级药）改从 `cs_ger_info` 读升级前后等级/经验。
-7. **转生/阶位链**：二转升星、二转换体、批量升星与闪光升阶已落地
-   （§4.4–§4.7）；`0x35FD` 闪光分支升阶与 `0x47E7` 换体仍需逐个取证。
+7. **转生/阶位链**：二转升星、二转换体、批量升星、闪光升阶与小百变怪换体已落地
+   （§4.4–§4.8）；`0x35FD` 闪光分支升阶仍需逐个取证。
 
 ---
 
