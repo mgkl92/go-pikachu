@@ -622,6 +622,8 @@ CMD_GER_SECOND_UP_RANK = 0x28F8
 SC_GER_SECOND_UP_RANK = 0x28F9
 CMD_GER_SECOND_TRANSMIGRATION = 0x28FC
 SC_GER_SECOND_TRANSMIGRATION = 0x28FD
+CMD_GER_BATCH_UPRANK = 0x28FA
+SC_GER_BATCH_UPRANK = 0x28FB
 # 资质: upgrade 0x2900 -> 0x2901, preview 0x2902 -> 0x2903.
 CMD_ROLE_CAN_TRANSMIGRATION = 0x27B7
 CMD_ROLE_DO_TRANSMIGRATION = 0x27B5
@@ -17613,6 +17615,382 @@ def main() -> int:
             f"gold={ae124_reload_gold}/{ae124_gold0} "
             f"version={ae124_reload_version}")
         ae124.close()
+
+        # Phase 125: 普通批量升星 cs_ger_batch_uprank (0x28fa -> 0x28fb). A batch
+        # of same-gestar quality-0/level<=1 bodies raises the target's quality one
+        # step per body, charging xml/ger_rank coin and 20071 星之砂 (itemcost) for
+        # every step crossed. Quality 9/19 special steps and super/light bodies are
+        # rejected; a light target is legal. Schema is unchanged at v75.
+        print("\nPhase 125: batch spirit rank-up (0x28FA -> 0x28FB, schema v75)")
+        ae125_acct = "ae125_" + str(args.port)
+        ae125 = login(args.port, ae125_acct)
+        role_id = role_snapshot(ae125)["uid"]
+        ae125.close()
+
+        server.stop()
+        con = sqlite3.connect(args.db)
+        target_a = con.execute(
+            "SELECT id FROM ger WHERE role_id=? ORDER BY id LIMIT 1",
+            (role_id,)).fetchone()[0]
+        con.execute("UPDATE role SET gold=? WHERE id=?", (1_000_000, role_id))
+        con.execute(
+            "UPDATE ger SET type_id=?, star=?, level=1, exp=0 WHERE id=?",
+            (5010, 5, target_a))
+        con.execute(
+            "INSERT INTO item(role_id, item_id, count) VALUES(?,?,?) "
+            "ON CONFLICT(role_id, item_id) DO UPDATE SET count=excluded.count",
+            (role_id, 20071, 600))
+
+        def ae125_add(ger_type, star, level=1):
+            cur = con.execute(
+                "INSERT INTO ger(role_id, type_id, star, level, exp) VALUES(?,?,?,?,0)",
+                (role_id, ger_type, star, level))
+            return cur.lastrowid
+
+        target_b = ae125_add(7010, 6)
+        target_c = ae125_add(27010, 5)
+        target_d = ae125_add(5020, 8)
+        target_e = ae125_add(5020, 9)
+        target_f = ae125_add(37010, 5)
+        f0 = ae125_add(5020, 0)
+        f1 = ae125_add(5020, 0)
+        f2 = ae125_add(5020, 0)
+        f_hi = ae125_add(5020, 0, level=2)
+        f_q5 = ae125_add(5020, 5)
+        f_light = ae125_add(25020, 0)
+        f_star6 = ae125_add(6010, 0)
+        b1 = ae125_add(7011, 0)
+        b2 = ae125_add(7011, 0)
+        c1 = ae125_add(7011, 0)
+        a9 = ae125_add(5020, 0)
+        con.commit()
+        con.close()
+
+        server.start()
+        ae125 = login(args.port, ae125_acct)
+        drain_pushes(ae125)
+
+        def ae125_send(cli, target, foods):
+            payload = struct.pack(">QH", target, len(foods)) + b"".join(
+                struct.pack(">Q", uid) for uid in foods)
+            reply = cli.call(CMD_GER_BATCH_UPRANK, payload)
+            r = Reader(reply.payload)
+            status = r.u8()
+            uid = r.u64() if status == 1 else None
+            return reply.cmd, status, uid, r.pos == len(r.data)
+
+        def ae125_deletes(cli):
+            cli.call(CMD_VERSION)
+            out = []
+            for push in cli.pushes:
+                if push.cmd != 0x28BE:
+                    continue
+                r = Reader(push.payload)
+                for _ in range(r.u16()):
+                    out.append(r.u64())
+                assert r.pos == len(r.data)
+            return out
+
+        def ae125_stars():
+            return {g["ger_id"]: g["star"] for g in ger_records(ae125)}
+
+        # 1. Reject branches: crossing the q9 cap, special q9/q19, super target,
+        # empty list, level>1/quality>0/light/wrong-gestar/duplicate/self/missing
+        # food, and the malformed count/length tails. No frame or state may change.
+        bad_cases = [
+            (target_d, [f0, f1, f2]),
+            (target_e, [f0]),
+            (target_f, [f0]),
+            (target_a, []),
+            (target_a, [f0, f_hi]),
+            (target_a, [f0, f_q5]),
+            (target_a, [f0, f_light]),
+            (target_a, [f0, f_star6]),
+            (target_a, [f0, f0]),
+            (target_a, [f0, target_a]),
+            (target_a, [f0, 9999]),
+        ]
+        ae125_rejects = [ae125_send(ae125, t, foods) for t, foods in bad_cases]
+        ae125_raw_rejects = []
+        for payload in (
+            b"",
+            struct.pack(">Q", target_a),
+            struct.pack(">QH", target_a, 1),
+            struct.pack(">QH", target_a, 65),
+        ):
+            reply = ae125.call(CMD_GER_BATCH_UPRANK, payload)
+            r = Reader(reply.payload)
+            ae125_raw_rejects.append(
+                (reply.cmd, r.u8(), r.pos == len(r.data)))
+        ae125_rej_upd = item_counts(ae125)
+        ae125_rej_del_item = item_deletes(ae125)
+        ae125_rej_del_ger = ae125_deletes(ae125)
+        ae125_rej_gold = read_gold(ae125)
+        ae125_rej_stars = ae125_stars()
+        ae125_rej_foods = [g["ger_id"] for g in ger_records(ae125)]
+        drain_pushes(ae125)
+        ae125_ok_rejects = (
+            ae125_rejects == [(SC_GER_BATCH_UPRANK, 2, None, True)] * len(bad_cases)
+            and ae125_raw_rejects == [(SC_GER_BATCH_UPRANK, 2, True)] * 4
+            and ae125_rej_upd == {}
+            and ae125_rej_del_item == []
+            and ae125_rej_del_ger == []
+            and ae125_rej_gold == 1_000_000
+            and ae125_rej_stars[target_a] == 5
+            and ae125_rej_stars[target_b] == 6
+            and ae125_rej_stars[target_c] == 5
+            and ae125_rej_stars[target_d] == 8
+            and ae125_rej_stars[target_e] == 9
+            and ae125_rej_stars[target_f] == 5
+            and all(uid in ae125_rej_foods
+                    for uid in (f0, f1, f2, f_hi, f_q5, f_light, f_star6, b1, b2))
+        )
+        failures += not step(
+            "0x28fa/0x28fb rejects malformed and illegal batches without spending",
+            ae125_ok_rejects,
+            f"cases={ae125_rejects[:3]} raw={ae125_raw_rejects} "
+            f"upd={ae125_rej_upd} del={ae125_rej_del_item}/{ae125_rej_del_ger} "
+            f"gold={ae125_rej_gold} stars={ae125_rej_stars}")
+
+        # 2. Success: target 5010 q5 + three 5020 q0 bodies -> q8. Cost is the
+        # star-5 q6+q7+q8 rows: 176380+203749+231119 = 611248 coin and
+        # 175+200+225 = 600 sand (the exact seeded stack, so 0x297b deletes it).
+        ae125_ok_a = ae125_send(ae125, target_a, [f0, f1, f2])
+        ae125_upd_a = item_counts(ae125)
+        ae125_del_item_a = item_deletes(ae125)
+        ae125_del_ger_a = ae125_deletes(ae125)
+        ae125_gold_a = read_gold(ae125)
+        ae125_recs_a = {g["ger_id"]: g["star"] for g in ger_records(ae125)}
+        drain_pushes(ae125)
+        con = sqlite3.connect(args.db)
+        ae125_db_stars_a = dict(con.execute(
+            "SELECT id, star FROM ger WHERE role_id=?", (role_id,)).fetchall())
+        ae125_db_gold_a = con.execute(
+            "SELECT gold FROM role WHERE id=?", (role_id,)).fetchone()[0]
+        ae125_db_items_a = con.execute(
+            "SELECT count FROM item WHERE role_id=? AND item_id=20071",
+            (role_id,)).fetchall()
+        ae125_db_version_a = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        ae125_ok_a = (
+            ae125_ok_a == (SC_GER_BATCH_UPRANK, 1, target_a, True)
+            and ae125_upd_a == {}
+            and ae125_del_item_a == [20071]
+            and ae125_del_ger_a == [f0, f1, f2]
+            and ae125_gold_a == 388_752
+            and ae125_recs_a[target_a] == 8
+            and all(uid not in ae125_recs_a for uid in (f0, f1, f2))
+            and all(uid in ae125_recs_a
+                    for uid in (f_hi, f_q5, f_light, f_star6, b1, b2, c1, a9))
+            and ae125_db_stars_a[target_a] == 8
+            and all(uid not in ae125_db_stars_a for uid in (f0, f1, f2))
+            and ae125_db_gold_a == 388_752
+            and ae125_db_items_a == []
+            and ae125_db_version_a == SCHEMA_VERSION
+        )
+        failures += not step(
+            "0x28fa success q5->q8 consumes 611248 gold + 600 sand and 3 bodies, "
+            "persists v75",
+            ae125_ok_a,
+            f"reply={ae125_ok_a} upd={ae125_upd_a} del={ae125_del_item_a}/"
+            f"{ae125_del_ger_a} gold={ae125_gold_a} stars={ae125_recs_a} "
+            f"db={ae125_db_stars_a} gold_db={ae125_db_gold_a} "
+            f"items_db={ae125_db_items_a} v={ae125_db_version_a}")
+
+        # 3. Resource gates after spending: B needs 10871723 coin (only 388752
+        # left); A q8->q9 needs 258488 coin (available) + 250 sand (stack is gone).
+        ae125_rej_b = ae125_send(ae125, target_b, [b1, b2])
+        ae125_rej_a9 = ae125_send(ae125, target_a, [a9])
+        ae125_gate_upd = item_counts(ae125)
+        ae125_gate_del_item = item_deletes(ae125)
+        ae125_gate_del_ger = ae125_deletes(ae125)
+        ae125_gate_gold = read_gold(ae125)
+        ae125_gate_stars = ae125_stars()
+        ae125_gate_foods = [g["ger_id"] for g in ger_records(ae125)]
+        drain_pushes(ae125)
+        ae125_ok_gates = (
+            ae125_rej_b == (SC_GER_BATCH_UPRANK, 2, None, True)
+            and ae125_rej_a9 == (SC_GER_BATCH_UPRANK, 2, None, True)
+            and ae125_gate_upd == {}
+            and ae125_gate_del_item == []
+            and ae125_gate_del_ger == []
+            and ae125_gate_gold == 388_752
+            and ae125_gate_stars[target_a] == 8
+            and ae125_gate_stars[target_b] == 6
+            and all(uid in ae125_gate_foods for uid in (b1, b2, a9))
+        )
+        failures += not step(
+            "0x28fa rejects insufficient gold (target B) and sand (target A q9) "
+            "with no spend or deletion",
+            ae125_ok_gates,
+            f"b={ae125_rej_b} a9={ae125_rej_a9} upd={ae125_gate_upd} "
+            f"del={ae125_gate_del_item}/{ae125_gate_del_ger} "
+            f"gold={ae125_gate_gold} stars={ae125_gate_stars}")
+
+        # 4. SIGKILL reload keeps the q8 target, spent gold, removed bodies, gone
+        # sand stack and v75 stamp.
+        ae125.close()
+        server.kill()
+        server.start()
+        ae125 = login(args.port, ae125_acct)
+        ae125_reload_gold = read_gold(ae125)
+        ae125_reload_recs = {g["ger_id"]: g["star"] for g in ger_records(ae125)}
+        drain_pushes(ae125)
+        con = sqlite3.connect(args.db)
+        ae125_reload_db_stars = dict(con.execute(
+            "SELECT id, star FROM ger WHERE role_id=?", (role_id,)).fetchall())
+        ae125_reload_db_gold = con.execute(
+            "SELECT gold FROM role WHERE id=?", (role_id,)).fetchone()[0]
+        ae125_reload_db_items = con.execute(
+            "SELECT count FROM item WHERE role_id=? AND item_id=20071",
+            (role_id,)).fetchall()
+        ae125_reload_version = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        ae125_ok_reload = (
+            ae125_reload_gold == 388_752
+            and ae125_reload_recs[target_a] == 8
+            and all(uid not in ae125_reload_recs for uid in (f0, f1, f2))
+            and ae125_reload_db_stars[target_a] == 8
+            and all(uid not in ae125_reload_db_stars for uid in (f0, f1, f2))
+            and ae125_reload_db_gold == 388_752
+            and ae125_reload_db_items == []
+            and ae125_reload_version == SCHEMA_VERSION
+        )
+        failures += not step(
+            "SIGKILL reload retains batch q8 target, 388752 gold, deleted bodies "
+            "and absent sand at v75",
+            ae125_ok_reload,
+            f"gold={ae125_reload_gold} stars={ae125_reload_recs} "
+            f"db={ae125_reload_db_stars} gold_db={ae125_reload_db_gold} "
+            f"items={ae125_reload_db_items} v={ae125_reload_version}")
+
+        # 5. Top up gold to 20M and a 2400 sand stack: B (7010 q6 + two 7011 ->
+        # q8) costs 10871723 coin / 1700 sand leaving 700 sand; then light target
+        # C (27010 q5 + one 7011 -> q6) costs 4409510 coin / 700 sand, deleting
+        # the stack. Gold ends 20000000-10871723-4409510 = 4718767.
+        ae125.close()
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET gold=? WHERE id=?", (20_000_000, role_id))
+        con.execute(
+            "INSERT INTO item(role_id, item_id, count) VALUES(?,?,?) "
+            "ON CONFLICT(role_id, item_id) DO UPDATE SET count=excluded.count",
+            (role_id, 20071, 2400))
+        con.commit()
+        con.close()
+        server.start()
+        ae125 = login(args.port, ae125_acct)
+        drain_pushes(ae125)
+        ae125_ok_b = ae125_send(ae125, target_b, [b1, b2])
+        ae125_upd_b = item_counts(ae125)
+        ae125_del_item_b = item_deletes(ae125)
+        ae125_del_ger_b = ae125_deletes(ae125)
+        ae125_gold_b = read_gold(ae125)
+        drain_pushes(ae125)
+        ae125_ok_c = ae125_send(ae125, target_c, [c1])
+        ae125_upd_c = item_counts(ae125)
+        ae125_del_item_c = item_deletes(ae125)
+        ae125_del_ger_c = ae125_deletes(ae125)
+        ae125_gold_c = read_gold(ae125)
+        ae125_recs_c = {g["ger_id"]: g["star"] for g in ger_records(ae125)}
+        drain_pushes(ae125)
+        con = sqlite3.connect(args.db)
+        ae125_db_stars_c = dict(con.execute(
+            "SELECT id, star FROM ger WHERE role_id=?", (role_id,)).fetchall())
+        ae125_db_gold_c = con.execute(
+            "SELECT gold FROM role WHERE id=?", (role_id,)).fetchone()[0]
+        ae125_db_items_c = con.execute(
+            "SELECT count FROM item WHERE role_id=? AND item_id=20071",
+            (role_id,)).fetchall()
+        ae125_db_version_c = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        ae125_ok_bc = (
+            ae125_ok_b == (SC_GER_BATCH_UPRANK, 1, target_b, True)
+            and ae125_upd_b == {20071: (0x2976, 700)}
+            and ae125_del_item_b == []
+            and ae125_del_ger_b == [b1, b2]
+            and ae125_gold_b == 9_128_277
+            and ae125_ok_c == (SC_GER_BATCH_UPRANK, 1, target_c, True)
+            and ae125_upd_c == {}
+            and ae125_del_item_c == [20071]
+            and ae125_del_ger_c == [c1]
+            and ae125_gold_c == 4_718_767
+            and ae125_recs_c[target_a] == 8
+            and ae125_recs_c[target_b] == 8
+            and ae125_recs_c[target_c] == 6
+            and ae125_recs_c[target_d] == 8
+            and ae125_recs_c[target_e] == 9
+            and ae125_recs_c[target_f] == 5
+            and all(uid not in ae125_recs_c for uid in (b1, b2, c1))
+            and ae125_db_stars_c[target_b] == 8
+            and ae125_db_stars_c[target_c] == 6
+            and ae125_db_gold_c == 4_718_767
+            and ae125_db_items_c == []
+            and ae125_db_version_c == SCHEMA_VERSION
+        )
+        failures += not step(
+            "0x28fa succeeds for B q6->q8 (1700 sand leaves 700 then light target "
+            "C q5->q6 consumes 700) to 4718767 gold at v75",
+            ae125_ok_bc,
+            f"b={ae125_ok_b} upd={ae125_upd_b} del={ae125_del_item_b}/"
+            f"{ae125_del_ger_b} gold={ae125_gold_b}; c={ae125_ok_c} "
+            f"upd={ae125_upd_c} del={ae125_del_item_c}/{ae125_del_ger_c} "
+            f"gold={ae125_gold_c} stars={ae125_recs_c} db={ae125_db_stars_c} "
+            f"gold_db={ae125_db_gold_c} items={ae125_db_items_c} "
+            f"v={ae125_db_version_c}")
+
+        # 6. Final SIGKILL reload keeps B q8/C q6, 4718767 gold, gone sand, v75;
+        # replaying B with its deleted bodies or C with the consumed body rejects
+        # with status 2 and no spend/push.
+        ae125.close()
+        server.kill()
+        server.start()
+        ae125 = login(args.port, ae125_acct)
+        ae125_final_recs = {g["ger_id"]: g["star"] for g in ger_records(ae125)}
+        drain_pushes(ae125)
+        ae125_replay_b = ae125_send(ae125, target_b, [b1, b2])
+        ae125_replay_c = ae125_send(ae125, target_c, [c1])
+        ae125_replay_upd = item_counts(ae125)
+        ae125_replay_del_item = item_deletes(ae125)
+        ae125_replay_del_ger = ae125_deletes(ae125)
+        ae125_final_gold = read_gold(ae125)
+        drain_pushes(ae125)
+        con = sqlite3.connect(args.db)
+        ae125_final_db_stars = dict(con.execute(
+            "SELECT id, star FROM ger WHERE role_id=?", (role_id,)).fetchall())
+        ae125_final_db_gold = con.execute(
+            "SELECT gold FROM role WHERE id=?", (role_id,)).fetchone()[0]
+        ae125_final_db_items = con.execute(
+            "SELECT count FROM item WHERE role_id=? AND item_id=20071",
+            (role_id,)).fetchall()
+        ae125_final_version = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        ae125_ok_final = (
+            ae125_replay_b == (SC_GER_BATCH_UPRANK, 2, None, True)
+            and ae125_replay_c == (SC_GER_BATCH_UPRANK, 2, None, True)
+            and ae125_replay_upd == {}
+            and ae125_replay_del_item == []
+            and ae125_replay_del_ger == []
+            and ae125_final_gold == 4_718_767
+            and ae125_final_recs[target_b] == 8
+            and ae125_final_recs[target_c] == 6
+            and ae125_final_db_stars[target_b] == 8
+            and ae125_final_db_stars[target_c] == 6
+            and ae125_final_db_gold == 4_718_767
+            and ae125_final_db_items == []
+            and ae125_final_version == SCHEMA_VERSION
+        )
+        failures += not step(
+            "SIGKILL reload retains B q8/C q6 at 4718767 gold and replays reject "
+            "on deleted food with no spend",
+            ae125_ok_final,
+            f"replay_b={ae125_replay_b} replay_c={ae125_replay_c} "
+            f"upd={ae125_replay_upd} del={ae125_replay_del_item}/"
+            f"{ae125_replay_del_ger} gold={ae125_final_gold} "
+            f"stars={ae125_final_recs} db={ae125_final_db_stars} "
+            f"gold_db={ae125_final_db_gold} items={ae125_final_db_items} "
+            f"v={ae125_final_version}")
+        ae125.close()
 
     finally:
         server.stop()

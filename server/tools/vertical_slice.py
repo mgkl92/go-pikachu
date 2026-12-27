@@ -417,6 +417,8 @@ CMD_GER_UP_RANK = 0x28B8
 CMD_GER_SECOND_UP_RANK = 0x28F8
 # 二转换体 (M18): 0x28FC -> 0x28FD {u8 status}.
 CMD_GER_SECOND_TRANSMIGRATION = 0x28FC
+# 批量升星 (M18): 0x28FA -> 0x28FB {u8 status, [u64 gerUID] on status 1}.
+CMD_GER_BATCH_UPRANK = 0x28FA
 # 资质确认 0x2900 -> 0x2901 {u8 status, [u64 uid, u8 lv, u64 exp]}
 CMD_GER_UP_INTELLIGENCE = 0x2900
 # 转生: conditions 0x27B7 -> 0x27B8 (7 x u32), confirm 0x27B5 -> 0x27B6 (u32).
@@ -8100,6 +8102,26 @@ def run(port: int, account: str) -> bool:
         "unknown uids plus empty/truncated payloads with status 2 and no tail",
         transm_bad == [(0x28FD, 2, True)] * 4,
         f"responses={transm_bad}")
+
+    # 26d. 批量升星 (M18): cs_ger_batch_uprank 0x28fa -> 0x28fb
+    # {u8 status, [u64 gerUID] on success}. The starter is quality 5 and owns no
+    # food bodies, so the fresh-save slice exercises the reject branches;
+    # persistence_check.py phase 125 covers the paid success path.
+    batch_bad = []
+    for payload in (
+        struct.pack(">QH", ger_uid, 0),
+        struct.pack(">QH", 9999, 1) + struct.pack(">Q", ger_uid),
+        struct.pack(">QH", ger_uid, 1) + struct.pack(">Q", ger_uid),
+        struct.pack(">Q", ger_uid),
+    ):
+        reply = client.call(CMD_GER_BATCH_UPRANK, payload)
+        rr = Reader(reply.payload)
+        batch_bad.append((reply.cmd, rr.u8(), rr.pos == len(rr.data)))
+    failures += not step(
+        "cs_ger_batch_uprank 0x28fa/0x28fb rejects empty, unknown-target, "
+        "self-food and truncated payloads with status 2 and no tail",
+        batch_bad == [(0x28FB, 2, True)] * 4,
+        f"responses={batch_bad}")
 
     # 27. 宝典 (M20, PM_GerHandBookManager). The window is client-side: its eight
     # tabs are built from xml/ger_handbook by initConfig @0x13cdf94, so 0x5AA3 only

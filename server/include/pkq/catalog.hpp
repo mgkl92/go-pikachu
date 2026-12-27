@@ -119,6 +119,16 @@ struct GerRankGodCostProto {
   std::vector<AwakeConsumeItemProto> items;
 };
 
+// One row of `xml/ger_rank` (`<rank star="template gestar 1..7"
+// quality="target star step 0..30" coin="..." itemcost="..."/>`).
+// `xml/ger_rank_light` ships the same rows. Coin is deducted from
+// `role.gold`; item_cost is the count of item 20071 星之砂 consumed for the
+// normal `cs_ger_batch_uprank` evolution steps below quality 20.
+struct GerRankCostProto {
+  uint32_t coin = 0;
+  uint32_t item_cost = 0;
+};
+
 // One `<level>` row under `xml/item/AwakeConsume`'s `<IsMega value="N">`.
 struct AwakeLevelConsumeProto {
   uint8_t level = 0;
@@ -1226,6 +1236,8 @@ class Catalog {
       uint16_t spconst, uint8_t quality) const;
   [[nodiscard]] const GerRankGodCostProto* FindGerRankGodCost(
       uint16_t rank_id) const;
+  [[nodiscard]] const GerRankCostProto* FindGerRankCost(
+      uint8_t star, uint8_t quality) const;
   [[nodiscard]] const SkillProto* FindSkill(uint16_t id) const;
   [[nodiscard]] const std::unordered_map<uint16_t, SkillProto>& skills() const {
     return skills_;
@@ -2389,6 +2401,7 @@ class Catalog {
   std::unordered_map<uint16_t, std::array<GerSecondRankCostProto, 8>>
       ger_second_rank_costs_;
   std::unordered_map<uint16_t, GerRankGodCostProto> ger_rank_god_costs_;
+  std::unordered_map<uint16_t, GerRankCostProto> ger_rank_costs_;
   std::unordered_map<uint32_t, GerProto> super_gers_;
   std::unordered_map<uint32_t, GerProto> mirage_gers_;
   std::vector<CombineRecipeProto> combine_recipes_;

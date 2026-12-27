@@ -9,8 +9,9 @@
 > **精灵记录布局从 151 字节修成 78 字节**（§4.3，多精灵以前会错位）。
 > 2026-12-24 补：M50 已把资质 `attr_addition` 接入所有玩家侧 actor、
 > `cs_ger_info` 快照与战力/战力排行（§4.2.6）。
-> M54 A2 切片 1/2 已落地精灵二转升星 `0x28F8 → 0x28F9`（§4.4）与二转换体
-> `0x28FC → 0x28FD`（§4.5），转生/神格/其余阶位链仍属待办。路线图 `PLAN_B.md`；入口可达性 `NEXT_STEP.md`
+> M54 A2 切片 1/2/3 已落地精灵二转升星 `0x28F8 → 0x28F9`（§4.4）、二转换体
+> `0x28FC → 0x28FD`（§4.5）与批量升星 `0x28FA → 0x28FB`（§4.6），
+> 转生/神格/其余阶位链仍属待办。路线图 `PLAN_B.md`；入口可达性 `NEXT_STEP.md`
 > 「2026-11-12 精灵成长面板前置确认」。
 
 ---
@@ -392,7 +393,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   phase 123 五条（金币不足、13 条非法目标/材料/数量拒绝、7010 q20→21
   spconst7003 扣 30,000,000+2 体、20701 q25→26 spconst7001 扣
   48,000,000+4 体、SIGKILL 后保留与空料重放拒绝）；schema 仍 v75，无新表。
-- 仍待办：`0x28FA cs_ger_batch_uprank`、`0x35E9 cs_pinkger_up_rank`、
+- 仍待办：`0x35E9 cs_pinkger_up_rank`、
   `0x35FD cs_pinkger_branch_up_rank`、`0x47E7 cs_ger2_exchange`，以及
   `superger_rank` 神格与转生链。
 
@@ -418,9 +419,42 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   phase 124 四条（7 条非法目标/缺料/截断拒绝、7010 q24→25 与 20711 q29→30
   消耗与推送、余 20047×10、SIGKILL 后保留、重放双目标回 2）；schema 仍 v75，
   无新表。
-- 仍待办：`0x28FA cs_ger_batch_uprank`、`0x35E9 cs_pinkger_up_rank`、
+- 仍待办：`0x35E9 cs_pinkger_up_rank`、
   `0x35FD cs_pinkger_branch_up_rank`、`0x47E7 cs_ger2_exchange`，以及
   `superger_rank` 神格链与 `ger_rank` 普通升阶链的剩余命令。
+
+---
+
+## 4.6 批量升星 `cs_ger_batch_uprank` 0x28FA → 0x28FB（M54 A2 切片 3）
+
+- 请求：`TK_GerManager::cs_ger_batch_uprank` 写 `{u64 gerUID, u16 materialCount,
+  materialCount × u64 materialUID}`（`PM_NodeGerRankUpNewPanel::onCommit` 从已选
+  材料列表逐只写 `GerData::getGerID`）。应答 `sc_ger_batch_uprank 0x28FB` 成功为
+  `{u8 status=1, u64 gerUID}`，失败仅 `{u8 status=2}`，无尾随字段。
+- 配表：Catalog 解析 `xml/ger_rank`（157 条 `<rank star="..." quality="..."
+  coin="..." itemcost="..."/>`；`ger_rank_light` 与它相同，不另载）到
+  `ger_rank_costs_`，按 `(star, quality)` 查行。`coin` 从 `role.gold` 扣，
+  `itemcost` 为跨每个品质步消耗的 20071 星之砂数量；`star` 是模板 `gestar`
+  （1..7），`quality` 是目标品质（0..30）。
+- 成功条件：目标为本人主表普通模板（`sub_star=0`）且当前品质 `< 20`、不是特殊
+  门槛 9/19；`new_quality = old_quality + materialCount` 不超过 `old/10*10+9`
+  （单次不能跨十位段上限）；每只材料非 0、非目标、互不重复、不在 `role.formation`，
+  模板同 `gestar`、非闪光（`is_light=0`）、非神格/幻影且 `sub_star=0`，材料自身
+  `star==0` 且 `level<=1`（`type_id 2..9` 经验卡拒收）；目标材料列表不能为空且
+  `materialCount<=64`。逐品质步查 `xml/ger_rank` 行，累计 `coin` 与 `itemcost`；
+  金币与 `FindItem(20071).count` 必须足够。目标自身是闪光模板时合法。
+- 状态变更：`role.gold -= coin_cost`，`role.ConsumeItem(20071, item_cost)`，目标
+  `star = new_quality`，从 `role.gers` 删所有材料行，已保存快照回滚保存失败。
+  `SaveRole` 成功推 `PushCurrency`、`PushItemCounts({20071})`、逐只
+  `PushGerRemoved`（`0x28BE`）与 `PushAchievementChange(kTaskConditionFightPower)`。
+- 校验：`vertical_slice.py` 步骤 26d（4 条拒绝回包）、`persistence_check.py`
+  phase 125 六条（13 类非法目标/材料/数量与 4 类空/截断拒绝、5010 q5→q8 扣
+  611,248 金币 + 600 星之砂并删 3 只材料落 v75、缺金币 B 与缺砂 A 拒绝、SIGKILL
+  保留、补足后 7010 q6→q8 余 700 砂与闪光目标 27010 q5→q6 扣 700 砂至
+  4,718,767 金币、再次 SIGKILL 保留与重放删料回 2）；schema 仍 v75，无新表。
+- 仍待办：`0x35E9 cs_pinkger_up_rank`、`0x35FD cs_pinkger_branch_up_rank`、
+  `0x47E7 cs_ger2_exchange`，以及 `superger_rank` 神格链与 `ger_rank` 普通升阶链
+  的剩余命令。
 
 ---
 
@@ -444,7 +478,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
    同时 `GerData::copyData` 的 `speed(+0x180)` 字段改用 table 的 type 27（不再恒 0）。
    `vertical_slice` 的第 5 步改成读真实帧（校验 12=100 / 15=15 / 27=38、70/70 字节
    消费），第 12 步（升级药）改从 `cs_ger_info` 读升级前后等级/经验。
-7. **转生/阶位链**：二转升星与二转换体已落地（§4.4/§4.5）；`0x28FA` 批量升星、
+7. **转生/阶位链**：二转升星、二转换体与批量升星已落地（§4.4/§4.5/§4.6）；
    `0x35E9`/`0x35FD` 闪光升阶、`0x47E7` 换体与 `superger_rank` 神格链仍需逐个取证。
 
 ---

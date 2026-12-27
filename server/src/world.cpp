@@ -2217,6 +2217,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGerSecondTransmigration:
       OnGerSecondTransmigration(session, in, out);
       break;
+    case kCmdGerBatchUpRank:
+      OnGerBatchUpRank(session, in, out);
+      break;
     case kCmdAwakeGer: OnAwakeGer(session, in, out); break;
     case kCmdAwakeRecastGer: OnAwakeRecastGer(session, in, out); break;
     case kCmdAwakeExchangeSkill: OnAwakeExchangeSkill(session, in, out); break;
@@ -4380,6 +4383,131 @@ void World::OnGerSecondUpRank(SessionState* session, SerBuffer* in,
               static_cast<unsigned long long>(ger_uid), food_uids.size(),
               static_cast<unsigned>(new_star),
               static_cast<long long>(role->gold));
+}
+
+
+void World::OnGerBatchUpRank(SessionState* session, SerBuffer* in,
+                             SerBuffer* out) {
+  // cs_ger_batch_uprank (0x28fa) {u64 gerUID, u16 materialCount,
+  // materialCount x u64 materialGerUID} -> sc_ger_batch_uprank (0x28fb)
+  // {u8 status, u64 gerUID} on success, {u8 status} on failure. Every material
+  // must be a quality-0, level<=1, same-gestar, non-light/sub-star body; each
+  // raises the target quality by one and xml/ger_rank charges the coin and
+  // 20071 星之砂 (itemcost) for the crossed steps below the decade cap.
+  uint64_t ger_uid = 0;
+  uint16_t material_count = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU64(&ger_uid) || !in->ReadU16(&material_count) ||
+      material_count == 0 || material_count > 64 || role == nullptr ||
+      catalog_ == nullptr || repository_ == nullptr) {
+    out->WriteU8(kGerBatchUpRankFailed);
+    return;
+  }
+  std::vector<uint64_t> material_uids;
+  material_uids.reserve(material_count);
+  for (uint16_t i = 0; i < material_count; ++i) {
+    uint64_t uid = 0;
+    if (!in->ReadU64(&uid)) {
+      out->WriteU8(kGerBatchUpRankFailed);
+      return;
+    }
+    material_uids.push_back(uid);
+  }
+  Ger* target = FindGerById(role, ger_uid);
+  const GerProto* target_proto =
+      target == nullptr ? nullptr : catalog_->FindGer(target->type_id);
+  const uint32_t old_quality = target == nullptr ? 0 : target->star;
+  const uint32_t new_quality =
+      old_quality + static_cast<uint32_t>(material_uids.size());
+  const uint32_t quality_cap = (old_quality / 10) * 10 + 9;
+  bool valid = target != nullptr && target_proto != nullptr &&
+               target_proto->sub_star == 0 && old_quality < 20 &&
+               old_quality != 9 && old_quality != 19 &&
+               new_quality <= quality_cap;
+  std::unordered_set<uint64_t> seen;
+  if (valid) {
+    for (uint64_t uid : material_uids) {
+      if (uid == 0 || uid == ger_uid || !seen.insert(uid).second ||
+          std::find(role->formation.begin(), role->formation.end(),
+                    static_cast<int64_t>(uid)) != role->formation.end()) {
+        valid = false;
+        break;
+      }
+      const Ger* material = FindGerById(role, uid);
+      const GerProto* material_proto =
+          material == nullptr ? nullptr : catalog_->FindGer(material->type_id);
+      if (material == nullptr || material_proto == nullptr ||
+          material->star != 0 || material->level > 1 ||
+          material_proto->star != target_proto->star ||
+          material_proto->sub_star != 0 || material_proto->is_light ||
+          material_proto->is_divine || material_proto->is_mirage ||
+          (material->type_id >= 2 && material->type_id <= 9)) {
+        valid = false;
+        break;
+      }
+    }
+  }
+  uint64_t coin_cost = 0;
+  uint64_t item_cost = 0;
+  if (valid) {
+    for (uint32_t quality = old_quality + 1; quality <= new_quality; ++quality) {
+      const GerRankCostProto* step = catalog_->FindGerRankCost(
+          target_proto->star, static_cast<uint8_t>(quality));
+      if (step == nullptr || (step->coin == 0 && step->item_cost == 0)) {
+        valid = false;
+        break;
+      }
+      coin_cost += step->coin;
+      item_cost += step->item_cost;
+    }
+  }
+  if (!valid || role->gold < static_cast<int64_t>(coin_cost)) {
+    out->WriteU8(kGerBatchUpRankFailed);
+    return;
+  }
+  const ItemStack* sand = item_cost == 0 ? nullptr : role->FindItem(kGerRankSandItemId);
+  if (item_cost > 0 &&
+      (sand == nullptr || static_cast<uint64_t>(sand->count) < item_cost)) {
+    out->WriteU8(kGerBatchUpRankFailed);
+    return;
+  }
+
+  const Role old_role = *role;
+  role->gold -= static_cast<int64_t>(coin_cost);
+  if (item_cost > 0 &&
+      !role->ConsumeItem(kGerRankSandItemId, static_cast<uint32_t>(item_cost))) {
+    *role = old_role;
+    out->WriteU8(kGerBatchUpRankFailed);
+    return;
+  }
+  target->star = static_cast<uint8_t>(new_quality);
+  role->gers.erase(
+      std::remove_if(role->gers.begin(), role->gers.end(),
+                     [&material_uids](const Ger& ger) {
+                       return std::find(material_uids.begin(), material_uids.end(),
+                                        static_cast<uint64_t>(ger.id)) !=
+                              material_uids.end();
+                     }),
+      role->gers.end());
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    out->WriteU8(kGerBatchUpRankFailed);
+    return;
+  }
+
+  PushCurrency(session);
+  if (item_cost > 0) PushItemCounts(session, {kGerRankSandItemId});
+  for (uint64_t uid : material_uids) PushGerRemoved(session, uid);
+  PushAchievementChange(session, {kTaskConditionFightPower});
+  out->WriteU8(kGerBatchUpRankOk);
+  out->WriteU64(ger_uid);
+  std::printf("[world] ger batch_uprank role=%lld uid=%llu foods=%zu "
+              "status=1 star=%u gold=%lld sand=%llu\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid), material_uids.size(),
+              static_cast<unsigned>(new_quality),
+              static_cast<long long>(role->gold),
+              static_cast<unsigned long long>(item_cost));
 }
 
 void World::OnGerSecondTransmigration(SessionState* session, SerBuffer* in,

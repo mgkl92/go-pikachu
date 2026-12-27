@@ -430,6 +430,18 @@ inline constexpr uint16_t kCmdGerSecondTransmigration = 0x28FC;
 inline constexpr uint8_t kGerSecondTransmigrationOk = 1;
 inline constexpr uint8_t kGerSecondTransmigrationFailed = 2;
 
+// cs_ger_batch_uprank (0x28fa) is the multi-food ordinary evolution button
+// for spirits below quality 20. TK_GerManager::cs_ger_batch_uprank writes
+// {u64 gerUID, u16 materialCount, materialCount x u64 materialGerUID};
+// PM_NodeGerRankUpNewPanel fills the list with quality-0, level<=1,
+// non-light same-gestar spirits and `xml/ger_rank` charges the coin plus
+// 20071 星之砂 (itemcost) for every quality step crossed. sc_ger_batch_uprank
+// (0x28fb) is {u8 status, u64 gerUID} on status 1 and {u8 status} otherwise.
+inline constexpr uint16_t kCmdGerBatchUpRank = 0x28FA;
+inline constexpr uint8_t kGerBatchUpRankOk = 1;
+inline constexpr uint8_t kGerBatchUpRankFailed = 2;
+inline constexpr uint32_t kGerRankSandItemId = 20071;
+
 // 觉醒 (M46f phase 2): four client commands from TK_GerManager. Each reply is
 // {u8 status, ...} where status 1 means success.
 //   cs_awake_ger 0x5079 {u64 gerUID, u8 slot} -> sc_awake_ger 0x507A
@@ -3665,6 +3677,7 @@ class World {
   void OnGerSecondUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerSecondTransmigration(SessionState* session, SerBuffer* in,
                                  SerBuffer* out);
+  void OnGerBatchUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialSelect(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialClear(SessionState* session, SerBuffer* in, SerBuffer* out);

@@ -1389,6 +1389,24 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // 普通升星 cost (xml/ger_rank): one <rank star="gestar" quality="step"
+  // type="..." coin="..." itemcost="..."/> per template gestar 1..7 and
+  // target quality 0..30. The `type` 7001/7003 marker is ignored here; the
+  // batch handler charges the coin and 20071 星之砂 sums for the steps crossed.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/ger_rank");
+    for (const XmlRow& row : ParseXmlRows(text, "rank")) {
+      const uint32_t star = ToU32(row.Get("star"));
+      const uint32_t quality = ToU32(row.Get("quality"));
+      if (star < 1 || star > 7 || quality > 30) continue;
+      GerRankCostProto cost;
+      cost.coin = ToU32(row.Get("coin"));
+      cost.item_cost = ToU32(row.Get("itemcost"));
+      if (cost.coin == 0 && cost.item_cost == 0) continue;
+      ger_rank_costs_[static_cast<uint16_t>((star << 8) | quality)] = cost;
+    }
+  }
+
   for (const StageProto& stage : stages_) {
     const std::string text =
         ReadFile(decoded_dir + "/xml/chapter/chapter_" + std::to_string(stage.id));
@@ -3993,6 +4011,8 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               z_skills_.size(), z_equips_.size());
   std::printf("[catalog] %zu 转生突破 rank rows (xml/ger_rank_god)\n",
               ger_rank_god_costs_.size());
+  std::printf("[catalog] %zu 升星 cost rows (xml/ger_rank)\n",
+              ger_rank_costs_.size());
   std::printf("[catalog] %zu trainer specialization skill rows, %zu character rows\n",
               trainer_special_skills_.size(), trainer_special_characters_.size());
   return !gers_.empty();
@@ -4027,6 +4047,16 @@ const GerRankGodCostProto* Catalog::FindGerRankGodCost(uint16_t rank_id) const {
   if (it == ger_rank_god_costs_.end() || it->second.items.empty()) {
     return nullptr;
   }
+  return &it->second;
+}
+
+const GerRankCostProto* Catalog::FindGerRankCost(uint8_t star,
+                                                 uint8_t quality) const {
+  if (star < 1 || star > 7 || quality > 30) return nullptr;
+  const auto it = ger_rank_costs_.find(
+      static_cast<uint16_t>((static_cast<uint16_t>(star) << 8) | quality));
+  if (it == ger_rank_costs_.end()) return nullptr;
+  if (it->second.coin == 0 && it->second.item_cost == 0) return nullptr;
   return &it->second;
 }
 

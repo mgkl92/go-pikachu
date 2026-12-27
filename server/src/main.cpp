@@ -635,6 +635,8 @@ int SelfTest() {
          "cs_ger_second_up_rank 0x28f8 answers 0x28f9");
   expect(pkq::ResponseCommandFor(0x28FC) == 0x28FD,
          "cs_ger_second_transmigration 0x28fc answers 0x28fd");
+  expect(pkq::ResponseCommandFor(0x28FA) == 0x28FB,
+         "cs_ger_batch_uprank 0x28fa answers 0x28fb");
   expect(pkq::ResponseCommandFor(0x4011) == 0x4012,
          "cs_maintask_info reply is 0x4012");
   expect(pkq::ResponseCommandFor(0x4013) == 0x4014,
