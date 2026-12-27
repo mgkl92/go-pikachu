@@ -483,6 +483,9 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             ALPHA_EQUIP_REINFORCE_NO_MATERIAL,
                             ALPHA_EQUIP_REINFORCE_FAILED,
                             item_counts, item_deletes, drain_pushes,
+                            trainer_rear_brief, trainer_rear_info,
+                            trainer_rear_insert, trainer_rear_mature,
+                            trainer_rear_accelerate,
                             ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL,
                             ALPHA_EQUIP_DIAMOND_QUALITY_STARS,
                             ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
@@ -562,7 +565,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 77
+SCHEMA_VERSION = 78
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -19649,6 +19652,519 @@ def main() -> int:
             f"{ae130_final_gold_db},{ae130_final_item_db},"
             f"{ae130_final_version})")
         ae130.close()
+
+        print("\nPhase 131: 饲育产蛋/孵化 (0x41A1..0x41AB, schema v78)")
+        ae131_acct = "ae131_" + str(args.port)
+        ae131 = login(args.port, ae131_acct)
+        ae131_role = role_snapshot(ae131)["uid"]
+        ae131.close()
+        server.stop()
+
+        con = sqlite3.connect(args.db)
+        ae131_version0 = con.execute("PRAGMA user_version").fetchone()[0]
+        ae131_tables0 = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name='role_brood'")]
+        con.execute(
+            "INSERT INTO role_trainer_prof(role_id,kind,type,level) "
+            "VALUES(?,0,2,2) "
+            "ON CONFLICT(role_id,kind,type) DO UPDATE SET level=2",
+            (ae131_role,))
+        con.execute("UPDATE role SET diamond=10000 WHERE id=?", (ae131_role,))
+        con.execute(
+            "INSERT INTO item(role_id,item_id,count) VALUES(?,?,2) "
+            "ON CONFLICT(role_id,item_id) DO UPDATE SET count=2",
+            (ae131_role, 31021))
+
+        def ae131_add_ger(ger_type, star, level=1, exp=0):
+            cur = con.execute(
+                "INSERT INTO ger(role_id,type_id,star,level,exp) "
+                "VALUES(?,?,?,?,?)",
+                (ae131_role, ger_type, star, level, exp))
+            return cur.lastrowid
+
+        ae131_parent_a = ae131_add_ger(2010, 0)
+        ae131_parent_b = ae131_add_ger(2010, 0)
+        ae131_bad_quality = ae131_add_ger(2010, 2)
+        con.commit()
+        con.close()
+
+        server.start()
+        ae131 = login(args.port, ae131_acct)
+        drain_pushes(ae131)
+
+        def ae131_ger_deletes(cli):
+            cli.call(CMD_VERSION)
+            out = []
+            for push in cli.pushes:
+                if push.cmd != 0x28BE:
+                    continue
+                r = Reader(push.payload)
+                for _ in range(r.u16()):
+                    out.append(r.u64())
+                assert r.pos == len(r.data)
+            return out
+
+        def ae131_empty_rows(kind):
+            return [{"index": i, "type": kind, "entries": [],
+                     "end": 0, "other": 0} for i in range(3)]
+
+        ae131_brief0 = trainer_rear_brief(ae131)
+        ae131_info_p0 = trainer_rear_info(ae131, 1)
+        ae131_info_b0 = trainer_rear_info(ae131, 2)
+        failures += not step(
+            "schema v78 creates role_brood; 饲育 career level 2 opens 3 empty "
+            "seats on both lists and an idle brief",
+            ae131_version0 == SCHEMA_VERSION
+            and ae131_tables0 == ["role_brood"]
+            and ae131_brief0 == {"produce": 1, "brood": 1,
+                                 "consumed": True}
+            and ae131_info_p0 == {"flag": 1, "which": 1,
+                                  "rows": ae131_empty_rows(1),
+                                  "consumed": True}
+            and ae131_info_b0 == {"flag": 1, "which": 2,
+                                  "rows": ae131_empty_rows(2),
+                                  "consumed": True},
+            f"version={ae131_version0} tables={ae131_tables0} "
+            f"brief={ae131_brief0} info={ae131_info_p0}/{ae131_info_b0}")
+
+        ae131_now_before_insert = time.time()
+        ae131_ins_p = trainer_rear_insert(
+            ae131, 0, 1, [ae131_parent_a, ae131_parent_b])
+        ae131_p_dels = ae131_ger_deletes(ae131)
+        drain_pushes(ae131)
+        ae131_info_p1 = trainer_rear_info(ae131, 1)
+        ae131_recs_after_p = {
+            g["ger_id"]: (g["type_id"], g["star"], g["level"], g["exp"])
+            for g in ger_records(ae131)}
+        con = sqlite3.connect(args.db)
+        ae131_db_p = con.execute(
+            "SELECT kind,slot,parent1_type,parent1_quality,parent2_type,"
+            "parent2_quality,egg_item_id,finish_at,duration "
+            "FROM role_brood WHERE role_id=? ORDER BY kind,slot",
+            (ae131_role,)).fetchall()
+        con.close()
+        ae131_row_p = ae131_info_p1["rows"][0] if ae131_info_p1["rows"] else {}
+        failures += not step(
+            "0x41a6 product insert consumes both quality-0 2010 parents, "
+            "answers the 2-parent body and writes a 14400s role_brood row",
+            ae131_ins_p.get("status") == 1
+            and ae131_ins_p.get("slot") == 0
+            and ae131_ins_p.get("kind") == 1
+            and ae131_ins_p.get("entries") == [(2010, 0), (2010, 0)]
+            and ae131_ins_p.get("other") == 14400
+            and ae131_ins_p.get("consumed")
+            and abs(ae131_ins_p.get("end", 0) -
+                    (ae131_now_before_insert + 14400)) <= 5
+            and ae131_p_dels == [ae131_parent_a, ae131_parent_b]
+            and ae131_parent_a not in ae131_recs_after_p
+            and ae131_parent_b not in ae131_recs_after_p
+            and ae131_bad_quality in ae131_recs_after_p
+            and len(ae131_info_p1["rows"]) == 3
+            and ae131_row_p == {"index": 0, "type": 1,
+                                "entries": [(2010, 0), (2010, 0)],
+                                "end": ae131_ins_p.get("end"),
+                                "other": 14400}
+            and ae131_info_p1["rows"][1] == ae131_empty_rows(1)[1]
+            and ae131_info_p1["rows"][2] == ae131_empty_rows(1)[2]
+            and len(ae131_db_p) == 1
+            and ae131_db_p[0][:7] == (1, 0, 2010, 0, 2010, 0, 0)
+            and ae131_db_p[0][8] == 14400
+            and ae131_db_p[0][7] == ae131_ins_p.get("end"),
+            f"insert={ae131_ins_p} dels={ae131_p_dels} "
+            f"info={ae131_info_p1} db={ae131_db_p} recs={ae131_recs_after_p}")
+
+        ae131_bag_rej0 = dict(bag_items(ae131))
+        ae131_snap_rej0 = role_snapshot(ae131)
+        ae131_bad_ins_p = [
+            trainer_rear_insert(ae131, 0, 1, [ae131_parent_a, ae131_parent_b]),
+            trainer_rear_insert(ae131, 3, 2, [31021]),
+            trainer_rear_insert(ae131, 1, 2, [9999]),
+            trainer_rear_insert(ae131, 1, 2, [31020]),
+            trainer_rear_insert(ae131, 1, 3, [31021]),
+            trainer_rear_insert(ae131, 1, 2, []),
+        ]
+        ae131_early_mature = trainer_rear_mature(ae131, 1, 0)
+        ae131_bad_mature = [
+            trainer_rear_mature(ae131, 1, 1),
+            trainer_rear_mature(ae131, 3, 0),
+        ]
+        ae131_bag_rej1 = dict(bag_items(ae131))
+        ae131_snap_rej1 = role_snapshot(ae131)
+        con = sqlite3.connect(args.db)
+        ae131_db_rej = con.execute(
+            "SELECT kind,slot,finish_at,duration FROM role_brood "
+            "WHERE role_id=?", (ae131_role,)).fetchall()
+        con.close()
+        failures += not step(
+            "0x41a6/0x41a8 reject occupied/out-of-range/unknown/unowned/invalid "
+            "requests and an unfinished product without consuming or saving",
+            ae131_bad_ins_p == [
+                {"status": 2, "slot": 0, "kind": 1, "consumed": True},
+                {"status": 2, "slot": 3, "kind": 2, "consumed": True},
+                {"status": 2, "slot": 1, "kind": 2, "consumed": True},
+                {"status": 4, "slot": 1, "kind": 2, "consumed": True},
+                {"status": 2, "slot": 1, "kind": 3, "consumed": True},
+                {"status": 2, "slot": 1, "kind": 2, "consumed": True},
+            ]
+            and ae131_early_mature == {"status": 3, "kind": 1, "slot": 0,
+                                       "rewards": [], "consumed": True}
+            and ae131_bad_mature == [
+                {"status": 2, "kind": 1, "slot": 1, "rewards": [],
+                 "consumed": True},
+                {"status": 2, "kind": 3, "slot": 0, "rewards": [],
+                 "consumed": True},
+            ]
+            and ae131_bag_rej1 == ae131_bag_rej0
+            and ae131_snap_rej1["gold"] == ae131_snap_rej0["gold"] == 10000
+            and ae131_bag_rej1.get(31021) == 2
+            and ae131_db_rej == [(1, 0, ae131_ins_p.get("end"), 14400)],
+            f"inserts={ae131_bad_ins_p} early={ae131_early_mature} "
+            f"bad_mature={ae131_bad_mature} bag={ae131_bag_rej0}/"
+            f"{ae131_bag_rej1} gold={ae131_snap_rej0['gold']}/"
+            f"{ae131_snap_rej1['gold']} db={ae131_db_rej}")
+
+        ae131_p_end0 = ae131_ins_p.get("end")
+        ae131_accel_p = trainer_rear_accelerate(ae131, 1, 0, 10)
+        ae131_cur_p = currency_pushes(ae131)
+        drain_pushes(ae131)
+        ae131_brief_after_accel = trainer_rear_brief(ae131)
+        ae131_accel_over = trainer_rear_accelerate(ae131, 1, 0, 65535)
+        drain_pushes(ae131)
+        ae131_snap_over = role_snapshot(ae131)
+        ae131_accel_finish = trainer_rear_accelerate(ae131, 1, 0, 240)
+        ae131_cur_finish = currency_pushes(ae131)
+        drain_pushes(ae131)
+        ae131_brief_ready_p = trainer_rear_brief(ae131)
+        ae131_accel_done = trainer_rear_accelerate(ae131, 1, 0, 5)
+        drain_pushes(ae131)
+        failures += not step(
+            "0x41aa charges 5 diamonds/minute (10min -> 50, 240min -> 1200), "
+            "clamps finish to now, rejects short wallet/done, and brief turns "
+            "the ready product state to 2",
+            ae131_accel_p == {"status": 1, "kind": 1, "slot": 0,
+                              "end": ae131_p_end0 - 600, "consumed": True}
+            and ae131_cur_p == (0, 0, 9950)
+            and ae131_brief_after_accel == {"produce": 1, "brood": 1,
+                                            "consumed": True}
+            and ae131_accel_over == {"status": 4, "kind": 1, "slot": 0,
+                                     "end": None, "consumed": True}
+            and ae131_snap_over["gold"] == 9950
+            and ae131_accel_finish.get("status") == 1
+            and ae131_accel_finish.get("end") is not None
+            and abs(ae131_accel_finish["end"] - time.time()) <= 3
+            and ae131_cur_finish == (0, 0, 8750)
+            and ae131_brief_ready_p == {"produce": 2, "brood": 1,
+                                        "consumed": True}
+            and ae131_accel_done == {"status": 3, "kind": 1, "slot": 0,
+                                     "end": None, "consumed": True},
+            f"accel={ae131_accel_p} cur={ae131_cur_p} "
+            f"brief1={ae131_brief_after_accel} over={ae131_accel_over} "
+            f"snap={ae131_snap_over['gold']} finish={ae131_accel_finish} "
+            f"cur2={ae131_cur_finish} brief2={ae131_brief_ready_p} "
+            f"done={ae131_accel_done}")
+
+        ae131_mature_p = trainer_rear_mature(ae131, 1, 0)
+        ae131_p_counts = item_counts(ae131)
+        drain_pushes(ae131)
+        ae131_p_bag = dict(bag_items(ae131))
+        ae131_p_reward = (ae131_mature_p["rewards"][0][1]
+                          if ae131_mature_p["rewards"] else 0)
+        ae131_p_egg = (ae131_p_reward >> 16) & 0xFFFF
+        ae131_p_num = ae131_p_reward & 0xFFFF
+        con = sqlite3.connect(args.db)
+        ae131_db_after_p = con.execute(
+            "SELECT kind,slot FROM role_brood WHERE role_id=?",
+            (ae131_role,)).fetchall()
+        con.close()
+        failures += not step(
+            "0x41a8 mature pays one 31001..31003 egg from the 2+2 recipe, "
+            "clears the product seat and pushes the new item row",
+            ae131_mature_p.get("status") == 1
+            and ae131_mature_p.get("kind") == 1
+            and ae131_mature_p.get("slot") == 0
+            and len(ae131_mature_p["rewards"]) == 1
+            and ae131_mature_p["rewards"][0][0] == 6
+            and ae131_p_egg in (31001, 31002, 31003)
+            and ae131_p_num == 1
+            and ae131_mature_p.get("consumed")
+            and ae131_p_counts == {ae131_p_egg: (0x2975, 1)}
+            and ae131_p_bag.get(ae131_p_egg) == 1
+            and ae131_db_after_p == [],
+            f"mature={ae131_mature_p} counts={ae131_p_counts} "
+            f"egg={ae131_p_egg}/{ae131_p_num} bag={ae131_p_bag} "
+            f"db={ae131_db_after_p}")
+
+        ae131_bag_b0 = dict(bag_items(ae131))
+        ae131_ins_b = trainer_rear_insert(ae131, 1, 2, [31021])
+        ae131_b_counts = item_counts(ae131)
+        drain_pushes(ae131)
+        ae131_info_b1 = trainer_rear_info(ae131, 2)
+        ae131_bad_ins_b = [
+            trainer_rear_insert(ae131, 1, 2, [31021]),
+            trainer_rear_insert(ae131, 2, 2, [39999]),
+            trainer_rear_insert(ae131, 2, 2, [31020]),
+        ]
+        con = sqlite3.connect(args.db)
+        ae131_db_b = con.execute(
+            "SELECT kind,slot,egg_item_id,finish_at,duration FROM role_brood "
+            "WHERE role_id=? ORDER BY kind,slot", (ae131_role,)).fetchall()
+        con.close()
+        ae131_b_row = ae131_info_b1["rows"][1] if ae131_info_b1["rows"] else {}
+        failures += not step(
+            "0x41a6 brood insert consumes one 31021 egg, answers the 1-entry "
+            "body (duration 50400s) and rejects occupied/unknown/unowned eggs",
+            ae131_bag_b0.get(31021) == 2
+            and ae131_ins_b.get("status") == 1
+            and ae131_ins_b.get("slot") == 1
+            and ae131_ins_b.get("kind") == 2
+            and ae131_ins_b.get("entries") == [(31021, 1)]
+            and ae131_ins_b.get("other") == 50400
+            and ae131_ins_b.get("consumed")
+            and ae131_b_counts == {31021: (0x2976, 1)}
+            and ae131_info_b1["rows"][0] == ae131_empty_rows(2)[0]
+            and ae131_b_row == {"index": 1, "type": 2,
+                                "entries": [(31021, 1)],
+                                "end": ae131_ins_b.get("end"),
+                                "other": 50400}
+            and ae131_info_b1["rows"][2] == ae131_empty_rows(2)[2]
+            and ae131_bad_ins_b == [
+                {"status": 2, "slot": 1, "kind": 2, "consumed": True},
+                {"status": 2, "slot": 2, "kind": 2, "consumed": True},
+                {"status": 4, "slot": 2, "kind": 2, "consumed": True},
+            ]
+            and len(ae131_db_b) == 1
+            and ae131_db_b[0][:3] == (2, 1, 31021)
+            and ae131_db_b[0][4] == 50400,
+            f"ins={ae131_ins_b} counts={ae131_b_counts} info={ae131_info_b1} "
+            f"bad={ae131_bad_ins_b} db={ae131_db_b}")
+
+        ae131_b_end0 = ae131_ins_b.get("end")
+        ae131_accel_b = trainer_rear_accelerate(ae131, 2, 1, 10)
+        ae131_cur_b = currency_pushes(ae131)
+        drain_pushes(ae131)
+        ae131_accel_b_done = trainer_rear_accelerate(ae131, 2, 1, 65535)
+        drain_pushes(ae131)
+        failures += not step(
+            "0x41aa accelerates the brood seat by 10min for 50 diamonds and "
+            "rejects an over-cost request without changing the finish time",
+            ae131_accel_b == {"status": 1, "kind": 2, "slot": 1,
+                              "end": ae131_b_end0 - 600, "consumed": True}
+            and ae131_cur_b == (0, 0, 8700)
+            and ae131_accel_b_done == {"status": 4, "kind": 2, "slot": 1,
+                                       "end": None, "consumed": True},
+            f"accel={ae131_accel_b} cur={ae131_cur_b} "
+            f"over={ae131_accel_b_done}")
+
+        ae131.close()
+        server.kill()
+        server.start()
+        ae131 = login(args.port, ae131_acct)
+        drain_pushes(ae131)
+        ae131_rel_info_p = trainer_rear_info(ae131, 1)
+        ae131_rel_info_b = trainer_rear_info(ae131, 2)
+        ae131_rel_brief = trainer_rear_brief(ae131)
+        ae131_rel_snap = role_snapshot(ae131)
+        ae131_rel_bag = dict(bag_items(ae131))
+        con = sqlite3.connect(args.db)
+        ae131_rel_db = con.execute(
+            "SELECT kind,slot,egg_item_id,finish_at,duration FROM role_brood "
+            "WHERE role_id=? ORDER BY kind,slot", (ae131_role,)).fetchall()
+        ae131_rel_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "SIGKILL reload retains the empty product list, occupied brood "
+            "slot with accelerated finish/duration, diamond 8700, bag and row",
+            ae131_rel_info_p == {"flag": 1, "which": 1,
+                                 "rows": ae131_empty_rows(1),
+                                 "consumed": True}
+            and len(ae131_rel_info_b["rows"]) == 3
+            and ae131_rel_info_b["rows"][0] == ae131_empty_rows(2)[0]
+            and ae131_rel_info_b["rows"][1] == {
+                "index": 1, "type": 2, "entries": [(31021, 1)],
+                "end": ae131_accel_b.get("end"), "other": 50400}
+            and ae131_rel_info_b["rows"][2] == ae131_empty_rows(2)[2]
+            and ae131_rel_brief == {"produce": 1, "brood": 1,
+                                    "consumed": True}
+            and ae131_rel_snap["gold"] == 8700
+            and ae131_rel_bag.get(31021) == 1
+            and ae131_rel_bag.get(ae131_p_egg) == 1
+            and ae131_rel_db == [(2, 1, 31021,
+                                  ae131_accel_b.get("end"), 50400)]
+            and ae131_rel_version == SCHEMA_VERSION,
+            f"info={ae131_rel_info_p}/{ae131_rel_info_b} brief={ae131_rel_brief} "
+            f"gold={ae131_rel_snap['gold']} bag={ae131_rel_bag} "
+            f"db={ae131_rel_db} v={ae131_rel_version}")
+
+        ae131_finish_b = trainer_rear_accelerate(ae131, 2, 1, 840)
+        ae131_cur_finish_b = currency_pushes(ae131)
+        drain_pushes(ae131)
+        ae131_brief_ready_b = trainer_rear_brief(ae131)
+        ae131_mature_b = trainer_rear_mature(ae131, 2, 1)
+        ae131_b_adds = ger_adds(ae131)
+        drain_pushes(ae131)
+        ae131_new_ger_uid = (ae131_b_adds[0]["ger_id"]
+                             if ae131_b_adds else 0)
+        ae131_b_reward = (ae131_mature_b["rewards"][0][1]
+                          if ae131_mature_b["rewards"] else 0)
+        ae131_b_type = (ae131_b_reward >> 16) & 0xFFFF
+        ae131_b_num = ae131_b_reward & 0xFFFF
+        ae131_meta_b = box_general_meta()
+        ae131_recs_b = {
+            g["ger_id"]: (g["type_id"], g["star"], g["level"], g["exp"])
+            for g in ger_records(ae131)}
+        ae131_b_bag = dict(bag_items(ae131))
+        con = sqlite3.connect(args.db)
+        ae131_db_after_b = con.execute(
+            "SELECT COUNT(*) FROM role_brood WHERE role_id=?",
+            (ae131_role,)).fetchone()[0]
+        ae131_db_new_ger = con.execute(
+            "SELECT type_id,star,level,exp FROM ger WHERE id=? AND role_id=?",
+            (ae131_new_ger_uid, ae131_role)).fetchone()
+        con.close()
+        failures += not step(
+            "0x41aa finishes the brood for 4200 diamonds, brief reports ready "
+            "state 2, and 0x41a8 hatches a quality-0 gestar-7 spirit with "
+            "0x28ea + DB row and clears role_brood",
+            ae131_finish_b.get("status") == 1
+            and ae131_finish_b.get("end") is not None
+            and abs(ae131_finish_b["end"] - time.time()) <= 3
+            and ae131_cur_finish_b == (0, 0, 4500)
+            and ae131_brief_ready_b == {"produce": 1, "brood": 2,
+                                        "consumed": True}
+            and ae131_mature_b.get("status") == 1
+            and ae131_mature_b.get("kind") == 2
+            and ae131_mature_b.get("slot") == 1
+            and len(ae131_mature_b["rewards"]) == 1
+            and ae131_mature_b["rewards"][0][0] == 7
+            and ae131_b_num == 1
+            and 1 <= ae131_b_type <= 0xFFFF
+            and ae131_b_type not in range(2, 10)
+            and ae131_meta_b.get(ae131_b_type, (0, 1))[0] == 7
+            and ae131_meta_b.get(ae131_b_type, (0, 1))[1] == 0
+            and len(ae131_b_adds) == 1
+            and ae131_b_adds[0]["type_id"] == ae131_b_type
+            and ae131_b_adds[0]["star"] == 0
+            and ae131_b_adds[0]["level"] == 1
+            and ae131_recs_b.get(ae131_new_ger_uid) == (ae131_b_type, 0, 1, 0)
+            and ae131_db_new_ger == (ae131_b_type, 0, 1, 0)
+            and ae131_b_bag.get(31021) == 1
+            and ae131_b_bag.get(ae131_p_egg) == 1
+            and ae131_db_after_b == 0,
+            f"finish={ae131_finish_b} cur={ae131_cur_finish_b} "
+            f"brief={ae131_brief_ready_b} mature={ae131_mature_b} "
+            f"adds={ae131_b_adds} meta={ae131_meta_b.get(ae131_b_type)} "
+            f"recs={ae131_recs_b.get(ae131_new_ger_uid)} db=({ae131_db_after_b},"
+            f"{ae131_db_new_ger}) bag={ae131_b_bag}")
+
+        ae131.close()
+        server.kill()
+        server.start()
+        ae131_final = login(args.port, ae131_acct)
+        drain_pushes(ae131_final)
+        ae131_final_info_p = trainer_rear_info(ae131_final, 1)
+        ae131_final_info_b = trainer_rear_info(ae131_final, 2)
+        ae131_final_recs = {
+            g["ger_id"]: (g["type_id"], g["star"], g["level"], g["exp"])
+            for g in ger_records(ae131_final)}
+        ae131_final_bag = dict(bag_items(ae131_final))
+        ae131_final_gold = role_snapshot(ae131_final)["gold"]
+        ae131_replay_mature = trainer_rear_mature(ae131_final, 2, 1)
+        ae131_replay_insert = trainer_rear_insert(
+            ae131_final, 0, 1, [ae131_parent_a, ae131_parent_b])
+        ae131_replay_adds = ger_adds(ae131_final)
+        ae131_replay_bag_after = dict(bag_items(ae131_final))
+        drain_pushes(ae131_final)
+        con = sqlite3.connect(args.db)
+        ae131_final_db_count = con.execute(
+            "SELECT COUNT(*) FROM role_brood WHERE role_id=?",
+            (ae131_role,)).fetchone()[0]
+        ae131_final_db_ger = con.execute(
+            "SELECT type_id,star,level,exp FROM ger WHERE id=? AND role_id=?",
+            (ae131_new_ger_uid, ae131_role)).fetchone()
+        ae131_final_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "SIGKILL reload retains the hatched spirit/egg/bag/4500 diamonds, "
+            "both lists are empty again, and replaying mature/insert rejects "
+            "without new reward, ger or DB row",
+            ae131_final_info_p == {"flag": 1, "which": 1,
+                                   "rows": ae131_empty_rows(1),
+                                   "consumed": True}
+            and ae131_final_info_b == {"flag": 1, "which": 2,
+                                       "rows": ae131_empty_rows(2),
+                                       "consumed": True}
+            and ae131_final_recs.get(ae131_new_ger_uid)
+            == (ae131_b_type, 0, 1, 0)
+            and ae131_final_bag.get(31021) == 1
+            and ae131_final_bag.get(ae131_p_egg) == 1
+            and ae131_final_gold == 4500
+            and ae131_replay_mature == {"status": 2, "kind": 2, "slot": 1,
+                                        "rewards": [], "consumed": True}
+            and ae131_replay_insert == {"status": 2, "slot": 0, "kind": 1,
+                                        "consumed": True}
+            and ae131_replay_adds == []
+            and ae131_replay_bag_after == ae131_final_bag
+            and ae131_final_db_count == 0
+            and ae131_final_db_ger == (ae131_b_type, 0, 1, 0)
+            and ae131_final_version == SCHEMA_VERSION,
+            f"info={ae131_final_info_p}/{ae131_final_info_b} "
+            f"recs={ae131_final_recs.get(ae131_new_ger_uid)} "
+            f"bag={ae131_final_bag} gold={ae131_final_gold} "
+            f"replay={ae131_replay_mature}/{ae131_replay_insert} adds="
+            f"{ae131_replay_adds} db=({ae131_final_db_count},"
+            f"{ae131_final_db_ger},{ae131_final_version})")
+        ae131_final.close()
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE role_brood")
+        con.execute("PRAGMA user_version=77")
+        con.commit()
+        con.close()
+        server.start()
+        ae131_mig = login(args.port, ae131_acct)
+        drain_pushes(ae131_mig)
+        ae131_mig_info_b = trainer_rear_info(ae131_mig, 2)
+        ae131_mig_brief = trainer_rear_brief(ae131_mig)
+        ae131_mig_recs = {
+            g["ger_id"]: (g["type_id"], g["star"], g["level"], g["exp"])
+            for g in ger_records(ae131_mig)}
+        ae131_mig_bag = dict(bag_items(ae131_mig))
+        ae131_mig_gold = role_snapshot(ae131_mig)["gold"]
+        con = sqlite3.connect(args.db)
+        ae131_mig_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name='role_brood'")]
+        ae131_mig_count = con.execute(
+            "SELECT COUNT(*) FROM role_brood").fetchone()[0]
+        ae131_mig_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "a v77 database without role_brood migrates to schema v78 with an "
+            "empty table while keeping career seats, hatched spirit, eggs and "
+            "diamond wallet",
+            ae131_mig_version == SCHEMA_VERSION
+            and ae131_mig_tables == ["role_brood"]
+            and ae131_mig_count == 0
+            and ae131_mig_info_b == {"flag": 1, "which": 2,
+                                     "rows": ae131_empty_rows(2),
+                                     "consumed": True}
+            and ae131_mig_brief == {"produce": 1, "brood": 1,
+                                    "consumed": True}
+            and ae131_mig_recs.get(ae131_new_ger_uid)
+            == (ae131_b_type, 0, 1, 0)
+            and ae131_mig_bag.get(31021) == 1
+            and ae131_mig_bag.get(ae131_p_egg) == 1
+            and ae131_mig_gold == 4500,
+            f"version={ae131_mig_version} tables={ae131_mig_tables} "
+            f"count={ae131_mig_count} info={ae131_mig_info_b} "
+            f"brief={ae131_mig_brief} bag={ae131_mig_bag} "
+            f"gold={ae131_mig_gold}")
+        ae131_mig.close()
 
     finally:
         server.stop()

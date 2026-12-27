@@ -5245,7 +5245,11 @@ CMD_RACE2_OPENCLOSE = 0x3485
 CMD_RACE2_INFO = 0x3481
 CMD_RACE2_GET_FIGHT_REC = 0x3496
 CMD_TRUMPET_RECENT = 0x38A8
+CMD_TRAINER_REAR_BRIEF = 0x41A1
 CMD_TRAINER_REAR_INFO = 0x41A3
+CMD_TRAINER_REAR_INSERT = 0x41A6
+CMD_TRAINER_REAR_MATURE = 0x41A8
+CMD_TRAINER_REAR_ACCELERATE = 0x41AA
 
 
 def gather_get_list(client: "Client", kind: int) -> dict:
@@ -5343,16 +5347,72 @@ def trumpet_recent(client: "Client", kind: int) -> dict:
     return out
 
 
+def trainer_rear_brief(client: "Client") -> dict:
+    """cs_trainerRear_brief 0x41a1 -> 0x41a2 {u8 produceState, u8 broodState}."""
+    resp = client.call(CMD_TRAINER_REAR_BRIEF, b"")
+    assert resp.cmd == 0x41A2, hex(resp.cmd)
+    r = Reader(resp.payload)
+    out = {"produce": r.u8(), "brood": r.u8()}
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def _read_brood_machine_body(r: Reader) -> dict:
+    entries = [(r.u32(), r.u8()) for _ in range(r.u16())]
+    return {"entries": entries, "end": r.u32(), "other": r.u32()}
+
+
 def trainer_rear_info(client: "Client", which: int) -> dict:
     """cs_trainerRear_info 0x41a3 -> 0x41a4 sc_trainerRear_info."""
-    r = Reader(client.call(CMD_TRAINER_REAR_INFO, bytes([which])).payload)
+    resp = client.call(CMD_TRAINER_REAR_INFO, bytes([which]))
+    assert resp.cmd == 0x41A4, hex(resp.cmd)
+    r = Reader(resp.payload)
     out = {"flag": r.u8(), "which": r.u8(), "rows": []}
     for _ in range(r.u16()):
         row = {"index": r.u8(), "type": r.u8()}
-        row["entries"] = [(r.u32(), r.u8()) for _ in range(r.u16())]
-        row["end"] = r.u32()
-        row["other"] = r.u32()
+        row.update(_read_brood_machine_body(r))
         out["rows"].append(row)
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def trainer_rear_insert(client: "Client", slot: int, kind: int,
+                        values: list[int]) -> dict:
+    """cs_trainerRear_insert 0x41a6 -> 0x41a7 {u8 status, u8 slot, u8 kind, row}."""
+    payload = (struct.pack(">BBH", slot, kind, len(values))
+               + b"".join(struct.pack(">Q", value) for value in values))
+    resp = client.call(CMD_TRAINER_REAR_INSERT, payload)
+    assert resp.cmd == 0x41A7, hex(resp.cmd)
+    r = Reader(resp.payload)
+    out = {"status": r.u8(), "slot": r.u8(), "kind": r.u8()}
+    if out["status"] == 1:
+        out.update(_read_brood_machine_body(r))
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def trainer_rear_mature(client: "Client", kind: int, slot: int) -> dict:
+    """cs_trainerRear_mature 0x41a8 -> 0x41a9 {u8 status, u8 kind, u8 slot, ...}."""
+    resp = client.call(CMD_TRAINER_REAR_MATURE, struct.pack(">BB", kind, slot))
+    assert resp.cmd == 0x41A9, hex(resp.cmd)
+    r = Reader(resp.payload)
+    out = {"status": r.u8(), "kind": r.u8(), "slot": r.u8(), "rewards": []}
+    if out["status"] == 1:
+        out["rewards"] = [(r.u8(), r.u32()) for _ in range(r.u16())]
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def trainer_rear_accelerate(client: "Client", kind: int, slot: int,
+                            minutes: int) -> dict:
+    """cs_trainerRear_accelerate 0x41aa -> 0x41ab {u8 status, u8 kind, u8 slot, u32?}."""
+    resp = client.call(CMD_TRAINER_REAR_ACCELERATE,
+                       struct.pack(">BBH", kind, slot, minutes))
+    assert resp.cmd == 0x41AB, hex(resp.cmd)
+    r = Reader(resp.payload)
+    out = {"status": r.u8(), "kind": r.u8(), "slot": r.u8(), "end": None}
+    if out["status"] == 1:
+        out["end"] = r.u32()
     out["consumed"] = r.pos == len(r.data)
     return out
 
@@ -13278,8 +13338,8 @@ def run(port: int, account: str) -> bool:
     # 0x2d51 five kinds: spirits are star*10000000 + gerId; item/cloth/frame lists
     # come from real role/xml data. 0x608e/0x4015 query the persisted flag maps and
     # 0x6090/0x4017 set them. 0x348b returns 20 knockout fights (5 per area),
-    # 0x38a8 answers 0x38ad with an empty recent list, and 0x41a3 returns the
-    # product row built from the role's first two spirits (brood list empty).
+    # 0x38a8 answers 0x38ad with an empty recent list. 0x41a3 now reports the
+    # real brood seats, which are empty on a fresh role with no 饲育 career.
     snap_b3 = role_snapshot(client)
     gather = {kind: gather_get_list(client, kind) for kind in (1, 2, 3, 4, 5)}
     meta_b3 = box_general_meta()
@@ -13326,18 +13386,46 @@ def run(port: int, account: str) -> bool:
         and horn2["cmd"] == 0x38AD and horn2["kind"] == 2 and horn2["count"] == 0
         and horn2["consumed"]
         and rear_product["flag"] == 1 and rear_product["which"] == 1
-        and rear_product["consumed"] and len(rear_product["rows"]) == 1
-        and rear_product["rows"][0]["entries"][0][0] == snap_b3["first_ger"]
-        and rear_product["rows"][0]["end"] > rear_product["rows"][0]["other"]
+        and rear_product["consumed"] and rear_product["rows"] == []
         and rear_brood["flag"] == 1 and rear_brood["which"] == 2
-        and rear_brood["rows"] == []
-        and rear_brood["consumed"],
+        and rear_brood["rows"] == [] and rear_brood["consumed"],
         f"g1={len(g1['rows'])}/{g1_decoded[:2]} g2={len(g2['rows'])} "
         f"g3={len(g3['rows'])} g4={g4['count']} g5={g5['count']}/{g5['rows'][:1]}"
         f"/{g5['rows'][-1:]} flags={flag_q0}->{flag_s}->{flag_q1} "
         f"main={main_q0}->{main_s}->{main_q1} races={races['count']}/"
         f"{races['consumed']} horn={horn1}/{horn2} "
         f"product={rear_product} brood={rear_brood}")
+
+    # M54 A2 切片 10 饲育 (PM_BroodManager 0x41A1/0x41A3/0x41A6/0x41A8/0x41AA):
+    # a fresh role has no 饲育 career, so both machine lists and the brief are
+    # empty/idle and every mutation is refused without consuming anything.
+    brood_brief0 = trainer_rear_brief(client)
+    brood_info_p = trainer_rear_info(client, 1)
+    brood_info_b = trainer_rear_info(client, 2)
+    brood_bad_product = trainer_rear_insert(
+        client, 0, 1, [snap_b3["first_ger"], 999999])
+    brood_bad_egg = trainer_rear_insert(client, 0, 2, [31001])
+    brood_bad_mature = trainer_rear_mature(client, 1, 0)
+    brood_bad_accel = trainer_rear_accelerate(client, 1, 0, 5)
+    failures += not step(
+        "M54 饲育: fresh role has no seats; brief/info empty and insert/"
+        "mature/accelerate refuse without consuming",
+        brood_brief0 == {"produce": 1, "brood": 1, "consumed": True}
+        and brood_info_p == {"flag": 1, "which": 1, "rows": [],
+                             "consumed": True}
+        and brood_info_b == {"flag": 1, "which": 2, "rows": [],
+                             "consumed": True}
+        and brood_bad_product == {"status": 2, "slot": 0, "kind": 1,
+                                  "consumed": True}
+        and brood_bad_egg == {"status": 2, "slot": 0, "kind": 2,
+                              "consumed": True}
+        and brood_bad_mature == {"status": 2, "kind": 1, "slot": 0,
+                                 "rewards": [], "consumed": True}
+        and brood_bad_accel == {"status": 2, "kind": 1, "slot": 0,
+                                "end": None, "consumed": True},
+        f"brief={brood_brief0} info={brood_info_p}/{brood_info_b} "
+        f"insert={brood_bad_product}/{brood_bad_egg} mature={brood_bad_mature} "
+        f"accel={brood_bad_accel}")
 
     # B4 飞机升阶/技能 (0x39d3 -> 0x39d4, 0x3a08 -> 0x3a09). The skill rows come
     # from Type-105 unlock items in the bag and the upgrade cost from the current

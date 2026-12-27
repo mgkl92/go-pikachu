@@ -2594,7 +2594,13 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdRace2Info: OnRace2Info(session, in, out); break;
     case kCmdRace2GetFightRec: OnRace2GetFightRec(session, in, out); break;
     case kCmdTrumpetRecentList: OnTrumpetRecentList(session, in, out); break;
+    case kCmdTrainerRearBrief: OnTrainerRearBrief(session, in, out); break;
     case kCmdTrainerRearInfo: OnTrainerRearInfo(session, in, out); break;
+    case kCmdTrainerRearInsert: OnTrainerRearInsert(session, in, out); break;
+    case kCmdTrainerRearMature: OnTrainerRearMature(session, in, out); break;
+    case kCmdTrainerRearAccelerate:
+      OnTrainerRearAccelerate(session, in, out);
+      break;
     default: {
       // Fall through to the generated stubs: they decode the request using the
       // parameter types recovered from the client and answer with zeroed fields.
@@ -27732,33 +27738,542 @@ void World::OnTrumpetRecentList(SessionState* session, SerBuffer* in,
   out->WriteU16(0);
 }
 
+namespace {
+
+// xml/item/trainer_career 饲育 (career type 2): level 1 unlocks 2 seats, then
+// 3/4/6/8 at levels 2..5. Level 0 (career locked) has no seat at all.
+uint8_t BroodSeatCapacity(uint8_t career_level) {
+  static constexpr uint8_t kSeats[] = {0, 2, 3, 4, 6, 8};
+  if (career_level == 0) return 0;
+  if (career_level >= 5) return 8;
+  return kSeats[career_level];
+}
+
+BroodMachine* FindBroodMachine(Role* role, uint8_t kind, uint8_t slot) {
+  if (role == nullptr) return nullptr;
+  for (BroodMachine& machine : role->brood_machines) {
+    if (machine.occupied() && machine.kind == kind && machine.slot == slot) {
+      return &machine;
+    }
+  }
+  return nullptr;
+}
+
+const BroodMachine* FindBroodMachine(const Role& role, uint8_t kind,
+                                     uint8_t slot) {
+  for (const BroodMachine& machine : role.brood_machines) {
+    if (machine.occupied() && machine.kind == kind && machine.slot == slot) {
+      return &machine;
+    }
+  }
+  return nullptr;
+}
+
+bool BroodGerBusy(const Role& role, uint64_t uid) {
+  if (uid == 0 || uid > 0x7FFFFFFFFFFFFFFFULL) return true;
+  const int64_t id = static_cast<int64_t>(uid);
+  if (role.homeland_monster_uid == id) return true;
+  if (std::find(role.formation.begin(), role.formation.end(), id) !=
+      role.formation.end()) {
+    return true;
+  }
+  if (std::find(role.mirage_team.begin(), role.mirage_team.end(), id) !=
+      role.mirage_team.end()) {
+    return true;
+  }
+  for (const Role::HomeCirrusState& state : role.home_cirrus) {
+    if (state.ger_id == uid) return true;
+  }
+  return false;
+}
+
+bool BroodParentEligible(const Catalog& catalog, const Role& role,
+                         uint64_t uid, const Ger** out_ger,
+                         const GerProto** out_proto) {
+  if (BroodGerBusy(role, uid)) return false;
+  const Ger* ger = nullptr;
+  for (const Ger& row : role.gers) {
+    if (static_cast<uint64_t>(row.id) == uid) {
+      ger = &row;
+      break;
+    }
+  }
+  if (ger == nullptr) return false;
+  const GerProto* proto = catalog.FindAnyGer(ger->type_id);
+  if (proto == nullptr || proto->is_light || proto->is_divine ||
+      proto->is_mirage || proto->sub_star != 0 ||
+      (ger->type_id >= 2 && ger->type_id <= 9) || ger->star != 0) {
+    return false;
+  }
+  if (ger->type_id == 0 || ger->type_id > 0xFFFF) return false;
+  *out_ger = ger;
+  *out_proto = proto;
+  return true;
+}
+
+void WriteBroodMachineBody(const BroodMachine* machine, SerBuffer* out) {
+  if (machine == nullptr || !machine->occupied()) {
+    out->WriteU16(0);
+    out->WriteU32(0);
+    out->WriteU32(0);
+    return;
+  }
+  if (machine->kind == 1) {
+    out->WriteU16(2);
+    out->WriteU32(machine->parent1_type);
+    out->WriteU8(machine->parent1_quality);
+    out->WriteU32(machine->parent2_type);
+    out->WriteU8(machine->parent2_quality);
+  } else {
+    out->WriteU16(1);
+    out->WriteU32(machine->egg_item_id);
+    out->WriteU8(1);  // per-entry count byte (client skips it)
+  }
+  out->WriteU32(static_cast<uint32_t>(machine->finish_at));
+  out->WriteU32(machine->duration);
+}
+
+std::vector<uint16_t> BroodHatchPool(const Catalog& catalog, uint8_t star) {
+  std::vector<uint16_t> pool;
+  for (const auto& [id, proto] : catalog.gers()) {
+    if (id == 0 || id > 0xFFFF) continue;
+    if (id >= 2 && id <= 9) continue;  // experience cards are not spirits
+    if (proto.is_light || proto.is_divine || proto.is_mirage ||
+        proto.sub_star != 0) {
+      continue;
+    }
+    if (star != 0 && proto.star != star) continue;
+    if (proto.star < 2 || proto.star > 7) continue;
+    pool.push_back(static_cast<uint16_t>(id));
+  }
+  std::sort(pool.begin(), pool.end());
+  return pool;
+}
+
+}  // namespace
+
+void World::OnTrainerRearBrief(SessionState* session, SerBuffer* in,
+                               SerBuffer* out) {
+  (void)in;
+  // cs_trainerRear_brief 0x41a1 -> sc_trainerRear_brief 0x41a2. The client
+  // stores both bytes into PM_BroodManager +0x18/+0x1c; getProductDoneCount /
+  // getBroodDoneCount return state - 1, so state 1 + ready count drives the
+  // red dot and mature button. An occupied seat is ready once finish_at <= now.
+  uint32_t product_done = 0;
+  uint32_t brood_done = 0;
+  Role* role = RoleOf(session);
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  if (role != nullptr) {
+    for (const BroodMachine& machine : role->brood_machines) {
+      if (!machine.occupied() || machine.finish_at > now) continue;
+      if (machine.kind == 1) {
+        ++product_done;
+      } else if (machine.kind == 2) {
+        ++brood_done;
+      }
+    }
+  }
+  out->WriteU8(static_cast<uint8_t>(
+      1u + std::min<uint32_t>(product_done, 254u)));
+  out->WriteU8(static_cast<uint8_t>(
+      1u + std::min<uint32_t>(brood_done, 254u)));
+}
+
 void World::OnTrainerRearInfo(SessionState* session, SerBuffer* in,
                               SerBuffer* out) {
   // cs_trainerRear_info 0x41a3 body {u8 which} -> sc_trainerRear_info 0x41a4.
-  // Request 1 asks the product (孵蛋) list; request 0 asks the brood (待孵化) list.
-  // The client clears the matching array from the `clearWhich` byte.
+  // Request 1 asks the product (产蛋) list; every other value asks the brood
+  // (孵化) list (the client's own scene-load call uses 0). The client clears the
+  // matching array from the clearWhich byte, then reads count rows starting
+  // with {u8 sortIndex, u8 kind}; an idle seat has entry count 0, expiry 0 and
+  // duration 0. Capacity comes from the 饲育 career level.
   uint8_t which_req = 1;
   if (in != nullptr) in->ReadU8(&which_req);
-  const bool products = which_req != 0;
-  out->WriteU8(1);
-  out->WriteU8(products ? 1 : 2);
+  const uint8_t kind = which_req == 1 ? 1 : 2;
   Role* role = RoleOf(session);
-  if (products && role != nullptr && !role->gers.empty()) {
-    out->WriteU16(1);
-    out->WriteU8(1);  // sort index (local_e)
-    out->WriteU8(1);  // local_d 1 = ProductData
-    out->WriteU16(2);  // two parent slots
-    for (size_t side = 0; side < 2; ++side) {
-      const Ger& ger = role->gers[std::min(side, role->gers.size() - 1)];
-      out->WriteU32(ger.type_id);
-      out->WriteU8(ger.star);
-    }
-    const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
-    out->WriteU32(now + 600u);
-    out->WriteU32(600u);
-  } else {
-    out->WriteU16(0);
+  const uint8_t capacity = role == nullptr
+                               ? 0
+                               : BroodSeatCapacity(role->TrainerCareerLevel(2));
+  out->WriteU8(1);
+  out->WriteU8(kind);
+  out->WriteU16(capacity);
+  for (uint8_t slot = 0; slot < capacity; ++slot) {
+    out->WriteU8(slot);
+    out->WriteU8(kind);
+    const BroodMachine* machine =
+        role == nullptr ? nullptr : FindBroodMachine(*role, kind, slot);
+    WriteBroodMachineBody(machine, out);
   }
+}
+
+void World::OnTrainerRearInsert(SessionState* session, SerBuffer* in,
+                                SerBuffer* out) {
+  // cs_trainerRear_insert 0x41a6 has two client overloads sharing one wire
+  // shape: {u8 slot, u8 kind, u16 count, count x u64}. kind 1 (product) carries
+  // two parent spirit uids; kind 2 (brood) carries one egg item id. Reply
+  // 0x41a7 is {u8 status, u8 slot, u8 kind, <same body as an info row>}. On
+  // failure the manager only reads status while the node still reads slot/kind.
+  uint8_t slot = 0;
+  uint8_t kind = 0;
+  uint16_t count = 0;
+  auto write_fail = [&](uint8_t status) {
+    out->WriteU8(status);
+    out->WriteU8(slot);
+    out->WriteU8(kind);
+  };
+  if (in == nullptr || !in->ReadU8(&slot) || !in->ReadU8(&kind) ||
+      !in->ReadU16(&count)) {
+    write_fail(kBroodFailed);
+    return;
+  }
+  if (count == 0 || count > 8) {
+    write_fail(kBroodFailed);
+    return;
+  }
+  std::vector<uint64_t> params;
+  params.reserve(count);
+  for (uint16_t i = 0; i < count; ++i) {
+    uint64_t value = 0;
+    if (!in->ReadU64(&value)) {
+      write_fail(kBroodFailed);
+      return;
+    }
+    params.push_back(value);
+  }
+  Role* role = RoleOf(session);
+  if (role == nullptr || catalog_ == nullptr || repository_ == nullptr) {
+    write_fail(kBroodFailed);
+    return;
+  }
+  const uint8_t capacity = BroodSeatCapacity(role->TrainerCareerLevel(2));
+  if ((kind != 1 && kind != 2) || slot >= capacity ||
+      FindBroodMachine(role, kind, slot) != nullptr) {
+    write_fail(kBroodFailed);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  if (kind == 1) {
+    if (count != 2 || params[0] == 0 || params[1] == 0 ||
+        params[0] == params[1]) {
+      write_fail(kBroodFailed);
+      return;
+    }
+    const Ger* g1 = nullptr;
+    const Ger* g2 = nullptr;
+    const GerProto* p1 = nullptr;
+    const GerProto* p2 = nullptr;
+    if (!BroodParentEligible(*catalog_, *role, params[0], &g1, &p1) ||
+        !BroodParentEligible(*catalog_, *role, params[1], &g2, &p2)) {
+      write_fail(kBroodFailed);
+      return;
+    }
+    const BroodProductProto* product =
+        catalog_->FindBroodProduct(p1->star, p2->star);
+    if (product == nullptr || product->item_count == 0 ||
+        product->time_minutes == 0 ||
+        product->time_minutes > 0xFFFFFFFFu / 60u) {
+      write_fail(kBroodFailed);
+      return;
+    }
+    BroodMachine machine;
+    machine.kind = 1;
+    machine.slot = slot;
+    machine.parent1_type = g1->type_id;
+    machine.parent1_quality = g1->star;
+    machine.parent2_type = g2->type_id;
+    machine.parent2_quality = g2->star;
+    machine.finish_at = now + static_cast<int64_t>(product->time_minutes) * 60;
+    machine.duration = product->time_minutes * 60u;
+    const Role old_role = *role;
+    const uint64_t uid1 = params[0];
+    const uint64_t uid2 = params[1];
+    role->gers.erase(
+        std::remove_if(role->gers.begin(), role->gers.end(),
+                       [uid1, uid2](const Ger& ger) {
+                         return static_cast<uint64_t>(ger.id) == uid1 ||
+                                static_cast<uint64_t>(ger.id) == uid2;
+                       }),
+        role->gers.end());
+    role->brood_machines.push_back(machine);
+    role->brood_machines_dirty = true;
+    if (!repository_->SaveRole(*role)) {
+      *role = old_role;
+      write_fail(kBroodSaveFailed);
+      return;
+    }
+    out->WriteU8(kBroodOk);
+    out->WriteU8(slot);
+    out->WriteU8(1);
+    WriteBroodMachineBody(&machine, out);
+    PushGerRemoved(session, uid1);
+    PushGerRemoved(session, uid2);
+    std::printf("[world] brood insert product role=%lld slot=%u "
+                "parents=%u/%u duration=%u\n",
+                static_cast<long long>(role->id), static_cast<unsigned>(slot),
+                static_cast<unsigned>(machine.parent1_type),
+                static_cast<unsigned>(machine.parent2_type),
+                machine.duration);
+    return;
+  }
+  if (count != 1 || params[0] == 0 || params[0] > 0xFFFF) {
+    write_fail(kBroodFailed);
+    return;
+  }
+  const uint32_t egg_item_id = static_cast<uint32_t>(params[0]);
+  const BroodEggProto* egg = catalog_->FindBroodEgg(egg_item_id);
+  const ItemProto* item_proto = catalog_->FindItem(egg_item_id);
+  if (egg == nullptr || item_proto == nullptr || item_proto->type != 19 ||
+      egg->time_minutes == 0 ||
+      egg->time_minutes > 0xFFFFFFFFu / 60u) {
+    write_fail(kBroodFailed);
+    return;
+  }
+  const ItemStack* stack = role->FindItem(egg_item_id);
+  if (stack == nullptr || stack->count == 0) {
+    write_fail(kBroodNoResource);
+    return;
+  }
+  BroodMachine machine;
+  machine.kind = 2;
+  machine.slot = slot;
+  machine.egg_item_id = egg_item_id;
+  machine.finish_at = now + static_cast<int64_t>(egg->time_minutes) * 60;
+  machine.duration = egg->time_minutes * 60u;
+  const Role old_role = *role;
+  if (!role->ConsumeItem(egg_item_id, 1)) {
+    *role = old_role;
+    write_fail(kBroodNoResource);
+    return;
+  }
+  role->brood_machines.push_back(machine);
+  role->brood_machines_dirty = true;
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    write_fail(kBroodSaveFailed);
+    return;
+  }
+  out->WriteU8(kBroodOk);
+  out->WriteU8(slot);
+  out->WriteU8(2);
+  WriteBroodMachineBody(&machine, out);
+  PushItemCounts(session, {egg_item_id});
+  std::printf("[world] brood insert egg role=%lld slot=%u egg=%u duration=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(slot),
+              static_cast<unsigned>(egg_item_id), machine.duration);
+}
+
+void World::OnTrainerRearMature(SessionState* session, SerBuffer* in,
+                                SerBuffer* out) {
+  // cs_trainerRear_mature 0x41a8 {u8 kind, u8 slot} -> 0x41a9. Product pays one
+  // egg from the recipe's itemid list; brood hatches one quality-0 spirit whose
+  // gestar equals the egg item's Star. Success also appends the reward rows the
+  // node reads after status/kind/slot: {u16 count, count x {u8 type, u32 value}}
+  // where type 6 is an item and 7 is a spirit (value = (id << 16) | number).
+  uint8_t kind = 0;
+  uint8_t slot = 0;
+  auto write_fail = [&](uint8_t status) {
+    out->WriteU8(status);
+    out->WriteU8(kind);
+    out->WriteU8(slot);
+  };
+  if (in == nullptr || !in->ReadU8(&kind) || !in->ReadU8(&slot)) {
+    write_fail(kBroodFailed);
+    return;
+  }
+  Role* role = RoleOf(session);
+  if (role == nullptr || catalog_ == nullptr || repository_ == nullptr ||
+      (kind != 1 && kind != 2)) {
+    write_fail(kBroodFailed);
+    return;
+  }
+  BroodMachine* machine = FindBroodMachine(role, kind, slot);
+  if (machine == nullptr) {
+    write_fail(kBroodFailed);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  if (machine->finish_at > now) {
+    write_fail(kBroodNotReady);
+    return;
+  }
+  if (kind == 1) {
+    const GerProto* p1 = catalog_->FindAnyGer(machine->parent1_type);
+    const GerProto* p2 = catalog_->FindAnyGer(machine->parent2_type);
+    const BroodProductProto* product =
+        p1 == nullptr || p2 == nullptr
+            ? nullptr
+            : catalog_->FindBroodProduct(p1->star, p2->star);
+    if (product == nullptr || product->item_count == 0) {
+      write_fail(kBroodFailed);
+      return;
+    }
+    std::vector<uint16_t> choices;
+    for (uint8_t i = 0; i < product->item_count; ++i) {
+      if (product->item_ids[i] != 0) choices.push_back(product->item_ids[i]);
+    }
+    if (choices.empty()) {
+      write_fail(kBroodFailed);
+      return;
+    }
+    std::mt19937_64 rng(
+        CombineNextSeed(role, ++next_combine_serial_));
+    const uint32_t egg_item =
+        choices[static_cast<size_t>(CombinePick(rng, choices.size()))];
+    const Role old_role = *role;
+    const bool egg_created = role->FindItem(egg_item) == nullptr;
+    if (!role->AddItem(egg_item, 1)) {
+      *role = old_role;
+      write_fail(kBroodNoResource);
+      return;
+    }
+    role->brood_machines.erase(
+        std::remove_if(role->brood_machines.begin(), role->brood_machines.end(),
+                       [kind, slot](const BroodMachine& row) {
+                         return row.kind == kind && row.slot == slot;
+                       }),
+        role->brood_machines.end());
+    role->brood_machines_dirty = true;
+    if (!repository_->SaveRole(*role)) {
+      *role = old_role;
+      write_fail(kBroodSaveFailed);
+      return;
+    }
+    out->WriteU8(kBroodOk);
+    out->WriteU8(1);
+    out->WriteU8(slot);
+    out->WriteU16(1);
+    out->WriteU8(6);
+    out->WriteU32((egg_item << 16) | 1u);
+    RewardEntry reward_entry;
+    reward_entry.type = 1;
+    reward_entry.value = egg_item;
+    reward_entry.count = 1;
+    std::vector<const RewardEntry*> reward_entries{&reward_entry};
+    std::vector<uint32_t> new_items;
+    if (egg_created) new_items.push_back(egg_item);
+    PushItems(session, reward_entries, new_items);
+    std::printf("[world] brood mature product role=%lld slot=%u egg=%u\n",
+                static_cast<long long>(role->id), static_cast<unsigned>(slot),
+                static_cast<unsigned>(egg_item));
+    return;
+  }
+  const ItemProto* egg_proto = catalog_->FindItem(machine->egg_item_id);
+  const std::vector<uint16_t> pool =
+      BroodHatchPool(*catalog_, egg_proto == nullptr ? 0 : egg_proto->star);
+  if (pool.empty()) {
+    write_fail(kBroodFailed);
+    return;
+  }
+  if (role->gers.size() >= 200) {
+    write_fail(kBroodNoResource);
+    return;
+  }
+  std::mt19937_64 rng(
+      CombineNextSeed(role, ++next_combine_serial_));
+  const uint16_t hatched_type =
+      pool[static_cast<size_t>(CombinePick(rng, pool.size()))];
+  const Role old_role = *role;
+  Ger ger;
+  ger.type_id = hatched_type;
+  ger.star = 0;  // hatched spirits are quality-0 breeding/up-rank materials
+  role->gers.push_back(ger);
+  const size_t new_index = role->gers.size() - 1;
+  role->brood_machines.erase(
+      std::remove_if(role->brood_machines.begin(), role->brood_machines.end(),
+                     [kind, slot](const BroodMachine& row) {
+                       return row.kind == kind && row.slot == slot;
+                     }),
+      role->brood_machines.end());
+  role->brood_machines_dirty = true;
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    write_fail(kBroodSaveFailed);
+    return;
+  }
+  out->WriteU8(kBroodOk);
+  out->WriteU8(2);
+  out->WriteU8(slot);
+  out->WriteU16(1);
+  out->WriteU8(7);
+  out->WriteU32((static_cast<uint32_t>(hatched_type) << 16) | 1u);
+  PushGersNew(session, *role, {new_index});
+  std::printf("[world] brood mature egg role=%lld slot=%u type=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(slot),
+              static_cast<unsigned>(hatched_type));
+}
+
+void World::OnTrainerRearAccelerate(SessionState* session, SerBuffer* in,
+                                    SerBuffer* out) {
+  // cs_trainerRear_accelerate 0x41aa {u8 kind, u8 slot, u16 minutes} -> 0x41ab
+  // {u8 status, u8 kind, u8 slot, u32 newFinish}. The client charges 5 diamonds
+  // per minute (TK_RoleData::getGold + getGoldBoune = diamond wallet), so the
+  // server deducts minutes * 5 from role.diamond. A finished or empty machine
+  // cannot be accelerated; minutes == 0 is accepted as a no-op.
+  uint8_t kind = 0;
+  uint8_t slot = 0;
+  uint16_t minutes = 0;
+  auto write_fail = [&](uint8_t status) {
+    out->WriteU8(status);
+    out->WriteU8(kind);
+    out->WriteU8(slot);
+  };
+  if (in == nullptr || !in->ReadU8(&kind) || !in->ReadU8(&slot) ||
+      !in->ReadU16(&minutes)) {
+    write_fail(kBroodFailed);
+    return;
+  }
+  Role* role = RoleOf(session);
+  if (role == nullptr || catalog_ == nullptr || repository_ == nullptr ||
+      (kind != 1 && kind != 2)) {
+    write_fail(kBroodFailed);
+    return;
+  }
+  BroodMachine* machine = FindBroodMachine(role, kind, slot);
+  if (machine == nullptr) {
+    write_fail(kBroodFailed);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  if (machine->finish_at <= now) {
+    write_fail(kBroodNotReady);
+    return;
+  }
+  if (minutes == 0) {
+    out->WriteU8(kBroodOk);
+    out->WriteU8(kind);
+    out->WriteU8(slot);
+    out->WriteU32(static_cast<uint32_t>(machine->finish_at));
+    return;
+  }
+  const uint64_t cost =
+      static_cast<uint64_t>(minutes) * kBroodAccelerateDiamondPerMinute;
+  if (role->diamond < static_cast<int64_t>(cost)) {
+    write_fail(kBroodNoResource);
+    return;
+  }
+  const Role old_role = *role;
+  role->diamond -= static_cast<int64_t>(cost);
+  int64_t new_finish =
+      machine->finish_at - static_cast<int64_t>(minutes) * 60;
+  if (new_finish < now) new_finish = now;
+  machine->finish_at = new_finish;
+  role->brood_machines_dirty = true;
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    write_fail(kBroodSaveFailed);
+    return;
+  }
+  out->WriteU8(kBroodOk);
+  out->WriteU8(kind);
+  out->WriteU8(slot);
+  out->WriteU32(static_cast<uint32_t>(new_finish));
+  PushCurrency(session);
+  std::printf("[world] brood accelerate role=%lld kind=%u slot=%u minutes=%u "
+              "cost=%llu finish=%lld\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(kind),
+              static_cast<unsigned>(slot), static_cast<unsigned>(minutes),
+              static_cast<unsigned long long>(cost),
+              static_cast<long long>(new_finish));
 }
 
 void World::OnNanmBuff(SessionState* session, SerBuffer* in, SerBuffer* out) {

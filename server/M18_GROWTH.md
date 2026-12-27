@@ -667,6 +667,80 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 
 ---
 
+## 4.13 饲育产蛋/孵化（M54 A2 切片 10）
+
+- 入口与客户端事实：`PM_LayerBroodMain` 在 `PM_LayerHome`/`PM_TrainerProfManager`
+  职业页（职业 2 饲育）进入，按 `PM_TrainerProfManager::getTrainerProfLevelByType(2)`
+  显示产蛋/孵蛋席；`PM_BroodManager` 持有 `produceState +0x18`、`broodState +0x1c`、
+  `productMachines +0x20`、`broodMachines +0x28`。`onServerMsgRecv` 处理 `0x41A2
+  sc_trainerRear_brief`、`0x41A4 sc_trainerRear_info`、`0x41A7 sc_trainerRear_insert`、
+  `0x41A9 sc_trainerRear_mature`、`0x41AB sc_trainerRear_accelerate`；节点
+  `PM_NodeBroodProduct`/`PM_NodeBroodBrood` 保存 `machine[0x18]` 席号、`machine[0x20]`
+  完成时间、`0x238` 行指针、`0x244` 点击锁与 `0x248` 奖励数组，成熟回包成功时播
+  `"Default Timeline"` + `CCDelayTime(2.6)` + `showReward`。加速成本由
+  `PM_NodeBrood*::confirmSpeedUp` 在客户端比较 `TK_RoleData::getGold() +
+  getGoldBoune()`（钻石钱包 `+0x88/+0x8c`）与 `minutes*5` 后发
+  `cs_trainerRear_accelerate(kind, machineId, minutes)`。
+- 线序（全部 big-endian）：
+  - `cs_trainerRear_brief 0x41A1` 空请求 → `0x41A2 sc_trainerRear_brief`：
+    `{u8 produceState, u8 broodState}`；状态 = `min(1 + 已完成席数, 255)`，无完成席
+    为 1，有完成席为 2（`doneCount = state - 1`）。
+  - `cs_trainerRear_info 0x41A3 {u8 which}`（1 产蛋/2 孵蛋）→ `0x41A4`：
+    `{u8 1, u8 which, u16 count, count×row}`；`row` = `{u8 sortIdx(0..count-1),
+    u8 kind(1 产蛋/2 孵蛋), u16 entryCount, entries, u32 finish_at, u32 duration}`；
+    产蛋 entries 固定 2 项 `{u32 parentTypeID, u8 quality}`（quality 取 `ger.star`），
+    孵蛋 entries 固定 1 项 `{u32 eggItemID, u8 1}`；空席 entries 为 0 且后两 u32 为 0。
+  - `cs_trainerRear_insert 0x41A6 {u8 slot, u8 kind, u16 count, count×u64 uid}`：
+    产蛋 `kind=1` 需 `count=2`、两只均为本人精灵且 `parent1 != parent2`；孵蛋
+    `kind=2` 需 `count=1`、uid 为蛋 itemID。成功 → `0x41A7 {u8 1, u8 slot, u8 kind,
+    rowBody}`，产蛋随后逐只 `0x28BE` 删亲本、孵蛋 `PushItemCounts` 扣蛋；失败 →
+    `{u8 status, u8 slot, u8 kind}`（status 2 非法/3 未完成/4 无资源/5 保存失败）。
+  - `cs_trainerRear_mature 0x41A8 {u8 kind, u8 slot}` → `0x41A9 {u8 status, u8 kind,
+    u8 slot, u16 rewardCount, rewardCount×{u8 rewardKind, u32 value}}`；成功
+    `rewardKind=6`（道具，`value = eggItemID<<16 | 1`）用于产蛋、`rewardKind=7`
+    （精灵，`value = typeID<<16 | 1`）用于孵蛋；未完成 status=3，非法 status=2。
+  - `cs_trainerRear_accelerate 0x41AA {u8 kind, u8 slot, u16 minutes}` → `0x41AB
+    {u8 status, u8 kind, u8 slot, u32 finish_at}`；成功扣钻石 `minutes*5` 并
+    `PushCurrency`，完成席 status=3、钻石不足 status=4、非法 status=2；`minutes=0`
+    原样回显不动钱包。
+- 配表：`xml/item/trainer_career` 饲育职业（careertype 2，lvmax 5）决定席位数：
+  lv0/1/2/3/4/5 → 0/2/3/4/6/8（`BroodSeatCapacity`）；`xml/item/egg_cultivate` 共 42
+  行：21 条 `<product star1 star2 time itemid>` 决定父母星级组合的时长（`time` 240..840
+  分钟、30 分钟步进，如 2+2=240、7+7=840）与产蛋随机池（逗号分隔 itemid 列表），
+  21 条 `<egg itemid time img>` 决定各蛋 31001..31021 的孵化时长与图标；蛋物品
+  Type 19、Stack 999999、SubStar 0。`Catalog::FindBroodProduct(starA, starB)` 对
+  星级对称查表，`FindBroodEgg(itemID)` 查孵化时长。
+- 状态与校验：`Role::brood_machines`（`BroodMachine{kind, slot, parent1_type,
+  parent1_quality, parent2_type, parent2_quality, egg_item_id, finish_at, duration}`）
+  保存每席配方快照与完成 Unix 秒/总时长（分钟×60），`finish_at > 0` 为占用；空闲席
+  无数据库行。产蛋亲本校验 `BroodParentEligible` 排除主阵/幻影/家园环绕物/家园怪物、
+  闪光 `sub_star!=0`、经验卡 Type 2..9、蛋与非法模板及 `ger.star != 0`（仅资质 0
+  可作亲本）；孵蛋校验目标蛋在 `egg_cultivate` 有 `<egg>` 行、物品 Type 19 且背包
+  有 1 个。产蛋成熟按 `FindBroodProduct` 的 itemid 池用
+  `CombineNextSeed(role, ++next_combine_serial_)` + `std::mt19937_64` 滚出 1 枚蛋并发
+  `PushItems`（新栈 `0x2975`/已有 `0x2976`）；孵蛋成熟查 `xml/general` 中对应星级
+  池（star 2..7 的普通精灵，排除 Type 2..9 经验卡）生成 `ger.star=0`、level 1、
+  exp 0 的新精灵，`role->gers.size() >= 200` 回 4，成功推 `PushGersNew`（`0x28EA`）。
+  所有写操作前对整份 `Role` 拍快照，`SaveRole` 失败回滚并回 status 5；成功推
+  `PushGerRemoved` ×2 / `PushItemCounts` / `PushCurrency` 与任务/战力刷新。
+- 持久化：schema v78 新增幂等 `role_brood(role_id, kind, slot, parent1_type,
+  parent1_quality, parent2_type, parent2_quality, egg_item_id, finish_at, duration,
+  PRIMARY KEY(role_id, kind, slot))`；v77→v78 `CREATE TABLE IF NOT EXISTS`。
+  `LoadBrood` 校验 kind∈{1,2}/slot<8/quality 范围并丢弃重复行，按是否清理标
+  `brood_machines_dirty`；`SaveBrood` 在 `SaveRole` 同一事务内 DELETE 全表 +
+  INSERT 占用席（跳过空闲席），失败并入 OR 链触发整事务回滚。`frame.hpp` 显式登记
+  0x41A1→0x41A2、0x41A3→0x41A4、0x41A6→0x41A7、0x41A8→0x41A9、0x41AA→0x41AB；
+  `main.cpp` self-test 覆盖五组映射。
+- 验证：`vertical_slice.py` 新增 1 条（新角色无席时 brief/info 空与 insert/mature/
+  accelerate 拒绝且不消费，并更新 B3 段落为真实空清单；共 548 PASS）；
+  `persistence_check.py` 新增 phase 131 十一条（schema v78 建表、职业 2 开 3 席、
+  产蛋 2010+2010 消耗双亲并写 14400 秒行、非法/未完成拒绝不保存、加速 5 钻/分与
+  240 分钟封顶、成熟发 31001..31003 蛋并清席、孵化 31021 写 50400 秒行、加速孵化
+  与分析、SIGKILL 保留、再加速 840 分钟成熟产出资质 0 星 7 精灵并清表、再次
+  SIGKILL 重放拒绝、回拨 v77 删表迁移重建空表且保留精灵/蛋/钻石；共 511 PASS）。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。

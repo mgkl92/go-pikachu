@@ -80,13 +80,14 @@
 | `item_alpha_soul` (v75) | `role_id`, `item_id`, `alpha_soul_id`；PK `(role_id,item_id)` | M41 切片 38 `cs_alphaEquip_spirit 0x4925` 成功后 `Role::SetItemAlphaSoul` + `item_alpha_souls_dirty` 并 `SaveRole` 同事务 DELETE+INSERT 全表（soul 0 删行）；`LoadItemAlphaSouls` 清理非法/无主行并标脏；`Role::ConsumeItem` 归零同步删行；`WriteAlphaEquipData`/`0x4910` 输出真实精魄 ID 与属性行；v74→v75 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 122 / v74→v75 fixture |
 | `ger_crystal` (v76) | `role_id`, `ger_id`, `crystal_type` (1..12), `crystal_rank` (1..7), `crystal_level`, `level_exp`, `rank_exp`；PK `(role_id,ger_id,crystal_type)` | M54 A2 切片 6 `cs_crystal_info/uplevel/uprank 0x533A/0x5335/0x5337` 成功后 `Role::SetGerCrystal` + `ger_crystals_dirty` 并 `SaveRole` 同事务 DELETE+INSERT 全表（默认 rank1/level1/exp0 无行，非法/无主精灵行加载时清理）；`LoadGerCrystals` 读回 `Role::ger_crystals`；v75→v76 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 128 / v75→v76 fixture |
 | `item_soul_attr` (v77) | `role_id`, `item_id`, `slot` (1..6), `attr_type` (服务端属性 id), `attr_value`；PK `(role_id,item_id,slot)` | M54 A2 切片 7 `cs_soulEquip_extra_z_attr 0x60ED`；Type 115..118 灵源装备词条由 `Role::item_soul_attrs` 六槽数组持有，`WriteItemRecord`/`WriteEquipRecord` 输出，`SaveItemSoulAttrs` 在 `SaveRole` 事务内 DELETE+INSERT 全表，`LoadItemSoulAttrs` 清理非法/无主行并标脏，`ConsumeItem` 归零同步删行；v76→v77 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 129 / v76→v77 fixture |
+| `role_brood` (v78) | `role_id`, `kind` (1 产蛋/2 孵蛋), `slot` (0..7), `parent1_type`, `parent1_quality`, `parent2_type`, `parent2_quality`, `egg_item_id`, `finish_at`, `duration`；PK `(role_id,kind,slot)` | M54 A2 切片 10 `cs_trainerRear_insert 0x41A6` 成功后 `Role::brood_machines` + `brood_machines_dirty` 并 `SaveRole` 同事务 DELETE+INSERT 占用席（空闲席不落行），`SaveBrood` 失败并入 OR 链回滚；`LoadBrood` 校验 kind/slot/quality 并清重复/非法行、按是否清理标脏；`0x41A3/0x41A4` 由状态快照回答；v77→v78 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 131 / v77→v78 fixture |
 | `role`.**daily_reward_claimed_day / daily_reward_generic_id / daily_reward_title_mask** (v69) | 上次 type2 领取的本地 YYYYMMDD、上次领取的 `reward_daily` 行号（0/1..90，30→31、90→31 循环）与 `reward_title` 0..9 领取位图；默认 0 | M41 切片 24 `cs_daily_draw 0x2AFD`（type 1 title / type 2 daily）成功后置字段 + `daily_reward_dirty` 并 `SaveRole`；`LoadRoleBy*` 读回；`cs_daily_get_list 0x2AF9` 只读推导下一条/已领；v68→v69 条件 ADD COLUMN（检查 `PRAGMA table_info(role)`，兼容 v36 回拨 fixture） | 阶段 110 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（至 phase 130，**500 条断言**，含
+验收脚本：`python3 tools/persistence_check.py`（至 phase 131，**511 条断言**，含
 v60→v61 `role_homeboss`、v61→v62 `item_level`、v62→v63 `item_enchant`、
 v63→v64 `item_up_star`、v64→v65 `item_rank`、v65→v66 `item_legend`、
-v66→v67 `item_exp`、v67→v68 `item_rank_over_tim`、v68→v69 `role.daily_reward_*`、v69→v70 `item_z_attr`/`item_z_refine`、v70→v71 `item_formation_attr`/`item_formation_refine`、v71→v72 `ger.enormous_*`、v72→v73 `item_alpha_diamond`、v73→v74 `item_alpha_rank`、v74→v75 `item_alpha_soul`、v75→v76 `ger_crystal`、v76→v77 `item_soul_attr` 迁移，M41 单次/一键/精灵一键/
+v66→v67 `item_exp`、v67→v68 `item_rank_over_tim`、v68→v69 `role.daily_reward_*`、v69→v70 `item_z_attr`/`item_z_refine`、v70→v71 `item_formation_attr`/`item_formation_refine`、v71→v72 `ger.enormous_*`、v72→v73 `item_alpha_diamond`、v73→v74 `item_alpha_rank`、v74→v75 `item_alpha_soul`、v75→v76 `ger_crystal`、v76→v77 `item_soul_attr`、v77→v78 `role_brood` 迁移，M41 单次/一键/精灵一键/
 装备附魔/粉色升星/装备升品/传奇锻造/完美精炼/传奇锻造进阶/神赐锻造/符文精炼升品/
 符文传奇锻造/粉色装备升品与 SIGKILL；phase 96 断言
 costtype 1/2/5 材料组扣除、legend 1..5 与 SIGKILL；phase 97 断言
@@ -199,7 +200,14 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > M54 A2 切片 9 完成 `Proto_soulEquip` 链 7 条协议取证冻结（只有
 > `xml/soulequip_book` 白名单表，无词条数值/概率/产物/次数表，成本 12601/12602/
 > 12603 硬编码在客户端），无 schema 迁移、无状态写入、无新增持久化 phase，仍
-> **schema v77 / 500 条断言**。
+> schema v77 / 500 条断言。
+> M54 A2 切片 10 的 `0x41A1/0x41A3/0x41A6/0x41A8/0x41AA cs_trainerRear_*`
+> 将 schema 升至 v78，新增幂等 `role_brood` 表，新增 phase 131 十一条：v78 建表且
+> 职业 2 开 3 空席；产蛋 2010+2010 消耗双亲并写 14400 秒行；非法/未完成拒绝不
+> 保存；加速 5 钻/分与 240 分钟封顶；成熟发 31001..31003 并清席；孵化 31021 写
+> 50400 秒行、加速孵化、SIGKILL 保留；再加速 840 分钟成熟产出资质 0 星 7 精灵
+> 并清表；再次 SIGKILL 重放拒绝；回拨 v77 删表迁移重建空表且保留精灵/蛋/钻石，
+> 断言共 **511 条**；schema v78。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

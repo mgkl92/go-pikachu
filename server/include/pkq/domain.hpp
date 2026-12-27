@@ -320,6 +320,26 @@ struct Guild {
 };
 
 
+// 饲育产蛋/孵化机位 (M54 A2 切片 10, PM_BroodManager 0x41A1..0x41AB). One
+// occupied seat in the product (产蛋, kind 1) or brood (孵化, kind 2) machine.
+// Idle seats are implicit and have no entry/row. `finish_at` is unix seconds
+// (the client stores it in Machine+0x20 and compares with server time);
+// `duration` is the original minute count * 60 shown by the progress bar.
+inline constexpr uint8_t kBroodMaxSeats = 8;
+
+struct BroodMachine {
+  uint8_t kind = 0;  // 1 = product (产蛋), 2 = brood (孵化)
+  uint8_t slot = 0;  // 0-based seat index (client local_e / Data+0x18)
+  uint16_t parent1_type = 0;
+  uint8_t parent1_quality = 0;
+  uint16_t parent2_type = 0;
+  uint8_t parent2_quality = 0;
+  uint32_t egg_item_id = 0;  // kind 2: the egg item 31001..31021 being incubated
+  int64_t finish_at = 0;
+  uint32_t duration = 0;
+  [[nodiscard]] bool occupied() const { return finish_at > 0; }
+};
+
 // `exp_to_next` is injected by the caller so the curve stays configurable.
 using ExpCurve = uint32_t (*)(uint32_t level);
 
@@ -412,6 +432,11 @@ struct Role {
   std::map<uint8_t, uint8_t> trainer_career_levels;
   std::map<uint8_t, uint16_t> trainer_skill_levels;
   bool trainer_prof_dirty = false;
+  // 饲育机位 (schema v78), persisted in role_brood. Capacity derives from the
+  // 饲育 career level (type 2) via xml/item/trainer_career: 0/1/2/3/4/5 → 0/2/
+  // 3/4/6/8 seats.
+  std::vector<BroodMachine> brood_machines;
+  bool brood_machines_dirty = false;
   // 训练师专精 (M46i, schema v57), persisted in role_trainer.
   uint32_t trainer_id = 0;
   uint16_t trainer_special_id = 0;

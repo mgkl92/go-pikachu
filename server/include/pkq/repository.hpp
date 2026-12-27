@@ -205,6 +205,7 @@ class Repository {
   bool SaveTrainer(const Role& role);        // upserts role_trainer (v57)
   bool SaveMirageTeam(Role& role);           // rewrites role_mirage_team (v58)
   bool SaveTrainerProf(const Role& role);    // rewrites role_trainer_prof (v59)
+  bool SaveBrood(const Role& role);          // rewrites role_brood (v78)
   // 装备槽 (schema v52): rewrites item_equip when equips_dirty is set and
   // prunes rows whose item/ger vanished.
   bool SaveEquips(Role& role);
@@ -307,6 +308,7 @@ class Repository {
   bool LoadTrainer(Role* role);
   bool LoadMirageTeam(Role* role);
   bool LoadTrainerProf(Role* role);
+  bool LoadBrood(Role* role);
   bool LoadEquips(Role* role);
   bool LoadItemLevels(Role* role);
   bool LoadItemEnchants(Role* role);

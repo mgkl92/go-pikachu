@@ -72,7 +72,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 77;
+constexpr int kSchemaVersion = 78;
 
 namespace {
 
@@ -1667,6 +1667,27 @@ bool Repository::Migrate() {
     version = 77;
     if (!SetUserVersion(version)) return false;
   }
+  // v77 -> v78: 饲育机位 (M54 A2 切片 10, PM_BroodManager 0x41A1..0x41AB). One
+  // row per occupied product (kind 1) / brood (kind 2) seat; idle seats have
+  // no row. parent*/egg_item fields keep the recipe snapshot needed by mature.
+  if (version < 78) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_brood("
+              "role_id INTEGER NOT NULL,"
+              "kind INTEGER NOT NULL,"
+              "slot INTEGER NOT NULL,"
+              "parent1_type INTEGER NOT NULL,"
+              "parent1_quality INTEGER NOT NULL,"
+              "parent2_type INTEGER NOT NULL,"
+              "parent2_quality INTEGER NOT NULL,"
+              "egg_item_id INTEGER NOT NULL,"
+              "finish_at INTEGER NOT NULL,"
+              "duration INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, kind, slot))")) {
+      return false;
+    }
+    version = 78;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1817,6 +1838,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadTrainer(&role);
   LoadMirageTeam(&role);
   LoadTrainerProf(&role);
+  LoadBrood(&role);
   LoadEquips(&role);
   LoadFormation(&role);
   LoadDungeonClears(&role);
@@ -2060,6 +2082,66 @@ bool Repository::LoadTrainerProf(Role* role) {
     }
   }
   role->trainer_prof_dirty = !clean;
+  return true;
+}
+
+bool Repository::LoadBrood(Role* role) {
+  role->brood_machines.clear();
+  bool clean = true;
+  Statement stmt(db_,
+                 "SELECT kind,slot,parent1_type,parent1_quality,parent2_type,"
+                 "parent2_quality,egg_item_id,finish_at,duration "
+                 "FROM role_brood WHERE role_id=?1 ORDER BY kind,slot");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    const int64_t kind = sqlite3_column_int64(stmt.stmt, 0);
+    const int64_t slot = sqlite3_column_int64(stmt.stmt, 1);
+    const int64_t p1_type = sqlite3_column_int64(stmt.stmt, 2);
+    const int64_t p1_quality = sqlite3_column_int64(stmt.stmt, 3);
+    const int64_t p2_type = sqlite3_column_int64(stmt.stmt, 4);
+    const int64_t p2_quality = sqlite3_column_int64(stmt.stmt, 5);
+    const int64_t egg_item = sqlite3_column_int64(stmt.stmt, 6);
+    const int64_t finish_at = sqlite3_column_int64(stmt.stmt, 7);
+    const int64_t duration = sqlite3_column_int64(stmt.stmt, 8);
+    bool valid = (kind == 1 || kind == 2) && slot >= 0 &&
+                 slot < kBroodMaxSeats && finish_at > 0 && duration > 0 &&
+                 duration <= 0xFFFFFFFFLL;
+    if (valid && kind == 1) {
+      valid = p1_type > 0 && p1_type <= 0xFFFF && p2_type > 0 &&
+              p2_type <= 0xFFFF && p1_quality >= 0 && p1_quality <= 0xFF &&
+              p2_quality >= 0 && p2_quality <= 0xFF;
+    } else if (valid) {
+      valid = egg_item > 0 && egg_item <= 0xFFFF;
+    }
+    if (!valid) {
+      clean = false;
+      continue;
+    }
+    bool duplicate = false;
+    for (const BroodMachine& existing : role->brood_machines) {
+      if (existing.kind == static_cast<uint8_t>(kind) &&
+          existing.slot == static_cast<uint8_t>(slot)) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (duplicate) {
+      clean = false;
+      continue;
+    }
+    BroodMachine machine;
+    machine.kind = static_cast<uint8_t>(kind);
+    machine.slot = static_cast<uint8_t>(slot);
+    machine.parent1_type = static_cast<uint16_t>(p1_type);
+    machine.parent1_quality = static_cast<uint8_t>(p1_quality);
+    machine.parent2_type = static_cast<uint16_t>(p2_type);
+    machine.parent2_quality = static_cast<uint8_t>(p2_quality);
+    machine.egg_item_id = static_cast<uint32_t>(egg_item);
+    machine.finish_at = finish_at;
+    machine.duration = static_cast<uint32_t>(duration);
+    role->brood_machines.push_back(machine);
+  }
+  role->brood_machines_dirty = !clean;
   return true;
 }
 
@@ -3543,6 +3625,42 @@ bool Repository::SaveItems(const Role& role) {
   return true;
 }
 
+bool Repository::SaveBrood(const Role& role) {
+  if (!role.brood_machines_dirty) return true;
+  {
+    Statement del(db_, "DELETE FROM role_brood WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] delete role_brood failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  for (const BroodMachine& machine : role.brood_machines) {
+    if (!machine.occupied()) continue;
+    Statement stmt(db_,
+                   "INSERT INTO role_brood(role_id,kind,slot,parent1_type,"
+                   "parent1_quality,parent2_type,parent2_quality,egg_item_id,"
+                   "finish_at,duration) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt(2, machine.kind);
+    stmt.BindInt(3, machine.slot);
+    stmt.BindInt(4, machine.parent1_type);
+    stmt.BindInt(5, machine.parent1_quality);
+    stmt.BindInt(6, machine.parent2_type);
+    stmt.BindInt(7, machine.parent2_quality);
+    stmt.BindInt(8, machine.egg_item_id);
+    stmt.BindInt64(9, machine.finish_at);
+    stmt.BindInt(10, machine.duration);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] insert role_brood failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
 bool Repository::SaveRole(Role& role) {
   return SaveRoleImpl(role, 0, 0);
 }
@@ -3670,6 +3788,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   const bool talents_ok = SaveTalents(role);
   const bool trainer_ok = SaveTrainer(role);
   const bool trainer_prof_ok = SaveTrainerProf(role);
+  const bool brood_ok = SaveBrood(role);
   const bool equips_ok = SaveEquips(role);
   const bool item_levels_ok = SaveItemLevels(role);
   const bool item_enchants_ok = SaveItemEnchants(role);
@@ -3713,7 +3832,8 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   const bool daily_counters_ok = SaveDailyCounters(role);
   if (!row_ok || !gers_ok || !ger_crystals_ok || !formation_ok || !mirage_ok || !items_ok || !medals_ok ||
       !medal_states_ok || !medal_tasks_ok || !talents_ok || !trainer_ok ||
-      !trainer_prof_ok || !equips_ok || !item_levels_ok || !item_enchants_ok ||
+      !trainer_prof_ok || !brood_ok || !equips_ok || !item_levels_ok ||
+      !item_enchants_ok ||
       !item_up_stars_ok || !item_ranks_ok || !item_legends_ok ||
       !item_exps_ok || !item_rank_over_tims_ok || !item_z_attrs_ok ||
       !item_z_refines_ok || !item_formation_attrs_ok ||
@@ -3780,6 +3900,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   role.talents_dirty = false;
   role.trainer_dirty = false;
   role.trainer_prof_dirty = false;
+  role.brood_machines_dirty = false;
   return true;
 }
 

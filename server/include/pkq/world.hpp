@@ -1015,8 +1015,33 @@ inline constexpr uint16_t kCmdRace2GetFightRec = 0x3496;
 inline constexpr uint16_t kScRace2GetFightRec = 0x3497;
 inline constexpr uint16_t kCmdTrumpetRecentList = 0x38A8;
 inline constexpr uint16_t kScTrumpetRecentList = 0x38AD;
+// 饲育 (PM_BroodManager, M54 A2 切片 10). All five pairs are request+1:
+//   0x41a1 cs_trainerRear_brief      -> 0x41a2 {u8 produceState, u8 broodState}
+//   0x41a3 cs_trainerRear_info       -> 0x41a4 {u8 1, u8 which, u16 count, rows}
+//   0x41a6 cs_trainerRear_insert     -> 0x41a7 {u8 status, u8 slot, u8 kind, row}
+//   0x41a8 cs_trainerRear_mature     -> 0x41a9 {u8 status, u8 kind, u8 slot, ...}
+//   0x41aa cs_trainerRear_accelerate -> 0x41ab {u8 status, u8 kind, u8 slot, u32}
+// The client's cs_trainerRear_insert has two overloads on the wire:
+//   product select (ProductData*) sends {u8 slot, u8 1, u16 2, u64 uidA, u64 uidB}
+//   brood select   (BroodData*)   sends {u8 slot, u8 2, u16 1, u64 eggItemId}
+// and accelerate is {u8 kind, u8 slot, u16 minutes} (the generated stub wrongly
+// read minutes as u32, so this handler is explicit).
 inline constexpr uint16_t kCmdTrainerRearInfo = 0x41A3;
 inline constexpr uint16_t kScTrainerRearInfo = 0x41A4;
+inline constexpr uint16_t kCmdTrainerRearBrief = 0x41A1;
+inline constexpr uint16_t kScTrainerRearBrief = 0x41A2;
+inline constexpr uint16_t kCmdTrainerRearInsert = 0x41A6;
+inline constexpr uint16_t kScTrainerRearInsert = 0x41A7;
+inline constexpr uint16_t kCmdTrainerRearMature = 0x41A8;
+inline constexpr uint16_t kScTrainerRearMature = 0x41A9;
+inline constexpr uint16_t kCmdTrainerRearAccelerate = 0x41AA;
+inline constexpr uint16_t kScTrainerRearAccelerate = 0x41AB;
+inline constexpr uint8_t kBroodOk = 1;
+inline constexpr uint8_t kBroodFailed = 2;
+inline constexpr uint8_t kBroodNotReady = 3;
+inline constexpr uint8_t kBroodNoResource = 4;
+inline constexpr uint8_t kBroodSaveFailed = 5;
+inline constexpr uint32_t kBroodAccelerateDiamondPerMinute = 5;
 // 家园 (batch 4, first self-built module). cs_home_info 0x5141 -> 0x5142 and
 // cs_home_build 0x5143 -> 0x5144; both are request+1 because
 // PM_HomeLandManager::onServerMsgRecv registers them that way.
@@ -4238,6 +4263,11 @@ class World {
   void OnRace2GetFightRec(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrumpetRecentList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrainerRearInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTrainerRearBrief(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTrainerRearInsert(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTrainerRearMature(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnTrainerRearAccelerate(SessionState* session, SerBuffer* in,
+                               SerBuffer* out);
   // The season's HP pool. A season row may pin it (`max_hp != 0`); otherwise it
   // is `MakeActor(boss, level).max_hp * kNanmBossHpScale`, i.e. derived from
   // xml/general instead of a magic number. The panel bar, the fight frame and

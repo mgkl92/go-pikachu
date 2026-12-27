@@ -159,6 +159,26 @@ struct SoulEquipBookProto {
   uint32_t book_id = 0;
 };
 
+// One `<product star1 star2 time itemid/>` row of `xml/item/egg_cultivate`.
+// The client's getPredictDuration uses the unordered star pair to find the
+// row's minute count, and the comma list is the pool of eggs the product
+// machine can pay when it matures.
+struct BroodProductProto {
+  uint8_t star1 = 0;
+  uint8_t star2 = 0;
+  uint32_t time_minutes = 0;
+  std::array<uint16_t, 3> item_ids{};
+  uint8_t item_count = 0;
+};
+
+// One `<egg itemid time img/>` row of `xml/item/egg_cultivate`: an egg item
+// placed into the brood (incubation) machine and its minute count.
+struct BroodEggProto {
+  uint16_t item_id = 0;
+  uint32_t time_minutes = 0;
+  std::string img;
+};
+
 // One `<reward>` under `xml/superger_rank`'s `<gerrank gerid="..." rank="...">`.
 // reward_type 1 is currency/items (value_id 20007 = coin, other ids = item
 // stacks); reward_type 2 is the required count of matching super spirits with
@@ -1300,6 +1320,26 @@ class Catalog {
   }
   [[nodiscard]] size_t soul_equip_book_count() const {
     return soul_equip_books_.size();
+  }
+  // `xml/item/egg_cultivate`: the two parent star values select the product
+  // duration (minutes) and egg pool; egg item id selects the incubation time.
+  [[nodiscard]] const BroodProductProto* FindBroodProduct(
+      uint8_t star_a, uint8_t star_b) const {
+    for (const BroodProductProto& row : brood_products_) {
+      if ((row.star1 == star_a && row.star2 == star_b) ||
+          (row.star1 == star_b && row.star2 == star_a)) {
+        return &row;
+      }
+    }
+    return nullptr;
+  }
+  [[nodiscard]] const BroodEggProto* FindBroodEgg(uint32_t item_id) const {
+    if (item_id == 0 || item_id > 0xFFFF) return nullptr;
+    const auto it = brood_eggs_.find(static_cast<uint16_t>(item_id));
+    return it == brood_eggs_.end() ? nullptr : &it->second;
+  }
+  [[nodiscard]] const std::vector<BroodProductProto>& brood_products() const {
+    return brood_products_;
   }
   // PM_CrystalManager::getCurrentRankPerLevelUpExp: the gold/level-exp step at
   // `level` for a crystal type/rank, floored to 1000 like the client.
@@ -2493,6 +2533,8 @@ class Catalog {
   std::vector<SoulEquipBookProto> soul_equip_books_;
   std::unordered_map<uint8_t, std::vector<uint32_t>>
       soul_equip_books_by_type_;
+  std::vector<BroodProductProto> brood_products_;
+  std::unordered_map<uint16_t, BroodEggProto> brood_eggs_;
   std::unordered_map<uint16_t, std::unordered_map<uint16_t, uint8_t>>
       super_ger_rank_trees_;
   std::unordered_map<uint16_t, uint16_t> super_ger_rank_bases_;

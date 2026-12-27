@@ -4057,6 +4057,52 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // 饲育产蛋/孵化 (xml/item/egg_cultivate): 21 `<product>` star-pair recipes
+  // and 21 `<egg>` incubation rows (items 31001..31021).
+  {
+    const std::string text =
+        ReadFile(decoded_dir + "/xml/item/egg_cultivate");
+    for (const XmlRow& row : ParseXmlRows(text, "product")) {
+      BroodProductProto proto;
+      proto.star1 = static_cast<uint8_t>(ToU32(row.Get("star1")));
+      proto.star2 = static_cast<uint8_t>(ToU32(row.Get("star2")));
+      proto.time_minutes = ToU32(row.Get("time"));
+      if (const std::string* ids = row.Get("itemid")) {
+        size_t start = 0;
+        while (start <= ids->size() && proto.item_count < 3) {
+          const size_t comma = ids->find(',', start);
+          const std::string token =
+              ids->substr(start, comma == std::string::npos
+                                     ? std::string::npos
+                                     : comma - start);
+          const uint32_t id =
+              static_cast<uint32_t>(std::strtoul(token.c_str(), nullptr, 10));
+          if (id != 0 && id <= 0xFFFF) {
+            proto.item_ids[proto.item_count++] = static_cast<uint16_t>(id);
+          }
+          if (comma == std::string::npos) break;
+          start = comma + 1;
+        }
+      }
+      if (proto.star1 == 0 || proto.star2 == 0 ||
+          proto.time_minutes == 0 || proto.item_count == 0) {
+        continue;
+      }
+      brood_products_.push_back(proto);
+    }
+    for (const XmlRow& row : ParseXmlRows(text, "egg")) {
+      BroodEggProto proto;
+      const uint32_t item_id = ToU32(row.Get("itemid"));
+      proto.time_minutes = ToU32(row.Get("time"));
+      if (item_id == 0 || item_id > 0xFFFF || proto.time_minutes == 0) {
+        continue;
+      }
+      proto.item_id = static_cast<uint16_t>(item_id);
+      if (const std::string* img = row.Get("img")) proto.img = *img;
+      brood_eggs_[proto.item_id] = proto;
+    }
+  }
+
   for (const StageProto& stage : stages_) {
     for (uint32_t reward_id : stage.reward_ids) {
       if (chapter_rewards_.find(reward_id) != chapter_rewards_.end()) ++box_count;
@@ -4162,6 +4208,9 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
   std::printf("[catalog] %zu soul-equip book rows (xml/soulequip_book), "
               "%zu equipment types\n",
               soul_equip_books_.size(), soul_equip_books_by_type_.size());
+  std::printf("[catalog] %zu brood products, %zu brood eggs "
+              "(xml/item/egg_cultivate)\n",
+              brood_products_.size(), brood_eggs_.size());
   std::printf("[catalog] %zu trainer specialization skill rows, %zu character rows\n",
               trainer_special_skills_.size(), trainer_special_characters_.size());
   return !gers_.empty();

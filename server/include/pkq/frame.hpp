@@ -175,6 +175,13 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x35E9: return 0x35EA;  // cs_pinkger_up_rank -> sc_pinkger_up_rank
     // 闪光分支升阶: cs_pinkger_branch_up_rank 0x35fd answers 0x35fe.
     case 0x35FD: return 0x35FE;  // cs_pinkger_branch_up_rank -> sc_pinkger_branch_up_rank
+    // 饲育 (PM_BroodManager): all five pairs keep the normal +1 mapping;
+    // listed explicitly so the client's request/response table cannot drift.
+    case 0x41A1: return 0x41A2;  // cs_trainerRear_brief -> sc_trainerRear_brief
+    case 0x41A3: return 0x41A4;  // cs_trainerRear_info -> sc_trainerRear_info
+    case 0x41A6: return 0x41A7;  // cs_trainerRear_insert -> sc_trainerRear_insert
+    case 0x41A8: return 0x41A9;  // cs_trainerRear_mature -> sc_trainerRear_mature
+    case 0x41AA: return 0x41AB;  // cs_trainerRear_accelerate -> sc_trainerRear_accelerate
     // 小百变怪换体 (PM_LayerGerExchangeMain): cs_ger2_exchange 0x47e7 answers
     // with sc_ger2_exchange 0x47e8.
     case 0x47E7: return 0x47E8;  // cs_ger2_exchange -> sc_ger2_exchange
