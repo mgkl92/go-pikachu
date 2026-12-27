@@ -2,8 +2,8 @@
 
 > 目标：在进入服务器/客户端代码整理前，把“主流程可进入的养成 + 核心战斗 + 经济闭环”
 > 全部做成真实协议、真实状态与持久化断言；其它活动/跨服/排行长尾只登记，不阻塞冻结。
-> 基线（当前）：schema **v75**，`vertical_slice` **540 PASS**，`persistence_check` **464 PASS**,
-> `stub_report --no-log` **350 implemented / 906 stubs**。
+> 基线（当前）：schema **v75**，`vertical_slice` **541 PASS**，`persistence_check` **468 PASS**,
+> `stub_report --no-log` **351 implemented / 905 stubs**。
 >
 > 说明：`callers` 来自 `reverse/code/readable/<owner>/<name>.c` 的静态调用数量，
 > 只表示客户端调用点数量，不代表入口一定可达；逐条开工仍需按既有流程做反编译与入口确认。
@@ -44,15 +44,14 @@
 估算：A1-core 约 20–25 条有效命令，**7–10 个切片 / 5–8 人日**；
 若 Alpha 装备全量纳入同一阶段，再增加 **4–6 个切片 / 4–6 人日**。
 
-## 2. A2：精灵与角色养成收尾（36 条剩余桩）
+## 2. A2：精灵与角色养成收尾（35 条剩余桩）
 
 范围：`TK_GerManager`、`PM_RaiseManager`、`PM_BroodManager`、
 `PM_BalanceTrainerManager`、`PM_NewTeamManager`；`role_misc`
 （标题/皮肤等，按主流程入口取舍）。
 
 优先组：
-1. **精灵阶位链**：`0x28fa cs_ger_batch_uprank`、
-   `0x28fc cs_ger_second_transmigration`、`0x35e9 cs_pinkger_up_rank`、
+1. **精灵阶位链**：`0x28fa cs_ger_batch_uprank`、`0x35e9 cs_pinkger_up_rank`、
    `0x35fd cs_pinkger_branch_up_rank`、`0x47e7 cs_ger2_exchange`。
 2. **水晶/魂装**：`0x5335/0x5337/0x533a cs_crystal_*`、`0x60ed soulEquip_extra_z_attr`。
 3. **培养 `petRaise` 15 条**：`0x571d..0x5747`，需要先确认 `xml/pet/*` 配表、
@@ -67,7 +66,12 @@
 `{u64 gerUID,u16 foodCount,foodCount×u64 foodUID}`，成功回 `{u8 1,u64 gerUID}`、
 失败仅 `{u8 2}`，校验主表普通模板、金币、材料数与同星非闪光品质 0 本体/不在主阵/
 不重复/非自身/非缺失，扣金币、目标品质+1、删材料行并快照回滚，保存成功推货币 +
-逐只 `0x28be` + 战力任务；见 `M18_GROWTH.md` §4.4）。
+逐只 `0x28be` + 战力任务；见 `M18_GROWTH.md` §4.4）；切片 2 `0x28fc cs_ger_second_transmigration`
+（`0x28fc → 0x28fd`，无 schema 改动；解析 `xml/ger_rank_god` 40 条 `<ger id>` 行并把
+`rank_god1/rank_saint1` 收入 `GerProto`，请求 `{u64 gerUID}`、成功仅 `{u8 1}` 失败仅
+`{u8 2}`，校验主表普通 `sub_star=0` 目标 `star=24` 取 `rankgod1` / `star=29` 取
+`ranksaint1` 对应材料组且背包足够，扣料并 `star+1`、不改金币、快照回滚保存失败，
+成功推 `PushItemCounts` 与战力任务；见 `M18_GROWTH.md` §4.5）。
 
 | cmd | 命令 | owner | callers |
 |---|---|---|---:|
@@ -78,7 +82,6 @@
 | `0x28cf` | `cs_ger_saved_tag` | `PM_NewTeamManager` | 4 |
 | `0x28f6` | `cs_ger_set_body` | `TK_GerManager` | 0 |
 | `0x28fa` | `cs_ger_batch_uprank` | `TK_GerManager` | 1 |
-| `0x28fc` | `cs_ger_second_transmigration` | `TK_GerManager` | 1 |
 | `0x35e9` | `cs_pinkger_up_rank` | `TK_GerManager` | 1 |
 | `0x35fd` | `cs_pinkger_branch_up_rank` | `TK_GerManager` | 1 |
 | `0x41a1` | `cs_trainerRear_brief` | `PM_BroodManager` | 1 |

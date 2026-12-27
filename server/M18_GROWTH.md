@@ -9,8 +9,8 @@
 > **精灵记录布局从 151 字节修成 78 字节**（§4.3，多精灵以前会错位）。
 > 2026-12-24 补：M50 已把资质 `attr_addition` 接入所有玩家侧 actor、
 > `cs_ger_info` 快照与战力/战力排行（§4.2.6）。
-> M54 A2 切片 1 已落地精灵二转升星 `0x28F8 → 0x28F9`（§4.4），转生/神格/其余
-> 阶位链仍属待办。路线图 `PLAN_B.md`；入口可达性 `NEXT_STEP.md`
+> M54 A2 切片 1/2 已落地精灵二转升星 `0x28F8 → 0x28F9`（§4.4）与二转换体
+> `0x28FC → 0x28FD`（§4.5），转生/神格/其余阶位链仍属待办。路线图 `PLAN_B.md`；入口可达性 `NEXT_STEP.md`
 > 「2026-11-12 精灵成长面板前置确认」。
 
 ---
@@ -377,7 +377,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 - 配表：`xml/ger_rank_second` 是 `<types><type id="7001|7002|7003">`，每族
   8 个 `<item quility="..." coin="..." gerconstnum="..."/>`。品质 20..23 落
   索引 0..3、25..28 落 4..7；**q24 没有成本行**，客户端改走
-  `cs_ger_second_transmigration` 换体（0x28FC，仍待办）。模板的
+  `cs_ger_second_transmigration` 换体（0x28FC，见 §4.5）。模板的
   `general.spconst` 选 7001/7002/7003 族；Catalog 现保存三族成本表与
   `GerProto::spconst`。
 - 成功条件：目标是本人 `general` 主表模板（`sub_star=0`）且 `star` 在
@@ -392,10 +392,35 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   phase 123 五条（金币不足、13 条非法目标/材料/数量拒绝、7010 q20→21
   spconst7003 扣 30,000,000+2 体、20701 q25→26 spconst7001 扣
   48,000,000+4 体、SIGKILL 后保留与空料重放拒绝）；schema 仍 v75，无新表。
-- 仍待办：`0x28FA cs_ger_batch_uprank`、`0x28FC cs_ger_second_transmigration`
-  （q24 换体）、`0x35E9 cs_pinkger_up_rank`、`0x35FD cs_pinkger_branch_up_rank`、
-  `0x47E7 cs_ger2_exchange`，以及 `superger_rank`/`ger_rank_god` 的神格与
-  转生链。
+- 仍待办：`0x28FA cs_ger_batch_uprank`、`0x35E9 cs_pinkger_up_rank`、
+  `0x35FD cs_pinkger_branch_up_rank`、`0x47E7 cs_ger2_exchange`，以及
+  `superger_rank` 神格与转生链。
+
+---
+
+## 4.5 二转换体 `cs_ger_second_transmigration` 0x28FC → 0x28FD（M54 A2 切片 2）
+
+- 请求：`TK_GerManager::cs_ger_second_transmigration` 写 `{u64 gerUID}`；应答
+  `sc_ger_second_transmigration 0x28FD` 仅 `{u8 status}`（1 成功，2 失败），无
+  尾随字段。
+- 配表：`general.rankgod1` / `general.ranksaint1` 指向 `xml/ger_rank_god` 的
+  `<ger id="...">` 行（如 30007 配 `20046=400/20047=200/20048=20/20049=50`，
+  40008 配 `1200/600/60/150`）。Catalog 现解析 40 条 `<ger>` 行到
+  `ger_rank_god_costs_`，`GerProto` 保存 `rank_god1`/`rank_saint1`。
+- 成功条件：目标是本人主表普通模板（`sub_star=0`），当前 `star == 24` 取
+  `rankgod1`、`star == 29` 取 `ranksaint1`；对应行存在且 `items` 非空；把同类
+  材料合并后背包 `FindItem` 数量全部足够。`star == 24` 升到 25，`star == 29`
+  升到 30（满阶）。
+- 状态变更：扣掉 `ger_rank_god` 列出的材料（不改金币），目标 `star += 1`，
+  整份 `Role` 快照用于保存失败回滚；`SaveRole` 成功后 `PushItemCounts` 推剩余
+  数量/删除通知（`0x2976`/`0x297b`）并推战力任务变更。
+- 校验：`vertical_slice.py` 步骤 26c（4 条拒绝回包）、`persistence_check.py`
+  phase 124 四条（7 条非法目标/缺料/截断拒绝、7010 q24→25 与 20711 q29→30
+  消耗与推送、余 20047×10、SIGKILL 后保留、重放双目标回 2）；schema 仍 v75，
+  无新表。
+- 仍待办：`0x28FA cs_ger_batch_uprank`、`0x35E9 cs_pinkger_up_rank`、
+  `0x35FD cs_pinkger_branch_up_rank`、`0x47E7 cs_ger2_exchange`，以及
+  `superger_rank` 神格链与 `ger_rank` 普通升阶链的剩余命令。
 
 ---
 
@@ -419,9 +444,8 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
    同时 `GerData::copyData` 的 `speed(+0x180)` 字段改用 table 的 type 27（不再恒 0）。
    `vertical_slice` 的第 5 步改成读真实帧（校验 12=100 / 15=15 / 27=38、70/70 字节
    消费），第 12 步（升级药）改从 `cs_ger_info` 读升级前后等级/经验。
-7. **转生/阶位链**：二转升星已落地（§4.4）；`0x28FA` 批量升星、`0x28FC`
-   q24 二转换体、`0x35E9`/`0x35FD` 闪光升阶、`0x47E7` 换体与 `ger_rank_god`
-   神格/转生链仍需逐个取证。
+7. **转生/阶位链**：二转升星与二转换体已落地（§4.4/§4.5）；`0x28FA` 批量升星、
+   `0x35E9`/`0x35FD` 闪光升阶、`0x47E7` 换体与 `superger_rank` 神格链仍需逐个取证。
 
 ---
 

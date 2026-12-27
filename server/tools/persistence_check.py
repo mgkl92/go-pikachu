@@ -620,6 +620,8 @@ CMD_GER_EAT = 0x28B6
 CMD_GER_UP_RANK = 0x28B8
 CMD_GER_SECOND_UP_RANK = 0x28F8
 SC_GER_SECOND_UP_RANK = 0x28F9
+CMD_GER_SECOND_TRANSMIGRATION = 0x28FC
+SC_GER_SECOND_TRANSMIGRATION = 0x28FD
 # 资质: upgrade 0x2900 -> 0x2901, preview 0x2902 -> 0x2903.
 CMD_ROLE_CAN_TRANSMIGRATION = 0x27B7
 CMD_ROLE_DO_TRANSMIGRATION = 0x27B5
@@ -17379,6 +17381,238 @@ def main() -> int:
             f"gold={ae123_reload_gold}/{ae123_reload_gold2} "
             f"replay={ae123_replay} del={ae123_replay_del}")
         ae123.close()
+
+        print("phase 124: M18 精灵二转换体 (0x28FC/0x28FD, schema v75)")
+        ae124_acct = account + "gr124"
+        ae124 = login(args.port, ae124_acct)
+        ae124_role = role_snapshot(ae124)["uid"]
+        con = sqlite3.connect(args.db)
+        ae124_target_a = con.execute(
+            "SELECT id FROM ger WHERE role_id=? ORDER BY id LIMIT 1",
+            (ae124_role,)).fetchone()[0]
+        con.close()
+        ae124.close()
+        server.stop()
+        # Seed one q24 target (rankgod1=30007) with its exact 400/200/20/50
+        # 二转换体 materials, one q29 target (ranksaint1=40008, left without
+        # materials for the reject path), and low-quality / super-form /
+        # star-5 quality-24 rejection fodder.
+        con = sqlite3.connect(args.db)
+        con.execute(
+            "UPDATE ger SET type_id=?, star=?, level=1, exp=0 WHERE id=?",
+            (7010, 24, ae124_target_a))
+
+        def ae124_add(ger_type: int, star: int) -> int:
+            cur = con.execute(
+                "INSERT INTO ger(role_id,type_id,star,level,exp) "
+                "VALUES(?,?,?,1,0)", (ae124_role, ger_type, star))
+            return cur.lastrowid
+
+        ae124_target_b = ae124_add(20711, 29)   # ranksaint1=40008
+        ae124_target_c = ae124_add(7010, 23)    # not a transmigration gate
+        ae124_target_d = ae124_add(37010, 24)   # supergeneral sub_star=1
+        ae124_target_e = ae124_add(5020, 24)    # star5, rankgod1=0
+        for item_id, count in ((20046, 400), (20047, 200),
+                               (20048, 20), (20049, 50)):
+            con.execute(
+                "INSERT INTO item(role_id,item_id,count) VALUES(?,?,?) "
+                "ON CONFLICT(role_id,item_id) DO UPDATE SET count=excluded.count",
+                (ae124_role, item_id, count))
+        ae124_gold0 = con.execute(
+            "SELECT gold FROM role WHERE id=?", (ae124_role,)).fetchone()[0]
+        con.commit()
+        con.close()
+        server.start()
+        ae124 = login(args.port, ae124_acct)
+
+        def ae124_send(cli: "Client", target: int):
+            reply = cli.call(CMD_GER_SECOND_TRANSMIGRATION,
+                             struct.pack(">Q", target))
+            r = Reader(reply.payload)
+            status = r.u8()
+            return reply.cmd, status, r.pos == len(r.data)
+
+        reject_cases = [
+            struct.pack(">Q", ae124_target_c),
+            struct.pack(">Q", ae124_target_d),
+            struct.pack(">Q", ae124_target_e),
+            struct.pack(">Q", ae124_target_b),  # q29 with no materials yet
+            struct.pack(">Q", 9999),
+            b"",
+            struct.pack(">I", 0),
+        ]
+        ae124_rejects = []
+        for payload in reject_cases:
+            reply = ae124.call(CMD_GER_SECOND_TRANSMIGRATION, payload)
+            r = Reader(reply.payload)
+            ae124_rejects.append((reply.cmd, r.u8(), r.pos == len(r.data)))
+        ae124_reject_upd = item_counts(ae124)
+        ae124_reject_del = item_deletes(ae124)
+        drain_pushes(ae124)
+        con = sqlite3.connect(args.db)
+        ae124_reject_items = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? AND "
+            "item_id IN (20046,20047,20048,20049) ORDER BY item_id",
+            (ae124_role,)).fetchall()
+        ae124_reject_stars = dict(con.execute(
+            "SELECT id,star FROM ger WHERE role_id=? AND id IN (?,?,?,?,?)",
+            (ae124_role, ae124_target_a, ae124_target_b, ae124_target_c,
+             ae124_target_d, ae124_target_e)).fetchall())
+        con.close()
+        failures += not step(
+            "0x28fc rejects q23/q29-without-materials/super-form/star5-q24 "
+            "and unknown/empty/truncated requests with status 2, no item "
+            "push or consumption",
+            ae124_rejects == [(SC_GER_SECOND_TRANSMIGRATION, 2, True)]
+            * len(reject_cases)
+            and ae124_reject_upd == {}
+            and ae124_reject_del == []
+            and ae124_reject_items == [(20046, 400), (20047, 200),
+                                        (20048, 20), (20049, 50)]
+            and ae124_reject_stars == {
+                ae124_target_a: 24, ae124_target_b: 29,
+                ae124_target_c: 23, ae124_target_d: 24,
+                ae124_target_e: 24},
+            f"rejects={len(ae124_rejects)} upd={ae124_reject_upd} "
+            f"del={ae124_reject_del} items={ae124_reject_items} "
+            f"stars={ae124_reject_stars}")
+
+        ae124_ok_a = ae124_send(ae124, ae124_target_a)
+        ae124_upd_a = item_counts(ae124)
+        ae124_del_a = item_deletes(ae124)
+        drain_pushes(ae124)
+        con = sqlite3.connect(args.db)
+        ae124_db_items_a = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? AND "
+            "item_id IN (20046,20047,20048,20049) ORDER BY item_id",
+            (ae124_role,)).fetchall()
+        ae124_db_stars_a = dict(con.execute(
+            "SELECT id,star FROM ger WHERE role_id=? AND id IN (?,?,?,?,?)",
+            (ae124_role, ae124_target_a, ae124_target_b, ae124_target_c,
+             ae124_target_d, ae124_target_e)).fetchall())
+        ae124_db_gold_a = con.execute(
+            "SELECT gold FROM role WHERE id=?", (ae124_role,)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "0x28fc breaks 7010 q24->25 through rankgod1=30007, consumes/deletes "
+            "20046 x400 / 20047 x200 / 20048 x20 / 20049 x50, pushes 0x297b "
+            "for all four and leaves gold/other stars untouched",
+            ae124_ok_a == (SC_GER_SECOND_TRANSMIGRATION, 1, True)
+            and ae124_upd_a == {}
+            and ae124_del_a == [20046, 20047, 20048, 20049]
+            and ae124_db_items_a == []
+            and ae124_db_stars_a == {
+                ae124_target_a: 25, ae124_target_b: 29,
+                ae124_target_c: 23, ae124_target_d: 24,
+                ae124_target_e: 24}
+            and ae124_db_gold_a == ae124_gold0,
+            f"ok={ae124_ok_a} upd={ae124_upd_a} del={ae124_del_a} "
+            f"items={ae124_db_items_a} stars={ae124_db_stars_a} "
+            f"gold={ae124_db_gold_a}/{ae124_gold0}")
+
+        ae124.close()
+        server.stop()
+        con = sqlite3.connect(args.db)
+        # Leave one extra 命之晶 (20047) so the q29 breakthrough exercises both
+        # the 0x2976 remaining-count update and the three 0x297b deletions.
+        for item_id, count in ((20046, 1200), (20047, 610),
+                               (20048, 60), (20049, 150)):
+            con.execute(
+                "INSERT INTO item(role_id,item_id,count) VALUES(?,?,?) "
+                "ON CONFLICT(role_id,item_id) DO UPDATE SET count=excluded.count",
+                (ae124_role, item_id, count))
+        con.commit()
+        con.close()
+        server.start()
+        ae124 = login(args.port, ae124_acct)
+        drain_pushes(ae124)
+
+        ae124_ok_b = ae124_send(ae124, ae124_target_b)
+        ae124_upd_b = item_counts(ae124)
+        ae124_del_b = item_deletes(ae124)
+        drain_pushes(ae124)
+        con = sqlite3.connect(args.db)
+        ae124_db_items_b = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? AND "
+            "item_id IN (20046,20047,20048,20049) ORDER BY item_id",
+            (ae124_role,)).fetchall()
+        ae124_db_stars_b = dict(con.execute(
+            "SELECT id,star FROM ger WHERE role_id=? AND id IN (?,?,?,?,?)",
+            (ae124_role, ae124_target_a, ae124_target_b, ae124_target_c,
+             ae124_target_d, ae124_target_e)).fetchall())
+        ae124_db_gold_b = con.execute(
+            "SELECT gold FROM role WHERE id=?", (ae124_role,)).fetchone()[0]
+        ae124_version_b = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "0x28fc breaks 20711 q29->30 through ranksaint1=40008 with "
+            "1200/600/60/150 materials, pushes 0x2976 for 10 leftover 20047 "
+            "plus 0x297b for 20046/20048/20049, and keeps schema v75",
+            ae124_ok_b == (SC_GER_SECOND_TRANSMIGRATION, 1, True)
+            and ae124_upd_b == {20047: (0x2976, 10)}
+            and ae124_del_b == [20046, 20048, 20049]
+            and ae124_db_items_b == [(20047, 10)]
+            and ae124_db_stars_b == {
+                ae124_target_a: 25, ae124_target_b: 30,
+                ae124_target_c: 23, ae124_target_d: 24,
+                ae124_target_e: 24}
+            and ae124_db_gold_b == ae124_gold0
+            and ae124_version_b == SCHEMA_VERSION,
+            f"ok={ae124_ok_b} upd={ae124_upd_b} del={ae124_del_b} "
+            f"items={ae124_db_items_b} stars={ae124_db_stars_b} "
+            f"gold={ae124_db_gold_b}/{ae124_gold0} version={ae124_version_b}")
+
+        ae124.close()
+        server.kill()
+        server.start()
+        ae124 = login(args.port, ae124_acct)
+        ae124_reload_stars = {rec["ger_id"]: rec["star"]
+                              for rec in ger_records(ae124)}
+        drain_pushes(ae124)
+        ae124_replay_a = ae124_send(ae124, ae124_target_a)
+        ae124_replay_b = ae124_send(ae124, ae124_target_b)
+        ae124_replay_upd = item_counts(ae124)
+        ae124_replay_del = item_deletes(ae124)
+        drain_pushes(ae124)
+        con = sqlite3.connect(args.db)
+        ae124_reload_items = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? AND "
+            "item_id IN (20046,20047,20048,20049) ORDER BY item_id",
+            (ae124_role,)).fetchall()
+        ae124_reload_stars = dict(con.execute(
+            "SELECT id,star FROM ger WHERE role_id=? AND id IN (?,?,?,?,?)",
+            (ae124_role, ae124_target_a, ae124_target_b, ae124_target_c,
+             ae124_target_d, ae124_target_e)).fetchall())
+        ae124_reload_gold = con.execute(
+            "SELECT gold FROM role WHERE id=?", (ae124_role,)).fetchone()[0]
+        ae124_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "after SIGKILL q24/q29 breakthroughs (25/30), the 10 leftover "
+            "20047, deleted stacks and schema v75 survive; replaying 0x28fc "
+            "on either now-maximised target returns 2 without spending",
+            ae124_reload_stars.get(ae124_target_a) == 25
+            and ae124_reload_stars.get(ae124_target_b) == 30
+            and ae124_reload_stars.get(ae124_target_c) == 23
+            and ae124_reload_stars.get(ae124_target_d) == 24
+            and ae124_reload_stars.get(ae124_target_e) == 24
+            and {rec["ger_id"]: rec["star"] for rec in ger_records(ae124)}
+            == ae124_reload_stars
+            and ae124_replay_a == (SC_GER_SECOND_TRANSMIGRATION, 2, True)
+            and ae124_replay_b == (SC_GER_SECOND_TRANSMIGRATION, 2, True)
+            and ae124_replay_upd == {}
+            and ae124_replay_del == []
+            and ae124_reload_items == [(20047, 10)]
+            and ae124_reload_gold == ae124_gold0
+            and ae124_reload_version == SCHEMA_VERSION,
+            f"stars={ae124_reload_stars} replay={ae124_replay_a}/"
+            f"{ae124_replay_b} upd={ae124_replay_upd} "
+            f"del={ae124_replay_del} items={ae124_reload_items} "
+            f"gold={ae124_reload_gold}/{ae124_gold0} "
+            f"version={ae124_reload_version}")
+        ae124.close()
 
     finally:
         server.stop()

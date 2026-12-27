@@ -28,6 +28,10 @@ struct GerProto {
   // `general.spconst` selects the client's `TK_GerSpCostTemplete` row; 7001 /
   // 7002 / 7003 are the three 二转升星 (`ger_rank_second`) cost families.
   uint16_t spconst = 0;
+  // `general.rankgod1` / `general.ranksaint1`: the `xml/ger_rank_god` row
+  // consumed by the quality-24 / quality-29 二转换体 breakthrough.
+  uint16_t rank_god1 = 0;
+  uint16_t rank_saint1 = 0;
   // `supergeneral.super_star` (0/1/2; 0 for regular `general` rows), the
   // GerTemplete "sub star" that selects awake unlock and consume tables.
   uint8_t sub_star = 0;
@@ -105,6 +109,14 @@ struct AwakeUnlockProto {
 struct AwakeConsumeItemProto {
   uint32_t item_type_id = 0;
   uint32_t item_num = 0;
+};
+
+// One row of `xml/ger_rank_god` (`<ger id="30007">` + item type/num pairs).
+// The quality-24 / quality-29 special breakthrough in
+// `cs_ger_second_transmigration` consumes these items instead of coins/food.
+struct GerRankGodCostProto {
+  uint16_t rank_id = 0;
+  std::vector<AwakeConsumeItemProto> items;
 };
 
 // One `<level>` row under `xml/item/AwakeConsume`'s `<IsMega value="N">`.
@@ -1212,6 +1224,8 @@ class Catalog {
   [[nodiscard]] const GerProto* FindGer(uint32_t type_id) const;
   [[nodiscard]] const GerSecondRankCostProto* FindGerSecondRankCost(
       uint16_t spconst, uint8_t quality) const;
+  [[nodiscard]] const GerRankGodCostProto* FindGerRankGodCost(
+      uint16_t rank_id) const;
   [[nodiscard]] const SkillProto* FindSkill(uint16_t id) const;
   [[nodiscard]] const std::unordered_map<uint16_t, SkillProto>& skills() const {
     return skills_;
@@ -2374,6 +2388,7 @@ class Catalog {
   std::vector<uint32_t> decompose_grade_thresholds_;
   std::unordered_map<uint16_t, std::array<GerSecondRankCostProto, 8>>
       ger_second_rank_costs_;
+  std::unordered_map<uint16_t, GerRankGodCostProto> ger_rank_god_costs_;
   std::unordered_map<uint32_t, GerProto> super_gers_;
   std::unordered_map<uint32_t, GerProto> mirage_gers_;
   std::vector<CombineRecipeProto> combine_recipes_;

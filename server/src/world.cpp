@@ -2214,6 +2214,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGerEat: OnGerEat(session, in, out); break;
     case kCmdGerUpRank: OnGerUpRank(session, in, out); break;
     case kCmdGerSecondUpRank: OnGerSecondUpRank(session, in, out); break;
+    case kCmdGerSecondTransmigration:
+      OnGerSecondTransmigration(session, in, out);
+      break;
     case kCmdAwakeGer: OnAwakeGer(session, in, out); break;
     case kCmdAwakeRecastGer: OnAwakeRecastGer(session, in, out); break;
     case kCmdAwakeExchangeSkill: OnAwakeExchangeSkill(session, in, out); break;
@@ -4377,6 +4380,93 @@ void World::OnGerSecondUpRank(SessionState* session, SerBuffer* in,
               static_cast<unsigned long long>(ger_uid), food_uids.size(),
               static_cast<unsigned>(new_star),
               static_cast<long long>(role->gold));
+}
+
+void World::OnGerSecondTransmigration(SessionState* session, SerBuffer* in,
+                                      SerBuffer* out) {
+  // cs_ger_second_transmigration (0x28fc) {u64 gerUID} ->
+  // sc_ger_second_transmigration (0x28fd) {u8 status}. Quality 24 uses the
+  // template's rankgod1 and quality 29 its ranksaint1 `xml/ger_rank_god`
+  // row; all listed items are consumed and the target quality rises by 1.
+  uint64_t ger_uid = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU64(&ger_uid) || role == nullptr || catalog_ == nullptr ||
+      repository_ == nullptr) {
+    out->WriteU8(kGerSecondTransmigrationFailed);
+    return;
+  }
+  Ger* target = FindGerById(role, ger_uid);
+  const GerProto* proto =
+      target == nullptr ? nullptr : catalog_->FindGer(target->type_id);
+  uint16_t rank_id = 0;
+  if (target != nullptr && proto != nullptr && proto->sub_star == 0) {
+    if (target->star == 24) {
+      rank_id = proto->rank_god1;
+    } else if (target->star == 29) {
+      rank_id = proto->rank_saint1;
+    }
+  }
+  const GerRankGodCostProto* cost =
+      rank_id == 0 ? nullptr : catalog_->FindGerRankGodCost(rank_id);
+  if (target == nullptr || proto == nullptr || cost == nullptr ||
+      cost->items.empty()) {
+    out->WriteU8(kGerSecondTransmigrationFailed);
+    return;
+  }
+
+  std::map<uint32_t, uint64_t> required;
+  for (const AwakeConsumeItemProto& item : cost->items) {
+    if (item.item_type_id == 0 || item.item_num == 0) {
+      out->WriteU8(kGerSecondTransmigrationFailed);
+      return;
+    }
+    required[item.item_type_id] += item.item_num;
+  }
+  bool valid = !required.empty();
+  for (const auto& [item_id, need] : required) {
+    const ItemStack* stack = role->FindItem(item_id);
+    if (stack == nullptr || need > 0xFFFFFFFFULL ||
+        static_cast<uint64_t>(stack->count) < need) {
+      valid = false;
+      break;
+    }
+  }
+  if (!valid) {
+    out->WriteU8(kGerSecondTransmigrationFailed);
+    return;
+  }
+
+  const Role old_role = *role;
+  for (const auto& [item_id, need] : required) {
+    if (!role->ConsumeItem(item_id, static_cast<uint32_t>(need))) {
+      *role = old_role;
+      out->WriteU8(kGerSecondTransmigrationFailed);
+      return;
+    }
+  }
+  const uint8_t new_star = static_cast<uint8_t>(target->star + 1);
+  target->star = new_star;
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    out->WriteU8(kGerSecondTransmigrationFailed);
+    return;
+  }
+
+  std::vector<uint32_t> consumed_ids;
+  consumed_ids.reserve(required.size());
+  for (const auto& [item_id, need] : required) {
+    (void)need;
+    consumed_ids.push_back(item_id);
+  }
+  PushItemCounts(session, consumed_ids);
+  PushAchievementChange(session, {kTaskConditionFightPower});
+  out->WriteU8(kGerSecondTransmigrationOk);
+  std::printf("[world] ger second_transmigration role=%lld uid=%llu rank=%u "
+              "status=1 star=%u items=%zu\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid),
+              static_cast<unsigned>(rank_id),
+              static_cast<unsigned>(new_star), required.size());
 }
 
 void World::OnGerUpIntelligence(SessionState* session, SerBuffer* in, SerBuffer* out) {

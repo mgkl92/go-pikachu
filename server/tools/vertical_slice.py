@@ -415,6 +415,8 @@ CMD_GER_EAT = 0x28B6
 CMD_GER_UP_RANK = 0x28B8
 # 二转升星 (M18): 0x28F8 -> 0x28F9 {u8 status, [u64 gerUID] on status 1}.
 CMD_GER_SECOND_UP_RANK = 0x28F8
+# 二转换体 (M18): 0x28FC -> 0x28FD {u8 status}.
+CMD_GER_SECOND_TRANSMIGRATION = 0x28FC
 # 资质确认 0x2900 -> 0x2901 {u8 status, [u64 uid, u8 lv, u64 exp]}
 CMD_GER_UP_INTELLIGENCE = 0x2900
 # 转生: conditions 0x27B7 -> 0x27B8 (7 x u32), confirm 0x27B5 -> 0x27B6 (u32).
@@ -8077,6 +8079,27 @@ def run(port: int, account: str) -> bool:
         "uids, self-food and truncated payloads with status 2 and no tail",
         second_bad == [(0x28F9, 2, True)] * 4,
         f"responses={second_bad}")
+
+    # 26c. 二转换体 (M18): cs_ger_second_transmigration 0x28fc -> 0x28fd
+    # {u8 status} only. quality 24 / 29 consume the template's
+    # rankgod1/ranksaint1 xml/ger_rank_god row; the starter is quality 5, so the
+    # fresh-save slice exercises the reject branch while persistence_check.py
+    # phase 124 covers the two successful breakthroughs and item deletion.
+    transm_bad = []
+    for payload in (
+        struct.pack(">Q", ger_uid),
+        struct.pack(">Q", 9999),
+        b"",
+        struct.pack(">I", 0),
+    ):
+        reply = client.call(CMD_GER_SECOND_TRANSMIGRATION, payload)
+        rr = Reader(reply.payload)
+        transm_bad.append((reply.cmd, rr.u8(), rr.pos == len(rr.data)))
+    failures += not step(
+        "cs_ger_second_transmigration 0x28fc/0x28fd rejects low-quality and "
+        "unknown uids plus empty/truncated payloads with status 2 and no tail",
+        transm_bad == [(0x28FD, 2, True)] * 4,
+        f"responses={transm_bad}")
 
     # 27. 宝典 (M20, PM_GerHandBookManager). The window is client-side: its eight
     # tabs are built from xml/ger_handbook by initConfig @0x13cdf94, so 0x5AA3 only

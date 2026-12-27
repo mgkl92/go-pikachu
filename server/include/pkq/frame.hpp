@@ -164,6 +164,9 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // 精灵二转升星 (PM_NodeGerRankUpNewPanel): cs_ger_second_up_rank answers
     // with sc_ger_second_up_rank 0x28F9 (TK_GerManager::onServerMsgRecv).
     case 0x28F8: return 0x28F9;  // cs_ger_second_up_rank -> sc_ger_second_up_rank
+    // 精灵二转换体 (PM_NodeGerRankUpNewPanel): cs_ger_second_transmigration
+    // answers with sc_ger_second_transmigration 0x28FD.
+    case 0x28FC: return 0x28FD;  // cs_ger_second_transmigration -> sc_ger_second_transmigration
     // 专属装备 (PM_ExcluEquipManager): flag 0x27a0 -> 0x27a1 and level-up
     // 0x2985 -> 0x2986 both keep request+1; listed explicitly so the client's
     // request/response pairs cannot drift.

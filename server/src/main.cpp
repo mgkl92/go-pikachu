@@ -633,6 +633,8 @@ int SelfTest() {
          "cs_alphaEquip_spirit 0x4925 answers 0x4926");
   expect(pkq::ResponseCommandFor(0x28F8) == 0x28F9,
          "cs_ger_second_up_rank 0x28f8 answers 0x28f9");
+  expect(pkq::ResponseCommandFor(0x28FC) == 0x28FD,
+         "cs_ger_second_transmigration 0x28fc answers 0x28fd");
   expect(pkq::ResponseCommandFor(0x4011) == 0x4012,
          "cs_maintask_info reply is 0x4012");
   expect(pkq::ResponseCommandFor(0x4013) == 0x4014,

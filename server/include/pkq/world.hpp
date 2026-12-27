@@ -419,6 +419,17 @@ inline constexpr uint16_t kCmdGerSecondUpRank = 0x28F8;
 inline constexpr uint8_t kGerSecondUpRankOk = 1;
 inline constexpr uint8_t kGerSecondUpRankFailed = 2;
 
+// cs_ger_second_transmigration (0x28fc) is the milestone 二转换体 button for
+// spirits at quality 24 or 29 (the gaps in `ger_rank_second`). TK_GerManager::
+// cs_ger_second_transmigration writes {u64 gerUID}; the template's
+// `general.rankgod1` (quality 24) or `general.ranksaint1` (quality 29) selects
+// one `xml/ger_rank_god` row whose items are all consumed to raise star by 1.
+// sc_ger_second_transmigration (0x28fd) is the single status byte (1 success,
+// 2 failure).
+inline constexpr uint16_t kCmdGerSecondTransmigration = 0x28FC;
+inline constexpr uint8_t kGerSecondTransmigrationOk = 1;
+inline constexpr uint8_t kGerSecondTransmigrationFailed = 2;
+
 // 觉醒 (M46f phase 2): four client commands from TK_GerManager. Each reply is
 // {u8 status, ...} where status 1 means success.
 //   cs_awake_ger 0x5079 {u64 gerUID, u8 slot} -> sc_awake_ger 0x507A
@@ -3652,6 +3663,8 @@ class World {
   void OnGerEat(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerSecondUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerSecondTransmigration(SessionState* session, SerBuffer* in,
+                                 SerBuffer* out);
   void OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialSelect(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialClear(SessionState* session, SerBuffer* in, SerBuffer* out);
