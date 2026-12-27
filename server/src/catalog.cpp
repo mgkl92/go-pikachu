@@ -1481,6 +1481,321 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // 精灵养成 (PM_RaiseManager, M54 A2 切片 12, xml/pet/*): all nine TSV
+  // tables are loaded from xml/pet with a UTF-8 BOM in the header. `pet_ger`
+  // lists the 51 pet forms (the 22 base forms end in ...1), `pet_ger_exp` the
+  // cumulative growth curve to level 100, `pet_ger_map` the three adventure
+  // maps, `pet_ger_eat` the twelve feed items, `pet_ger_uprank` the evolution
+  // edges and their three task strings, `pet_ger_effect` the passive effect
+  // type per pet, `pet_ger_raise_reward`/`pet_ger_rank_reward` the reward
+  // ladders and `pet_ger_unlock_ground` the scene unlock thresholds.
+  {
+    auto is_u32 = [](const std::string& text) {
+      if (text.empty()) return false;
+      for (unsigned char c : text) {
+        if (std::isdigit(c) == 0) return false;
+      }
+      return true;
+    };
+    auto u32 = [](const std::string& text) {
+      return static_cast<uint32_t>(std::strtoul(text.c_str(), nullptr, 10));
+    };
+    auto read_pet_tsv = [&](const std::string& name) {
+      std::string text = ReadFile(decoded_dir + "/xml/pet/" + name);
+      if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
+          static_cast<unsigned char>(text[1]) == 0xBB &&
+          static_cast<unsigned char>(text[2]) == 0xBF) {
+        text.erase(0, 3);
+      }
+      return ParseTsv(text);
+    };
+
+    const TsvTable pet_ger = read_pet_tsv("pet_ger");
+    const int ger_id_col = pet_ger.ColumnIndex("gerId");
+    const int ger_name_col = pet_ger.ColumnIndex("gerName");
+    if (ger_id_col >= 0 && ger_name_col >= 0) {
+      for (const auto& row : pet_ger.rows) {
+        if (static_cast<int>(row.size()) <= std::max(ger_id_col, ger_name_col) ||
+            !is_u32(row[ger_id_col])) {
+          continue;
+        }
+        const uint32_t ger_id = u32(row[ger_id_col]);
+        if (ger_id == 0 || ger_id > 0xFFFF) continue;
+        PetRaiseGerProto proto;
+        proto.ger_id = static_cast<uint16_t>(ger_id);
+        proto.name = row[ger_name_col];
+        pet_raise_ger_index_[proto.ger_id] = pet_raise_gers_.size();
+        pet_raise_gers_.push_back(proto);
+        if (ger_id % 10 == 1) {
+          pet_raise_base_gers_.push_back(static_cast<uint16_t>(ger_id));
+        }
+      }
+    }
+
+    const TsvTable pet_exp = read_pet_tsv("pet_ger_exp");
+    const int exp_level_col = pet_exp.ColumnIndex("level");
+    const int exp_value_col = pet_exp.ColumnIndex("exp");
+    std::array<uint32_t, 201> exp_by_level{};
+    std::array<bool, 201> exp_have{};
+    uint16_t max_level = 0;
+    if (exp_level_col >= 0 && exp_value_col >= 0) {
+      for (const auto& row : pet_exp.rows) {
+        if (static_cast<int>(row.size()) <= std::max(exp_level_col, exp_value_col) ||
+            !is_u32(row[exp_level_col]) || row[exp_value_col].empty() ||
+            std::isdigit(static_cast<unsigned char>(row[exp_value_col][0])) == 0) {
+          continue;
+        }
+        const uint32_t level = u32(row[exp_level_col]);
+        if (level == 0 || level > 200) continue;
+        exp_by_level[level] = u32(row[exp_value_col]);
+        exp_have[level] = true;
+        if (level > max_level) max_level = static_cast<uint16_t>(level);
+      }
+    }
+    pet_raise_max_level_ = max_level;
+    pet_raise_level_exp_.assign(static_cast<size_t>(max_level) + 1, 0);
+    for (uint16_t level = 1; level <= max_level; ++level) {
+      if (exp_have[level]) {
+        pet_raise_level_exp_[level] = exp_by_level[level];
+      }
+    }
+
+    const TsvTable pet_map = read_pet_tsv("pet_ger_map");
+    const int map_id_col = pet_map.ColumnIndex("mapId");
+    const int map_unlock_col = pet_map.ColumnIndex("unlockLv");
+    const int map_name_col = pet_map.ColumnIndex("Name");
+    if (map_id_col >= 0 && map_unlock_col >= 0 && map_name_col >= 0) {
+      for (const auto& row : pet_map.rows) {
+        if (static_cast<int>(row.size()) <=
+            std::max({map_id_col, map_unlock_col, map_name_col}) ||
+            !is_u32(row[map_id_col]) || !is_u32(row[map_unlock_col])) {
+          continue;
+        }
+        const uint32_t map_id = u32(row[map_id_col]);
+        if (map_id == 0 || map_id > 0xFFFF) continue;
+        PetRaiseMapProto proto;
+        proto.map_id = static_cast<uint16_t>(map_id);
+        proto.unlock_lv = u32(row[map_unlock_col]);
+        proto.name = row[map_name_col];
+        pet_raise_maps_.push_back(std::move(proto));
+      }
+    }
+
+    const TsvTable pet_eat = read_pet_tsv("pet_ger_eat");
+    const int eat_item_col = pet_eat.ColumnIndex("itemid");
+    const int eat_desc_col = pet_eat.ColumnIndex("Desc");
+    const int eat_full_col = pet_eat.ColumnIndex("FullValue");
+    // The 32129 row ends with a replacement character after "25", so accept a
+    // leading decimal run for FullValue instead of rejecting the row.
+    auto leading_u32 = [](const std::string& text, uint32_t* out) {
+      if (text.empty() || text[0] < '0' || text[0] > '9') return false;
+      uint64_t value = 0;
+      for (char c : text) {
+        if (c < '0' || c > '9') break;
+        value = value * 10 + static_cast<uint64_t>(c - '0');
+        if (value > 0xFFFFFFFFULL) return false;
+      }
+      *out = static_cast<uint32_t>(value);
+      return true;
+    };
+    if (eat_item_col >= 0 && eat_desc_col >= 0 && eat_full_col >= 0) {
+      for (const auto& row : pet_eat.rows) {
+        uint32_t full_value = 0;
+        if (static_cast<int>(row.size()) <=
+                std::max({eat_item_col, eat_desc_col, eat_full_col}) ||
+            !is_u32(row[eat_item_col]) ||
+            !leading_u32(row[eat_full_col], &full_value)) {
+          continue;
+        }
+        PetRaiseEatProto proto;
+        proto.item_id = u32(row[eat_item_col]);
+        proto.desc = row[eat_desc_col];
+        proto.full_value = full_value;
+        if (proto.item_id == 0) continue;
+        pet_raise_eat_index_[proto.item_id] = pet_raise_eats_.size();
+        pet_raise_eats_.push_back(std::move(proto));
+      }
+    }
+
+    const TsvTable pet_uprank = read_pet_tsv("pet_ger_uprank");
+    const int up_ger_col = pet_uprank.ColumnIndex("gerId");
+    const int up_new_col = pet_uprank.ColumnIndex("newGerId");
+    std::array<int, 3> up_task_cols{-1, -1, -1};
+    for (int i = 0; i < 3; ++i) {
+      up_task_cols[static_cast<size_t>(i)] =
+          pet_uprank.ColumnIndex("task" + std::to_string(i + 1));
+    }
+    if (up_ger_col >= 0 && up_new_col >= 0) {
+      for (const auto& row : pet_uprank.rows) {
+        if (static_cast<int>(row.size()) <= std::max(up_ger_col, up_new_col) ||
+            !is_u32(row[up_ger_col]) || !is_u32(row[up_new_col])) {
+          continue;
+        }
+        const uint32_t ger_id = u32(row[up_ger_col]);
+        const uint32_t new_id = u32(row[up_new_col]);
+        if (ger_id == 0 || ger_id > 0xFFFF || new_id == 0 || new_id > 0xFFFF) {
+          continue;
+        }
+        PetRaiseUprankProto proto;
+        proto.ger_id = static_cast<uint16_t>(ger_id);
+        proto.new_ger_id = static_cast<uint16_t>(new_id);
+        for (size_t i = 0; i < 3; ++i) {
+          const int col = up_task_cols[i];
+          if (col >= 0 && static_cast<int>(row.size()) > col) {
+            proto.tasks[i] = row[col];
+          }
+        }
+        pet_raise_uprank_index_[proto.ger_id] = pet_raise_upranks_.size();
+        pet_raise_upranks_.push_back(std::move(proto));
+      }
+    }
+
+    const TsvTable pet_effect = read_pet_tsv("pet_ger_effect");
+    const int eff_ger_col = pet_effect.ColumnIndex("gerId");
+    const int eff_type_col = pet_effect.ColumnIndex("effectType");
+    const int eff_desc_col = pet_effect.ColumnIndex("Desc");
+    if (eff_ger_col >= 0 && eff_type_col >= 0 && eff_desc_col >= 0) {
+      for (const auto& row : pet_effect.rows) {
+        if (static_cast<int>(row.size()) <=
+            std::max({eff_ger_col, eff_type_col, eff_desc_col}) ||
+            !is_u32(row[eff_ger_col]) || !is_u32(row[eff_type_col])) {
+          continue;
+        }
+        const uint32_t ger_id = u32(row[eff_ger_col]);
+        if (ger_id == 0 || ger_id > 0xFFFF) continue;
+        PetRaiseEffectProto proto;
+        proto.ger_id = static_cast<uint16_t>(ger_id);
+        proto.effect_type = static_cast<uint8_t>(u32(row[eff_type_col]) & 0xFF);
+        proto.desc = row[eff_desc_col];
+        pet_raise_effect_index_[proto.ger_id] = pet_raise_effects_.size();
+        pet_raise_effects_.push_back(std::move(proto));
+      }
+    }
+
+    const TsvTable pet_ground = read_pet_tsv("pet_ger_unlock_ground");
+    const int ground_id_col = pet_ground.ColumnIndex("groundId");
+    const int ground_name_col = pet_ground.ColumnIndex("groundName");
+    const int ground_type_col = pet_ground.ColumnIndex("conditionType1");
+    const int ground_value_col = pet_ground.ColumnIndex("conditionValue1");
+    if (ground_id_col >= 0 && ground_name_col >= 0 && ground_type_col >= 0) {
+      for (const auto& row : pet_ground.rows) {
+        if (static_cast<int>(row.size()) <=
+            std::max({ground_id_col, ground_name_col, ground_type_col}) ||
+            !is_u32(row[ground_id_col]) || !is_u32(row[ground_type_col])) {
+          continue;
+        }
+        const uint32_t ground_id = u32(row[ground_id_col]);
+        if (ground_id == 0 || ground_id > 0xFF) continue;
+        PetRaiseGroundProto proto;
+        proto.ground_id = static_cast<uint8_t>(ground_id);
+        proto.name = row[ground_name_col];
+        proto.condition_type = u32(row[ground_type_col]);
+        uint32_t ground_value = 0;
+        if (ground_value_col >= 0 &&
+            static_cast<int>(row.size()) > ground_value_col &&
+            leading_u32(row[ground_value_col], &ground_value)) {
+          proto.condition_value = ground_value;
+        }
+        pet_raise_ground_index_[proto.ground_id] = pet_raise_grounds_.size();
+        pet_raise_grounds_.push_back(std::move(proto));
+      }
+    }
+
+    const TsvTable pet_raise_reward = read_pet_tsv("pet_ger_raise_reward");
+    const int rr_id_col = pet_raise_reward.ColumnIndex("rewardid");
+    const int rr_min_col = pet_raise_reward.ColumnIndex("rank2");
+    auto parse_reward_ladder_entries = [&](const std::vector<std::string>& row,
+                                           std::vector<RewardEntry>* out) {
+      for (int slot = 1; slot <= 4; ++slot) {
+        const int value_col =
+            pet_raise_reward.ColumnIndex("reward" + std::to_string(slot));
+        const int num_col =
+            pet_raise_reward.ColumnIndex("rewardnum" + std::to_string(slot));
+        if (value_col < 0 || num_col < 0 ||
+            static_cast<int>(row.size()) <= std::max(value_col, num_col) ||
+            !is_u32(row[value_col]) || !is_u32(row[num_col])) {
+          continue;
+        }
+        const uint32_t value = u32(row[value_col]);
+        const uint32_t count = u32(row[num_col]);
+        if (value == 0 || count == 0) continue;
+        RewardEntry entry;
+        entry.type = 1;
+        entry.value = value;
+        entry.count = count;
+        out->push_back(entry);
+      }
+    };
+    if (rr_id_col >= 0 && rr_min_col >= 0) {
+      for (const auto& row : pet_raise_reward.rows) {
+        if (static_cast<int>(row.size()) <= std::max(rr_id_col, rr_min_col) ||
+            !is_u32(row[rr_id_col]) || !is_u32(row[rr_min_col])) {
+          continue;
+        }
+        PetRaiseRewardProto proto;
+        proto.id = u32(row[rr_id_col]);
+        proto.rank_min = u32(row[rr_min_col]);
+        proto.rank_max = proto.rank_min;
+        parse_reward_ladder_entries(row, &proto.entries);
+        if (proto.id == 0 || proto.entries.empty()) continue;
+        pet_raise_rewards_.push_back(std::move(proto));
+      }
+      std::sort(pet_raise_rewards_.begin(), pet_raise_rewards_.end(),
+                [](const PetRaiseRewardProto& a, const PetRaiseRewardProto& b) {
+                  return a.rank_min < b.rank_min;
+                });
+    }
+
+    const TsvTable pet_rank_reward = read_pet_tsv("pet_ger_rank_reward");
+    const int rk_id_col = pet_rank_reward.ColumnIndex("rewardid");
+    const int rk_min_col = pet_rank_reward.ColumnIndex("rank1");
+    const int rk_max_col = pet_rank_reward.ColumnIndex("rank2");
+    auto parse_rank_entries = [&](const std::vector<std::string>& row,
+                                  std::vector<RewardEntry>* out) {
+      for (int slot = 1; slot <= 4; ++slot) {
+        const int value_col =
+            pet_rank_reward.ColumnIndex("reward" + std::to_string(slot));
+        const int num_col =
+            pet_rank_reward.ColumnIndex("rewardnum" + std::to_string(slot));
+        if (value_col < 0 || num_col < 0 ||
+            static_cast<int>(row.size()) <= std::max(value_col, num_col) ||
+            !is_u32(row[value_col]) || !is_u32(row[num_col])) {
+          continue;
+        }
+        const uint32_t value = u32(row[value_col]);
+        const uint32_t count = u32(row[num_col]);
+        if (value == 0 || count == 0) continue;
+        RewardEntry entry;
+        entry.type = 1;
+        entry.value = value;
+        entry.count = count;
+        out->push_back(entry);
+      }
+    };
+    if (rk_id_col >= 0 && rk_min_col >= 0 && rk_max_col >= 0) {
+      for (const auto& row : pet_rank_reward.rows) {
+        if (static_cast<int>(row.size()) <=
+                std::max({rk_id_col, rk_min_col, rk_max_col}) ||
+            !is_u32(row[rk_id_col]) || !is_u32(row[rk_min_col]) ||
+            !is_u32(row[rk_max_col])) {
+          continue;
+        }
+        PetRaiseRewardProto proto;
+        proto.id = u32(row[rk_id_col]);
+        proto.rank_min = u32(row[rk_min_col]);
+        proto.rank_max = u32(row[rk_max_col]);
+        parse_rank_entries(row, &proto.entries);
+        if (proto.id == 0 || proto.entries.empty()) continue;
+        pet_raise_rank_rewards_.push_back(std::move(proto));
+      }
+      std::sort(pet_raise_rank_rewards_.begin(),
+                pet_raise_rank_rewards_.end(),
+                [](const PetRaiseRewardProto& a, const PetRaiseRewardProto& b) {
+                  return a.rank_min < b.rank_min;
+                });
+    }
+  }
+
   for (const StageProto& stage : stages_) {
     const std::string text =
         ReadFile(decoded_dir + "/xml/chapter/chapter_" + std::to_string(stage.id));
@@ -4334,6 +4649,13 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               "%zu breakthrough items (xml/profession_coordination)\n",
               balance_trainer_gers_.size(), balance_material_exp_.size(),
               balance_breakthrough_items_.size());
+  std::printf("[catalog] %zu 精灵养成 pets (%zu base), max level %u, "
+              "%zu maps, %zu feed items, %zu evolution rows, %zu rewards "
+              "(xml/pet)\n",
+              pet_raise_gers_.size(), pet_raise_base_gers_.size(),
+              static_cast<unsigned>(pet_raise_max_level_),
+              pet_raise_maps_.size(), pet_raise_eats_.size(),
+              pet_raise_upranks_.size(), pet_raise_rewards_.size());
   std::printf("[catalog] %zu trainer specialization skill rows, %zu character rows\n",
               trainer_special_skills_.size(), trainer_special_characters_.size());
   return !gers_.empty();

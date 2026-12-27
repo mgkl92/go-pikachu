@@ -372,6 +372,60 @@ struct RewardEntry {
 // 10000 + tier * 100 + chapter number, so 10101 = tier 1 chapter 1 and
 // 10301 = tier 3 chapter 1. The chapter page lists which boxes a chapter has,
 // in box order (chapterpage1 <chapter><rewards><reward id=.../>).
+// 精灵养成 (PM_RaiseManager, M54 A2 切片 12, xml/pet/*): the client loads six
+// TSV tables under xml/pet and drives the raise scene from their contents.
+// `pet_ger` lists the 51 pet forms (22 base forms ending in ...1 and 29
+// evolutions); `pet_ger_exp` is the cumulative growth curve up to level 100;
+// `pet_ger_map` are the three adventure maps (the client sums the four scene
+// pet levels against `unlockLv`); `pet_ger_eat` maps the twelve feed items to
+// a satiety value; `pet_ger_uprank` carries the three visible evolution task
+// strings for each edge; `pet_ger_effect` selects the passive effect per pet;
+// `pet_ger_raise_reward` is the score-threshold reward ladder and
+// `pet_ger_rank_reward` the seasonal rank ladder; `pet_ger_unlock_ground`
+// opens scenes 2..4 at 4/8/12 successful evolutions.
+struct PetRaiseGerProto {
+  uint16_t ger_id = 0;
+  std::string name;
+};
+
+struct PetRaiseMapProto {
+  uint16_t map_id = 0;
+  uint32_t unlock_lv = 0;
+  std::string name;
+};
+
+struct PetRaiseEatProto {
+  uint32_t item_id = 0;
+  std::string desc;
+  uint32_t full_value = 0;
+};
+
+struct PetRaiseUprankProto {
+  uint16_t ger_id = 0;
+  uint16_t new_ger_id = 0;
+  std::array<std::string, 3> tasks;
+};
+
+struct PetRaiseEffectProto {
+  uint16_t ger_id = 0;
+  uint8_t effect_type = 0;
+  std::string desc;
+};
+
+struct PetRaiseGroundProto {
+  uint8_t ground_id = 0;
+  uint32_t condition_type = 0;
+  uint32_t condition_value = 0;
+  std::string name;
+};
+
+struct PetRaiseRewardProto {
+  uint32_t id = 0;
+  uint32_t rank_min = 0;
+  uint32_t rank_max = 0;
+  std::vector<RewardEntry> entries;
+};
+
 struct ChapterRewardProto {
   uint32_t id = 0;
   std::vector<RewardEntry> entries;
@@ -1411,6 +1465,83 @@ class Catalog {
   [[nodiscard]] const std::vector<BalanceTrainerGerProto>&
   balance_trainer_gers() const {
     return balance_trainer_gers_;
+  }
+  // 精灵养成 (PM_RaiseManager, xml/pet/*).
+  [[nodiscard]] const PetRaiseGerProto* FindPetRaiseGer(
+      uint16_t ger_id) const {
+    const auto it = pet_raise_ger_index_.find(ger_id);
+    if (it == pet_raise_ger_index_.end()) return nullptr;
+    return &pet_raise_gers_[it->second];
+  }
+  [[nodiscard]] const PetRaiseUprankProto* FindPetRaiseUprank(
+      uint16_t ger_id) const {
+    const auto it = pet_raise_uprank_index_.find(ger_id);
+    if (it == pet_raise_uprank_index_.end()) return nullptr;
+    return &pet_raise_upranks_[it->second];
+  }
+  [[nodiscard]] const PetRaiseEffectProto* FindPetRaiseEffect(
+      uint16_t ger_id) const {
+    const auto it = pet_raise_effect_index_.find(ger_id);
+    if (it == pet_raise_effect_index_.end()) return nullptr;
+    return &pet_raise_effects_[it->second];
+  }
+  [[nodiscard]] const PetRaiseEatProto* FindPetRaiseEat(
+      uint32_t item_id) const {
+    const auto it = pet_raise_eat_index_.find(item_id);
+    if (it == pet_raise_eat_index_.end()) return nullptr;
+    return &pet_raise_eats_[it->second];
+  }
+  [[nodiscard]] const PetRaiseGroundProto* FindPetRaiseGround(
+      uint8_t ground_id) const {
+    const auto it = pet_raise_ground_index_.find(ground_id);
+    if (it == pet_raise_ground_index_.end()) return nullptr;
+    return &pet_raise_grounds_[it->second];
+  }
+  [[nodiscard]] const std::vector<PetRaiseGerProto>& pet_raise_gers() const {
+    return pet_raise_gers_;
+  }
+  [[nodiscard]] const std::vector<uint16_t>& pet_raise_base_gers() const {
+    return pet_raise_base_gers_;
+  }
+  [[nodiscard]] const std::vector<PetRaiseMapProto>& pet_raise_maps() const {
+    return pet_raise_maps_;
+  }
+  [[nodiscard]] const std::vector<PetRaiseRewardProto>&
+  pet_raise_rewards() const {
+    return pet_raise_rewards_;
+  }
+  [[nodiscard]] const std::vector<PetRaiseRewardProto>&
+  pet_raise_rank_rewards() const {
+    return pet_raise_rank_rewards_;
+  }
+  [[nodiscard]] uint16_t PetRaiseMaxLevel() const {
+    return pet_raise_max_level_;
+  }
+  [[nodiscard]] uint32_t PetRaiseLevelExp(uint16_t level) const {
+    if (level >= pet_raise_level_exp_.size()) return 0;
+    return pet_raise_level_exp_[level];
+  }
+  [[nodiscard]] uint16_t PetRaiseLevelForGrowth(uint32_t growth) const {
+    uint16_t level = 1;
+    for (uint16_t l = 2; l <= pet_raise_max_level_; ++l) {
+      if (l < pet_raise_level_exp_.size() && growth >= pet_raise_level_exp_[l]) {
+        level = l;
+      } else {
+        break;
+      }
+    }
+    return level;
+  }
+  // Largest raise-reward threshold not above `score`; nullptr when below the
+  // first tier (1,860 养成度). Rows are parsed in table order (increasing).
+  [[nodiscard]] const PetRaiseRewardProto* PetRaiseRewardForScore(
+      uint32_t score) const {
+    const PetRaiseRewardProto* best = nullptr;
+    for (const PetRaiseRewardProto& row : pet_raise_rewards_) {
+      if (row.rank_min <= score) best = &row;
+      else break;
+    }
+    return best;
   }
   // PM_CrystalManager::getCurrentRankPerLevelUpExp: the gold/level-exp step at
   // `level` for a crystal type/rank, floored to 1000 like the client.
@@ -2612,6 +2743,22 @@ class Catalog {
       balance_trainer_levels_;
   std::unordered_map<uint16_t, std::vector<uint32_t>> balance_material_exp_;
   std::vector<uint32_t> balance_breakthrough_items_;
+  std::vector<PetRaiseGerProto> pet_raise_gers_;
+  std::unordered_map<uint16_t, size_t> pet_raise_ger_index_;
+  std::vector<uint16_t> pet_raise_base_gers_;
+  std::vector<uint32_t> pet_raise_level_exp_;
+  uint16_t pet_raise_max_level_ = 0;
+  std::vector<PetRaiseMapProto> pet_raise_maps_;
+  std::vector<PetRaiseEatProto> pet_raise_eats_;
+  std::unordered_map<uint32_t, size_t> pet_raise_eat_index_;
+  std::vector<PetRaiseUprankProto> pet_raise_upranks_;
+  std::unordered_map<uint16_t, size_t> pet_raise_uprank_index_;
+  std::vector<PetRaiseEffectProto> pet_raise_effects_;
+  std::unordered_map<uint16_t, size_t> pet_raise_effect_index_;
+  std::vector<PetRaiseGroundProto> pet_raise_grounds_;
+  std::unordered_map<uint8_t, size_t> pet_raise_ground_index_;
+  std::vector<PetRaiseRewardProto> pet_raise_rewards_;
+  std::vector<PetRaiseRewardProto> pet_raise_rank_rewards_;
   std::unordered_map<uint16_t, std::unordered_map<uint16_t, uint8_t>>
       super_ger_rank_trees_;
   std::unordered_map<uint16_t, uint16_t> super_ger_rank_bases_;

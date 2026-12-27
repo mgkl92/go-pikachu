@@ -568,6 +568,36 @@ int SelfTest() {
          "cs_balancetrainer_info reply is 0x54D9");
   expect(pkq::ResponseCommandFor(0x54DA) == 0x54DB,
          "cs_balancetrainer_levelup reply is 0x54DB");
+  expect(pkq::ResponseCommandFor(0x571D) == 0x5722,
+         "cs_petRaise_info reply is 0x5722");
+  expect(pkq::ResponseCommandFor(0x5723) == 0x5724,
+         "cs_petRaise_get_pet reply is 0x5724");
+  expect(pkq::ResponseCommandFor(0x5725) == 0x5726,
+         "cs_petRaise_free reply is 0x5726");
+  expect(pkq::ResponseCommandFor(0x5727) == 0x5728,
+         "cs_petRaise_feed reply is 0x5728");
+  expect(pkq::ResponseCommandFor(0x5729) == 0x572A,
+         "cs_petRaise_upgrade_info reply is 0x572A");
+  expect(pkq::ResponseCommandFor(0x572B) == 0x572C,
+         "cs_petRaise_upgrade reply is 0x572C");
+  expect(pkq::ResponseCommandFor(0x572D) == 0x572E,
+         "cs_petRaise_all_pet reply is 0x572E");
+  expect(pkq::ResponseCommandFor(0x572F) == 0x5732,
+         "cs_petRaise_pet_master reply is 0x5732");
+  expect(pkq::ResponseCommandFor(0x5733) == 0x5736,
+         "cs_petRaise_my_pet reply is 0x5736");
+  expect(pkq::ResponseCommandFor(0x5737) == 0x5739,
+         "cs_petRaise_rank reply is 0x5739");
+  expect(pkq::ResponseCommandFor(0x573A) == 0x573B,
+         "cs_petRaise_adventure reply is 0x573B");
+  expect(pkq::ResponseCommandFor(0x573C) == 0x573D,
+         "cs_petRaise_adventure_award reply is 0x573D");
+  expect(pkq::ResponseCommandFor(0x5743) == 0x5744,
+         "cs_petRaise_end_reward reply is 0x5744");
+  expect(pkq::ResponseCommandFor(0x5745) == 0x5746,
+         "cs_petRaise_unlock_scene reply is 0x5746");
+  expect(pkq::ResponseCommandFor(0x5747) == 0x5748,
+         "cs_petRaise_replace reply is 0x5748");
   expect(pkq::ResponseCommandFor(0x5B69) == 0x5B6B, "cs_rate_info reply is 0x5B6B");
   expect(pkq::ResponseCommandFor(0x5B6C) == 0x5B6F, "cs_rate_class reply is 0x5B6F");
   expect(pkq::ResponseCommandFor(0x5B70) == 0x5B71, "cs_rate_search reply is 0x5B71");

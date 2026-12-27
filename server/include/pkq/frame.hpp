@@ -185,6 +185,23 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // 协调训练师 (PM_BalanceTrainerManager): both pairs keep normal +1.
     case 0x54D8: return 0x54D9;  // cs_balancetrainer_info -> sc_balancetrainer_info
     case 0x54DA: return 0x54DB;  // cs_balancetrainer_levelup -> sc_balancetrainer_levelup
+    // 精灵养成 (PM_RaiseManager): all 15 pairs keep the client's explicit
+    // request->response mapping (some skip numbers, e.g. 0x571d -> 0x5722).
+    case 0x571D: return 0x5722;  // cs_petRaise_info -> sc_petRaise_info
+    case 0x5723: return 0x5724;  // cs_petRaise_get_pet -> sc_petRaise_get_pet
+    case 0x5725: return 0x5726;  // cs_petRaise_free -> sc_petRaise_free
+    case 0x5727: return 0x5728;  // cs_petRaise_feed -> sc_petRaise_feed
+    case 0x5729: return 0x572A;  // cs_petRaise_upgrade_info -> sc_petRaise_upgrade_info
+    case 0x572B: return 0x572C;  // cs_petRaise_upgrade -> sc_petRaise_upgrade
+    case 0x572D: return 0x572E;  // cs_petRaise_all_pet -> sc_petRaise_all_pet
+    case 0x572F: return 0x5732;  // cs_petRaise_pet_master -> sc_petRaise_pet_master
+    case 0x5733: return 0x5736;  // cs_petRaise_my_pet -> sc_petRaise_my_pet
+    case 0x5737: return 0x5739;  // cs_petRaise_rank -> sc_petRaise_rank
+    case 0x573A: return 0x573B;  // cs_petRaise_adventure -> sc_petRaise_adventure
+    case 0x573C: return 0x573D;  // cs_petRaise_adventure_award -> sc_petRaise_adventure_award
+    case 0x5743: return 0x5744;  // cs_petRaise_end_reward -> sc_petRaise_end_reward
+    case 0x5745: return 0x5746;  // cs_petRaise_unlock_scene -> sc_petRaise_unlock_scene
+    case 0x5747: return 0x5748;  // cs_petRaise_replace -> sc_petRaise_replace
     // 小百变怪换体 (PM_LayerGerExchangeMain): cs_ger2_exchange 0x47e7 answers
     // with sc_ger2_exchange 0x47e8.
     case 0x47E7: return 0x47E8;  // cs_ger2_exchange -> sc_ger2_exchange

@@ -72,7 +72,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 79;
+constexpr int kSchemaVersion = 80;
 
 namespace {
 
@@ -1703,6 +1703,58 @@ bool Repository::Migrate() {
     version = 79;
     if (!SetUserVersion(version)) return false;
   }
+  // v79 -> v80: 精灵养成 (M54 A2 切片 12, PM_RaiseManager 0x571D..0x5747).
+  // role_pet_raise stores the role-level counters/selection, role_pet_raise_scene
+  // the four scene rows (unlock/status/adventure) and role_pet_raise_pet every
+  // owned raise pet with its five attributes and scene slot.
+  if (version < 80) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_pet_raise("
+              "role_id INTEGER PRIMARY KEY,"
+              "end_time INTEGER NOT NULL DEFAULT 0,"
+              "adv_total INTEGER NOT NULL DEFAULT 0,"
+              "evolved_count INTEGER NOT NULL DEFAULT 0,"
+              "current_scene INTEGER NOT NULL DEFAULT 0,"
+              "current_pet INTEGER NOT NULL DEFAULT 0)")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_pet_raise_scene("
+              "role_id INTEGER NOT NULL,"
+              "scene_id INTEGER NOT NULL,"
+              "unlocked INTEGER NOT NULL DEFAULT 0,"
+              "status INTEGER NOT NULL DEFAULT 1,"
+              "adv_status INTEGER NOT NULL DEFAULT 1,"
+              "adv_map INTEGER NOT NULL DEFAULT 0,"
+              "adv_pet INTEGER NOT NULL DEFAULT 0,"
+              "adv_end INTEGER NOT NULL DEFAULT 0,"
+              "adv_cost INTEGER NOT NULL DEFAULT 0,"
+              "adv_free INTEGER NOT NULL DEFAULT 1,"
+              "PRIMARY KEY(role_id, scene_id))")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_pet_raise_pet("
+              "role_id INTEGER NOT NULL,"
+              "pet_uid INTEGER NOT NULL,"
+              "ger_id INTEGER NOT NULL,"
+              "level INTEGER NOT NULL DEFAULT 1,"
+              "growth INTEGER NOT NULL DEFAULT 0,"
+              "satiety INTEGER NOT NULL DEFAULT 0,"
+              "satiety_end INTEGER NOT NULL DEFAULT 0,"
+              "feed_count INTEGER NOT NULL DEFAULT 0,"
+              "quality INTEGER NOT NULL DEFAULT 1,"
+              "obtained_at INTEGER NOT NULL DEFAULT 0,"
+              "attr1 INTEGER NOT NULL DEFAULT 0,"
+              "attr2 INTEGER NOT NULL DEFAULT 0,"
+              "attr3 INTEGER NOT NULL DEFAULT 0,"
+              "attr4 INTEGER NOT NULL DEFAULT 0,"
+              "attr5 INTEGER NOT NULL DEFAULT 0,"
+              "scene_id INTEGER NOT NULL DEFAULT 0,"
+              "scene_slot INTEGER NOT NULL DEFAULT 0,"
+              "PRIMARY KEY(role_id, pet_uid))")) {
+      return false;
+    }
+    version = 80;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1855,6 +1907,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadTrainerProf(&role);
   LoadBrood(&role);
   LoadBalanceTrainer(&role);
+  LoadPetRaise(&role);
   LoadEquips(&role);
   LoadFormation(&role);
   LoadDungeonClears(&role);
@@ -2191,6 +2244,159 @@ bool Repository::LoadBalanceTrainer(Role* role) {
         static_cast<uint32_t>(level), static_cast<uint32_t>(exp)};
   }
   role->balance_trainer_parts_dirty = !clean;
+  return true;
+}
+
+bool Repository::LoadPetRaise(Role* role) {
+  role->pet_raise_pets.clear();
+  role->pet_raise_end_time = 0;
+  role->pet_raise_adv_total = 0;
+  role->pet_raise_evolved_count = 0;
+  role->pet_raise_current_scene = 0;
+  role->pet_raise_current_pet = 0;
+  for (PetRaiseSceneState& scene : role->pet_raise_scenes) {
+    scene = PetRaiseSceneState{};
+  }
+  bool clean = true;
+  {
+    Statement stmt(db_,
+                   "SELECT end_time,adv_total,evolved_count,current_scene,"
+                   "current_pet FROM role_pet_raise WHERE role_id=?1");
+    stmt.BindInt64(1, role->id);
+    if (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      const int64_t end_time = sqlite3_column_int64(stmt.stmt, 0);
+      const int64_t adv_total = sqlite3_column_int64(stmt.stmt, 1);
+      const int64_t evolved = sqlite3_column_int64(stmt.stmt, 2);
+      const int64_t scene = sqlite3_column_int64(stmt.stmt, 3);
+      const int64_t pet = sqlite3_column_int64(stmt.stmt, 4);
+      const bool valid = end_time >= 0 && end_time <= 0xFFFFFFFFLL &&
+                         adv_total >= 0 && adv_total <= 0xFFFFFFFFLL &&
+                         evolved >= 0 && evolved <= 0xFFFF && scene >= 0 &&
+                         scene <= 4 && pet >= 0 && pet <= 0xFFFF;
+      if (valid) {
+        role->pet_raise_end_time = static_cast<uint32_t>(end_time);
+        role->pet_raise_adv_total = static_cast<uint32_t>(adv_total);
+        role->pet_raise_evolved_count = static_cast<uint16_t>(evolved);
+        role->pet_raise_current_scene = static_cast<uint8_t>(scene);
+        role->pet_raise_current_pet = static_cast<uint16_t>(pet);
+      } else {
+        clean = false;
+      }
+    }
+  }
+  {
+    Statement stmt(db_,
+                   "SELECT scene_id,unlocked,status,adv_status,adv_map,adv_pet,"
+                   "adv_end,adv_cost,adv_free FROM role_pet_raise_scene "
+                   "WHERE role_id=?1 ORDER BY scene_id");
+    stmt.BindInt64(1, role->id);
+    while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      const int64_t scene_id = sqlite3_column_int64(stmt.stmt, 0);
+      const int64_t unlocked = sqlite3_column_int64(stmt.stmt, 1);
+      const int64_t status = sqlite3_column_int64(stmt.stmt, 2);
+      const int64_t adv_status = sqlite3_column_int64(stmt.stmt, 3);
+      const int64_t adv_map = sqlite3_column_int64(stmt.stmt, 4);
+      const int64_t adv_pet = sqlite3_column_int64(stmt.stmt, 5);
+      const int64_t adv_end = sqlite3_column_int64(stmt.stmt, 6);
+      const int64_t adv_cost = sqlite3_column_int64(stmt.stmt, 7);
+      const int64_t adv_free = sqlite3_column_int64(stmt.stmt, 8);
+      const bool valid = scene_id >= 1 && scene_id <= 4 &&
+                         unlocked >= 0 && unlocked <= 1 && status >= 1 &&
+                         status <= 3 && adv_status >= 1 && adv_status <= 3 &&
+                         adv_map >= 0 && adv_map <= 0xFFFF && adv_pet >= 0 &&
+                         adv_pet <= 0xFFFF && adv_end >= 0 &&
+                         adv_end <= 0xFFFFFFFFLL && adv_cost >= 0 &&
+                         adv_cost <= 0xFFFF && adv_free >= 1 &&
+                         adv_free <= 0xFF;
+      if (!valid) {
+        clean = false;
+        continue;
+      }
+      PetRaiseSceneState& scene =
+          role->pet_raise_scenes[static_cast<size_t>(scene_id - 1)];
+      scene.unlocked = static_cast<uint8_t>(unlocked);
+      scene.status = static_cast<uint8_t>(status);
+      scene.adv_status = static_cast<uint8_t>(adv_status);
+      scene.adv_map = static_cast<uint16_t>(adv_map);
+      scene.adv_pet_uid = static_cast<uint16_t>(adv_pet);
+      scene.adv_end = static_cast<uint32_t>(adv_end);
+      scene.adv_cost = static_cast<uint16_t>(adv_cost);
+      scene.adv_free = static_cast<uint8_t>(adv_free);
+    }
+  }
+  {
+    Statement stmt(db_,
+                   "SELECT pet_uid,ger_id,level,growth,satiety,satiety_end,"
+                   "feed_count,quality,obtained_at,attr1,attr2,attr3,attr4,"
+                   "attr5,scene_id,scene_slot FROM role_pet_raise_pet "
+                   "WHERE role_id=?1 ORDER BY pet_uid");
+    stmt.BindInt64(1, role->id);
+    while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      const int64_t uid = sqlite3_column_int64(stmt.stmt, 0);
+      const int64_t ger_id = sqlite3_column_int64(stmt.stmt, 1);
+      const int64_t level = sqlite3_column_int64(stmt.stmt, 2);
+      const int64_t growth = sqlite3_column_int64(stmt.stmt, 3);
+      const int64_t satiety = sqlite3_column_int64(stmt.stmt, 4);
+      const int64_t satiety_end = sqlite3_column_int64(stmt.stmt, 5);
+      const int64_t feed_count = sqlite3_column_int64(stmt.stmt, 6);
+      const int64_t quality = sqlite3_column_int64(stmt.stmt, 7);
+      const int64_t obtained_at = sqlite3_column_int64(stmt.stmt, 8);
+      const int64_t a1 = sqlite3_column_int64(stmt.stmt, 9);
+      const int64_t a2 = sqlite3_column_int64(stmt.stmt, 10);
+      const int64_t a3 = sqlite3_column_int64(stmt.stmt, 11);
+      const int64_t a4 = sqlite3_column_int64(stmt.stmt, 12);
+      const int64_t a5 = sqlite3_column_int64(stmt.stmt, 13);
+      const int64_t scene_id = sqlite3_column_int64(stmt.stmt, 14);
+      const int64_t scene_slot = sqlite3_column_int64(stmt.stmt, 15);
+      const std::array<int64_t, 5> attrs{a1, a2, a3, a4, a5};
+      bool valid = uid >= 1 && uid <= 0xFFFF && ger_id >= 1 &&
+                   ger_id <= 0xFFFF && level >= 1 && level <= 100 &&
+                   growth >= 0 && growth <= 0xFFFFFFFFLL && satiety >= 0 &&
+                   satiety <= 200 && satiety_end >= 0 &&
+                   satiety_end <= 0xFFFFFFFFLL && feed_count >= 0 &&
+                   feed_count <= 0xFFFFFFFFLL && quality >= 1 &&
+                   quality <= 5 && obtained_at >= 0 &&
+                   obtained_at <= 0xFFFFFFFFLL && scene_id >= 0 &&
+                   scene_id <= 4 && scene_slot >= 0 && scene_slot <= 3;
+      for (int64_t value : attrs) {
+        if (value < 0 || value > 0x7FFFFFFFFFFFFFFFLL) valid = false;
+      }
+      if (valid && role->FindPetRaisePet(static_cast<uint16_t>(uid)) != nullptr) {
+        valid = false;
+      }
+      if (valid && scene_id != 0) {
+        for (const PetRaisePetState& existing : role->pet_raise_pets) {
+          if (existing.scene_id == scene_id &&
+              existing.scene_slot == scene_slot) {
+            valid = false;
+            break;
+          }
+        }
+      }
+      if (!valid) {
+        clean = false;
+        continue;
+      }
+      PetRaisePetState pet;
+      pet.uid = static_cast<uint16_t>(uid);
+      pet.ger_id = static_cast<uint16_t>(ger_id);
+      pet.level = static_cast<uint16_t>(level);
+      pet.growth = static_cast<uint32_t>(growth);
+      pet.satiety = static_cast<uint16_t>(satiety);
+      pet.satiety_end = static_cast<uint32_t>(satiety_end);
+      pet.feed_count = static_cast<uint32_t>(feed_count);
+      pet.quality = static_cast<uint8_t>(quality);
+      pet.obtained_at = static_cast<uint32_t>(obtained_at);
+      for (size_t i = 0; i < attrs.size(); ++i) {
+        pet.attrs[i] = static_cast<uint64_t>(attrs[i]);
+      }
+      pet.scene_id = static_cast<uint8_t>(scene_id);
+      pet.scene_slot = static_cast<uint8_t>(scene_slot);
+      role->pet_raise_pets.push_back(pet);
+    }
+  }
+  role->EnsurePetRaiseDefaults();
+  role->pet_raise_dirty = !clean;
   return true;
 }
 
@@ -3670,6 +3876,91 @@ bool Repository::SaveBalanceTrainer(const Role& role) {
   return true;
 }
 
+bool Repository::SavePetRaise(const Role& role) {
+  if (!role.pet_raise_dirty) return true;
+  {
+    Statement del(db_, "DELETE FROM role_pet_raise WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) return false;
+    Statement del2(db_, "DELETE FROM role_pet_raise_scene WHERE role_id=?1");
+    del2.BindInt64(1, role.id);
+    if (sqlite3_step(del2.stmt) != SQLITE_DONE) return false;
+    Statement del3(db_, "DELETE FROM role_pet_raise_pet WHERE role_id=?1");
+    del3.BindInt64(1, role.id);
+    if (sqlite3_step(del3.stmt) != SQLITE_DONE) return false;
+  }
+  {
+    Statement stmt(
+        db_,
+        "INSERT INTO role_pet_raise(role_id,end_time,adv_total,evolved_count,"
+        "current_scene,current_pet) VALUES(?1,?2,?3,?4,?5,?6)");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, static_cast<int64_t>(role.pet_raise_end_time));
+    stmt.BindInt64(3, static_cast<int64_t>(role.pet_raise_adv_total));
+    stmt.BindInt64(4, static_cast<int64_t>(role.pet_raise_evolved_count));
+    stmt.BindInt64(5, static_cast<int64_t>(role.pet_raise_current_scene));
+    stmt.BindInt64(6, static_cast<int64_t>(role.pet_raise_current_pet));
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] insert role_pet_raise failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  for (size_t i = 0; i < role.pet_raise_scenes.size(); ++i) {
+    const PetRaiseSceneState& scene = role.pet_raise_scenes[i];
+    Statement stmt(
+        db_,
+        "INSERT INTO role_pet_raise_scene(role_id,scene_id,unlocked,status,"
+        "adv_status,adv_map,adv_pet,adv_end,adv_cost,adv_free) "
+        "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, static_cast<int64_t>(i + 1));
+    stmt.BindInt64(3, static_cast<int64_t>(scene.unlocked));
+    stmt.BindInt64(4, static_cast<int64_t>(scene.status));
+    stmt.BindInt64(5, static_cast<int64_t>(scene.adv_status));
+    stmt.BindInt64(6, static_cast<int64_t>(scene.adv_map));
+    stmt.BindInt64(7, static_cast<int64_t>(scene.adv_pet_uid));
+    stmt.BindInt64(8, static_cast<int64_t>(scene.adv_end));
+    stmt.BindInt64(9, static_cast<int64_t>(scene.adv_cost));
+    stmt.BindInt64(10, static_cast<int64_t>(scene.adv_free));
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] insert role_pet_raise_scene failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  for (const PetRaisePetState& pet : role.pet_raise_pets) {
+    Statement stmt(
+        db_,
+        "INSERT INTO role_pet_raise_pet(role_id,pet_uid,ger_id,level,growth,"
+        "satiety,satiety_end,feed_count,quality,obtained_at,attr1,attr2,"
+        "attr3,attr4,attr5,scene_id,scene_slot) "
+        "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, static_cast<int64_t>(pet.uid));
+    stmt.BindInt64(3, static_cast<int64_t>(pet.ger_id));
+    stmt.BindInt64(4, static_cast<int64_t>(pet.level));
+    stmt.BindInt64(5, static_cast<int64_t>(pet.growth));
+    stmt.BindInt64(6, static_cast<int64_t>(pet.satiety));
+    stmt.BindInt64(7, static_cast<int64_t>(pet.satiety_end));
+    stmt.BindInt64(8, static_cast<int64_t>(pet.feed_count));
+    stmt.BindInt64(9, static_cast<int64_t>(pet.quality));
+    stmt.BindInt64(10, static_cast<int64_t>(pet.obtained_at));
+    for (size_t a = 0; a < pet.attrs.size(); ++a) {
+      stmt.BindInt64(11 + static_cast<int>(a),
+                     static_cast<int64_t>(pet.attrs[a]));
+    }
+    stmt.BindInt64(16, static_cast<int64_t>(pet.scene_id));
+    stmt.BindInt64(17, static_cast<int64_t>(pet.scene_slot));
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] insert role_pet_raise_pet failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
 bool Repository::SaveItems(const Role& role) {
   // A stack consumed down to zero is erased from role.items, so an upsert-only
   // save left its last nonzero row in the table and LoadItems resurrected it on
@@ -3872,6 +4163,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   const bool trainer_prof_ok = SaveTrainerProf(role);
   const bool brood_ok = SaveBrood(role);
   const bool balance_trainer_ok = SaveBalanceTrainer(role);
+  const bool pet_raise_ok = SavePetRaise(role);
   const bool equips_ok = SaveEquips(role);
   const bool item_levels_ok = SaveItemLevels(role);
   const bool item_enchants_ok = SaveItemEnchants(role);
@@ -3915,7 +4207,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   const bool daily_counters_ok = SaveDailyCounters(role);
   if (!row_ok || !gers_ok || !ger_crystals_ok || !formation_ok || !mirage_ok || !items_ok || !medals_ok ||
       !medal_states_ok || !medal_tasks_ok || !talents_ok || !trainer_ok ||
-      !trainer_prof_ok || !brood_ok || !balance_trainer_ok ||
+      !trainer_prof_ok || !brood_ok || !balance_trainer_ok || !pet_raise_ok ||
       !equips_ok || !item_levels_ok ||
       !item_enchants_ok ||
       !item_up_stars_ok || !item_ranks_ok || !item_legends_ok ||
@@ -3986,6 +4278,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   role.trainer_prof_dirty = false;
   role.brood_machines_dirty = false;
   role.balance_trainer_parts_dirty = false;
+  role.pet_raise_dirty = false;
   return true;
 }
 

@@ -558,7 +558,11 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             home_task_operate, home_cirrus_info,
                             home_cirrus_fight, home_cirrus_operate,
                             home_exchange, SC_HOME_TASK_INFO,
-                            SC_ROLE_UPDATE_HOMELAND)
+                            SC_ROLE_UPDATE_HOMELAND,
+                            pet_raise_info, pet_raise_get_pet,
+                            pet_raise_free, pet_raise_feed,
+                            pet_raise_replace, pet_raise_adventure,
+                            pet_raise_unlock_scene)
 
 REWARD = 5000
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
@@ -566,7 +570,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 79
+SCHEMA_VERSION = 80
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -20475,6 +20479,190 @@ def main() -> int:
             f"count={ae132_mig_count} count57={ae132_mig_info['count']} "
             f"part={ae132_mig_part} uid={ae132_mig_uid}/{ae132_role}")
         ae132_mig.close()
+
+        print("\nPhase 133: 精灵养成 (0x571D, schema v80)")
+        ae133_acct = "ae133_" + str(args.port)
+        ae133 = login(args.port, ae133_acct)
+        drain_pushes(ae133)
+        ae133_role = role_snapshot(ae133)["uid"]
+        ae133_info0 = pet_raise_info(ae133)
+        ae133_get0 = pet_raise_get_pet(ae133, 1, 0)
+        ae133_uid1 = ae133_get0["uid"]
+        ae133_rep0 = pet_raise_replace(ae133, 0)
+        ae133_egg = mail_grant(ae133, MAIL_BOX, MAIL_TID, "ae133 egg",
+                               32132, 1)
+        ae133_food = mail_grant(ae133, MAIL_BOX, MAIL_TID, "ae133 food",
+                                32129, 5)
+        ae133_egg_draw = mail_draw(ae133, ae133_egg)
+        ae133_food_draw = mail_draw(ae133, ae133_food)
+        drain_pushes(ae133)
+        ae133_feed = pet_raise_feed(ae133, 32129, 2, 1, ae133_uid1)
+        ae133_get1 = pet_raise_get_pet(ae133, 1, 32132)
+        ae133_uid2 = ae133_get1["uid"]
+        ae133_rep1 = pet_raise_replace(ae133, ae133_uid2)
+        ae133_adv = pet_raise_adventure(ae133, 1, 1, ae133_uid2)
+        drain_pushes(ae133)
+        ae133_pre = pet_raise_info(ae133)
+        ae133.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        ae133_meta = con.execute(
+            "SELECT end_time,adv_total,evolved_count,current_scene,"
+            "current_pet FROM role_pet_raise WHERE role_id=?",
+            (ae133_role,)).fetchall()
+        ae133_scenes = con.execute(
+            "SELECT scene_id,unlocked,status,adv_status,adv_map,adv_pet,"
+            "adv_end,adv_cost,adv_free FROM role_pet_raise_scene "
+            "WHERE role_id=? ORDER BY scene_id", (ae133_role,)).fetchall()
+        ae133_pets = con.execute(
+            "SELECT pet_uid,ger_id,level,growth,satiety,satiety_end,"
+            "feed_count,quality,obtained_at,attr1,attr2,attr3,attr4,attr5,"
+            "scene_id,scene_slot FROM role_pet_raise_pet "
+            "WHERE role_id=? ORDER BY pet_uid", (ae133_role,)).fetchall()
+        ae133_schema = con.execute("PRAGMA user_version").fetchone()[0]
+        ae133_pre_pets = ae133_pre["scenes"][0]["pets"]
+        ae133_pet1 = ae133_pre_pets[0]
+        ae133_pet2 = ae133_pre_pets[1]
+        ae133_db_ok = (
+            ae133_meta == [(0, 0, 0, 1, ae133_uid2)]
+            and len(ae133_scenes) == 4
+            and ae133_scenes[0] == (
+                1, 1, 1, 2, 1, ae133_uid2, ae133_pre["scenes"][0]["adv_end"],
+                3600, 1)
+            and all(row[1] == 0 for row in ae133_scenes[1:])
+            and len(ae133_pets) == 2
+            and ae133_pets[0][:8] == (
+                ae133_uid1, ae133_pet1["ger_id"], ae133_pet1["level"],
+                ae133_pet1["growth"], ae133_pet1["satiety"],
+                ae133_pet1["satiety_end"], ae133_pet1["feed_count"],
+                ae133_pet1["quality"])
+            and ae133_pets[0][8] > 0
+            and ae133_pets[0][9:14] == tuple(
+                ae133_pet1["attrs"].get(i, 0) for i in range(1, 6))
+            and ae133_pets[0][14:] == (1, 0)
+            and ae133_pets[1][0] == ae133_uid2
+            and ae133_pets[1][1] == ae133_pet2["ger_id"]
+            and ae133_pets[1][14:] == (1, 1)
+            and ae133_schema == SCHEMA_VERSION)
+        failures += not step(
+            "0x571D/0x5723/0x5747/0x5727/0x573A create two pets, persist "
+            "feed state and an active adventure into role_pet_raise*",
+            ae133_info0["state"] == 1 and ae133_info0["scene_count"] == 0
+            and ae133_get0["status"] == 0 and ae133_get0["quality"] == 1
+            and ae133_rep0 == 0 and ae133_egg_draw == 1
+            and ae133_food_draw == 1 and ae133_feed["pet_uid"] == ae133_uid1
+            and ae133_feed["satiety"] == 50
+            and ae133_feed["feed_count"] == 2
+            and ae133_get1["status"] == 0
+            and 1 <= ae133_get1["quality"] <= 4
+            and ae133_rep1 == 0 and ae133_adv["status"] == 0
+            and ae133_adv["cost"] == 3600
+            and ae133_pre["state"] == 2 and ae133_pre["consumed"]
+            and ae133_pre["scene_count"] == 1
+            and len(ae133_pre_pets) == 2
+            and ae133_pre["current_pet"] == ae133_uid2
+            and ae133_pre["scenes"][0]["adv_status"] == 2
+            and ae133_pre["scenes"][0]["adv_map"] == 1
+            and ae133_pre["scenes"][0]["adv_pet"] == ae133_uid2
+            and ae133_db_ok,
+            f"info0={ae133_info0} get0={ae133_get0} feed={ae133_feed} "
+            f"get1={ae133_get1} adv={ae133_adv} pre={ae133_pre} "
+            f"meta={ae133_meta} scenes={ae133_scenes} pets={ae133_pets}")
+        con.execute(
+            "UPDATE role_pet_raise SET evolved_count=4 WHERE role_id=?",
+            (ae133_role,))
+        con.commit()
+        con.close()
+        server.start()
+        ae133_re = login(args.port, ae133_acct)
+        drain_pushes(ae133_re)
+        ae133_reload = pet_raise_info(ae133_re)
+        ae133_unlock1 = pet_raise_unlock_scene(ae133_re, 2)
+        ae133_unlock2 = pet_raise_unlock_scene(ae133_re, 2)
+        ae133_unlocked = pet_raise_info(ae133_re)
+        ae133_re.close()
+        server.kill()
+        server.start()
+        ae133_final = login(args.port, ae133_acct)
+        drain_pushes(ae133_final)
+        ae133_final_info = pet_raise_info(ae133_final)
+        ae133_final.close()
+        con = sqlite3.connect(args.db)
+        ae133_final_meta = con.execute(
+            "SELECT evolved_count,current_scene,current_pet FROM "
+            "role_pet_raise WHERE role_id=?", (ae133_role,)).fetchall()
+        ae133_final_scenes = con.execute(
+            "SELECT scene_id,unlocked,status FROM role_pet_raise_scene "
+            "WHERE role_id=? ORDER BY scene_id", (ae133_role,)).fetchall()
+        ae133_final_pets = con.execute(
+            "SELECT COUNT(*) FROM role_pet_raise_pet WHERE role_id=?",
+            (ae133_role,)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "SIGKILL reload returns both pets, feed counters, attrs and the "
+            "active adventure; seeded evolved=4 lets 0x5745 unlock scene 2 "
+            "once (second reply 0) and both survive another SIGKILL",
+            ae133_reload["state"] == 2
+            and ae133_reload["evolved"] == 4
+            and ae133_reload["scenes"][0] == ae133_pre["scenes"][0]
+            and ae133_reload["current_pet"] == ae133_uid2
+            and ae133_unlock1 == 0 and ae133_unlock2 == 0
+            and ae133_unlocked["scene_count"] == 2
+            and [s["scene_id"] for s in ae133_unlocked["scenes"]] == [1, 2]
+            and ae133_final_info["scene_count"] == 2
+            and ae133_final_info["evolved"] == 4
+            and ae133_final_info["scenes"][0] == ae133_pre["scenes"][0]
+            and ae133_final_info["scenes"][1]["pets"] == []
+            and ae133_final_meta == [(4, 1, ae133_uid2)]
+            and ae133_final_scenes == [
+                (1, 1, 1), (2, 1, 1), (3, 0, 1), (4, 0, 1)]
+            and ae133_final_pets == 2,
+            f"reload={ae133_reload} unlock={ae133_unlock1}/{ae133_unlock2} "
+            f"unlocked={ae133_unlocked} final={ae133_final_info} "
+            f"meta={ae133_final_meta} scenes={ae133_final_scenes} "
+            f"pets={ae133_final_pets}")
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE role_pet_raise")
+        con.execute("DROP TABLE role_pet_raise_scene")
+        con.execute("DROP TABLE role_pet_raise_pet")
+        con.execute("PRAGMA user_version=79")
+        con.commit()
+        con.close()
+        server.start()
+        ae133_mig = login(args.port, ae133_acct)
+        drain_pushes(ae133_mig)
+        ae133_mig_info = pet_raise_info(ae133_mig)
+        ae133_mig_uid = role_snapshot(ae133_mig)["uid"]
+        ae133_mig.close()
+        con = sqlite3.connect(args.db)
+        ae133_mig_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name LIKE 'role_pet_raise%' ORDER BY name")]
+        ae133_mig_counts = [
+            con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("role_pet_raise", "role_pet_raise_scene",
+                          "role_pet_raise_pet")]
+        ae133_mig_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "a v79 database without role_pet_raise* migrates to schema v80 "
+            "with three empty tables and resets 0x571D/0x5747 state",
+            ae133_mig_version == SCHEMA_VERSION
+            and ae133_mig_tables == [
+                "role_pet_raise", "role_pet_raise_pet",
+                "role_pet_raise_scene"]
+            and ae133_mig_counts == [0, 0, 0]
+            and ae133_mig_info["state"] == 1
+            and ae133_mig_info["scene_count"] == 0
+            and ae133_mig_info["evolved"] == 0
+            and ae133_mig_info["current_pet"] == 0
+            and ae133_mig_uid == ae133_role,
+            f"version={ae133_mig_version} tables={ae133_mig_tables} "
+            f"counts={ae133_mig_counts} info={ae133_mig_info} "
+            f"uid={ae133_mig_uid}/{ae133_role}")
 
     finally:
         server.stop()

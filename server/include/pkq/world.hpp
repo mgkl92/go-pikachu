@@ -1057,6 +1057,64 @@ inline constexpr uint32_t kBalanceTrainerOk = 1;
 inline constexpr uint32_t kBalanceTrainerFailed = 2;
 inline constexpr uint32_t kBalanceTrainerMaxLevel = 3;
 inline constexpr uint32_t kBalanceTrainerBreakthroughItemCount = 1;
+// 精灵养成 (PM_RaiseManager, M54 A2 切片 12). The manager registers 15
+// request/response pairs plus three server pushes (0x573F/0x5741/0x5742). Every
+// cs_* guard requires the in-flight counter +0x16c == 0 and every sc_* immediately
+// decrements it, so each accepted request has to get exactly one reply.
+//   0x571d cs_petRaise_info            -> 0x5722 {u8 state, u16 scenes, ...}
+//   0x5723 cs_petRaise_get_pet         -> 0x5724 {u8 status, [u16 petUid,
+//                                                 u16 gerId, u8 quality]}
+//   0x5725 cs_petRaise_free            -> 0x5726 {u8 status}
+//   0x5727 cs_petRaise_feed            -> 0x5728 {u16 petUid, u16 attrs, ...}
+//   0x5729 cs_petRaise_upgrade_info    -> 0x572a {u16 petUid, 3 task lists}
+//   0x572b cs_petRaise_upgrade         -> 0x572c {u8 status, [u16 petUid, ...]}
+//   0x572d cs_petRaise_all_pet         -> 0x572e {u16 count, count x u16 gerId}
+//   0x572f cs_petRaise_pet_master      -> 0x5732 {u16 count, rows}
+//   0x5733 cs_petRaise_my_pet          -> 0x5736 {u16 count, rows}
+//   0x5737 cs_petRaise_rank            -> 0x5739 {u8 type, u16 count, rows+self}
+//   0x573a cs_petRaise_adventure       -> 0x573b {u8 status, ...}
+//   0x573c cs_petRaise_adventure_award -> 0x573d {u8 status, ...}
+//   0x5743 cs_petRaise_end_reward      -> 0x5744 {u8 status, ...}
+//   0x5745 cs_petRaise_unlock_scene    -> 0x5746 empty
+//   0x5747 cs_petRaise_replace         -> 0x5748 {u8 status}
+inline constexpr uint16_t kCmdPetRaiseInfo = 0x571D;
+inline constexpr uint16_t kScPetRaiseInfo = 0x5722;
+inline constexpr uint16_t kCmdPetRaiseGetPet = 0x5723;
+inline constexpr uint16_t kScPetRaiseGetPet = 0x5724;
+inline constexpr uint16_t kCmdPetRaiseFree = 0x5725;
+inline constexpr uint16_t kScPetRaiseFree = 0x5726;
+inline constexpr uint16_t kCmdPetRaiseFeed = 0x5727;
+inline constexpr uint16_t kScPetRaiseFeed = 0x5728;
+inline constexpr uint16_t kCmdPetRaiseUpgradeInfo = 0x5729;
+inline constexpr uint16_t kScPetRaiseUpgradeInfo = 0x572A;
+inline constexpr uint16_t kCmdPetRaiseUpgrade = 0x572B;
+inline constexpr uint16_t kScPetRaiseUpgrade = 0x572C;
+inline constexpr uint16_t kCmdPetRaiseAllPet = 0x572D;
+inline constexpr uint16_t kScPetRaiseAllPet = 0x572E;
+inline constexpr uint16_t kCmdPetRaisePetMaster = 0x572F;
+inline constexpr uint16_t kScPetRaisePetMaster = 0x5732;
+inline constexpr uint16_t kCmdPetRaiseMyPet = 0x5733;
+inline constexpr uint16_t kScPetRaiseMyPet = 0x5736;
+inline constexpr uint16_t kCmdPetRaiseRank = 0x5737;
+inline constexpr uint16_t kScPetRaiseRank = 0x5739;
+inline constexpr uint16_t kCmdPetRaiseAdventure = 0x573A;
+inline constexpr uint16_t kScPetRaiseAdventure = 0x573B;
+inline constexpr uint16_t kCmdPetRaiseAdventureAward = 0x573C;
+inline constexpr uint16_t kScPetRaiseAdventureAward = 0x573D;
+inline constexpr uint16_t kCmdPetRaiseEndReward = 0x5743;
+inline constexpr uint16_t kScPetRaiseEndReward = 0x5744;
+inline constexpr uint16_t kCmdPetRaiseUnlockScene = 0x5745;
+inline constexpr uint16_t kScPetRaiseUnlockScene = 0x5746;
+inline constexpr uint16_t kCmdPetRaiseReplace = 0x5747;
+inline constexpr uint16_t kScPetRaiseReplace = 0x5748;
+inline constexpr uint16_t kPushPetRaiseSatiety = 0x573F;
+inline constexpr uint16_t kPushPetRaisePetUpdate = 0x5741;
+inline constexpr uint16_t kPushPetRaiseState = 0x5742;
+inline constexpr uint8_t kPetRaiseOk = 0;
+inline constexpr uint8_t kPetRaiseFailed = 1;
+inline constexpr uint8_t kPetRaiseNoResource = 2;
+inline constexpr uint16_t kPetRaiseAdventureSeconds = 3600;
+inline constexpr uint32_t kPetRaiseSatietyFullSeconds = 3600;
 // 家园 (batch 4, first self-built module). cs_home_info 0x5141 -> 0x5142 and
 // cs_home_build 0x5143 -> 0x5144; both are request+1 because
 // PM_HomeLandManager::onServerMsgRecv registers them that way.
@@ -4287,6 +4345,27 @@ class World {
                             SerBuffer* out);
   void OnBalanceTrainerLevelup(SessionState* session, SerBuffer* in,
                                SerBuffer* out);
+  void OnPetRaiseInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPetRaiseGetPet(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPetRaiseFree(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPetRaiseFeed(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPetRaiseUpgradeInfo(SessionState* session, SerBuffer* in,
+                             SerBuffer* out);
+  void OnPetRaiseUpgrade(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPetRaiseAllPet(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPetRaisePetMaster(SessionState* session, SerBuffer* in,
+                           SerBuffer* out);
+  void OnPetRaiseMyPet(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPetRaiseRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnPetRaiseAdventure(SessionState* session, SerBuffer* in,
+                           SerBuffer* out);
+  void OnPetRaiseAdventureAward(SessionState* session, SerBuffer* in,
+                                SerBuffer* out);
+  void OnPetRaiseEndReward(SessionState* session, SerBuffer* in,
+                           SerBuffer* out);
+  void OnPetRaiseUnlockScene(SessionState* session, SerBuffer* in,
+                             SerBuffer* out);
+  void OnPetRaiseReplace(SessionState* session, SerBuffer* in, SerBuffer* out);
   // The season's HP pool. A season row may pin it (`max_hp != 0`); otherwise it
   // is `MakeActor(boss, level).max_hp * kNanmBossHpScale`, i.e. derived from
   // xml/general instead of a magic number. The panel bar, the fight frame and

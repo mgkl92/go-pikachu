@@ -59,6 +59,43 @@ struct BalanceTrainerPartState {
   }
 };
 
+// 精灵养成 (PM_RaiseManager, M54 A2 切片 12, schema v80): one owned raise pet
+// (pet kMaxPetRaiseScenePets per scene, 4 scenes) and the per-scene adventure /
+// evolution state. `attrs[0..4]` are the client's attribute map keys 1..5:
+// 力量 / 智力 / 敏捷 / 体质 / 速度. `growth` is the cumulative exp on the
+// pet_ger_exp curve; `level` is cached from it.
+inline constexpr size_t kPetRaiseSceneCount = 4;
+inline constexpr size_t kPetRaiseScenePets = 4;
+inline constexpr uint16_t kPetRaiseMaxPets = 80;
+
+struct PetRaisePetState {
+  uint16_t uid = 0;
+  uint16_t ger_id = 0;
+  uint16_t level = 1;
+  uint32_t growth = 0;
+  uint16_t satiety = 0;
+  uint32_t satiety_end = 0;
+  uint32_t feed_count = 0;
+  uint8_t quality = 1;
+  uint32_t obtained_at = 0;
+  std::array<uint64_t, 5> attrs{};
+  // 1..4 while placed in a scene slot; 0 means owned collection only (after an
+  // end-reward cycle reset).
+  uint8_t scene_id = 0;
+  uint8_t scene_slot = 0;
+};
+
+struct PetRaiseSceneState {
+  uint8_t unlocked = 0;
+  uint8_t status = 1;
+  uint8_t adv_status = 1;
+  uint16_t adv_map = 0;
+  uint16_t adv_pet_uid = 0;
+  uint32_t adv_end = 0;
+  uint16_t adv_cost = 0;
+  uint8_t adv_free = 1;
+};
+
 struct GerCrystalState {
   uint8_t rank = 1;
   uint16_t level = 1;
@@ -452,6 +489,16 @@ struct Role {
   // Key = (ger_type << 8) | position_id; a missing entry is level 0 / exp 0.
   std::map<uint32_t, BalanceTrainerPartState> balance_trainer_parts;
   bool balance_trainer_parts_dirty = false;
+  // 精灵养成 (M54 A2 切片 12, schema v80), persisted in role_pet_raise*.
+  std::vector<PetRaisePetState> pet_raise_pets;
+  bool pet_raise_dirty = false;
+  std::array<PetRaiseSceneState, kPetRaiseSceneCount> pet_raise_scenes{};
+  uint32_t pet_raise_end_time = 0;
+  uint32_t pet_raise_adv_total = 0;
+  uint16_t pet_raise_evolved_count = 0;
+  // 0 = none, 1..4 = current scene id; 0 = none current pet uid.
+  uint8_t pet_raise_current_scene = 0;
+  uint16_t pet_raise_current_pet = 0;
   // 训练师专精 (M46i, schema v57), persisted in role_trainer.
   uint32_t trainer_id = 0;
   uint16_t trainer_special_id = 0;
@@ -1462,6 +1509,28 @@ struct Role {
     state.level = level;
     state.exp = exp;
     balance_trainer_parts_dirty = true;
+  }
+  void EnsurePetRaiseDefaults() {
+    for (PetRaiseSceneState& scene : pet_raise_scenes) {
+      if (scene.status < 1 || scene.status > 3) scene.status = 1;
+      if (scene.adv_status < 1 || scene.adv_status > 3) scene.adv_status = 1;
+      if (scene.adv_free == 0) scene.adv_free = 1;
+    }
+    pet_raise_scenes[0].unlocked = 1;
+  }
+  [[nodiscard]] PetRaisePetState* FindPetRaisePet(uint16_t uid) {
+    if (uid == 0) return nullptr;
+    for (PetRaisePetState& pet : pet_raise_pets) {
+      if (pet.uid == uid) return &pet;
+    }
+    return nullptr;
+  }
+  [[nodiscard]] const PetRaisePetState* FindPetRaisePet(uint16_t uid) const {
+    if (uid == 0) return nullptr;
+    for (const PetRaisePetState& pet : pet_raise_pets) {
+      if (pet.uid == uid) return &pet;
+    }
+    return nullptr;
   }
 };
 

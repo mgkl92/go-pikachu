@@ -2252,7 +2252,24 @@ triggered it, which is why call() can just buffer whatever is not its own
                      # 龙穴聊天: cs_carlos_relic_talk 0x3a2b answers 0x3a2e.
                      CMD_DRAGON_TALK: SC_DRAGON_TALK,
                      # 充值扩展信息: 0x2ebc is answered by 0x2793 (not 0x2ebd).
-                     CMD_ACTIVITY_GET_PAY_EXT_INFO: SC_ROLE_UPDATE_PAY_INFO}.get(cmd)
+                     CMD_ACTIVITY_GET_PAY_EXT_INFO: SC_ROLE_UPDATE_PAY_INFO,
+                     # 精灵养成 (PM_RaiseManager): explicit non-adjacent pairs.
+                     CMD_PET_RAISE_INFO: SC_PET_RAISE_INFO,
+                     CMD_PET_RAISE_GET_PET: SC_PET_RAISE_GET_PET,
+                     CMD_PET_RAISE_FREE: SC_PET_RAISE_FREE,
+                     CMD_PET_RAISE_FEED: SC_PET_RAISE_FEED,
+                     CMD_PET_RAISE_UPGRADE_INFO: SC_PET_RAISE_UPGRADE_INFO,
+                     CMD_PET_RAISE_UPGRADE: SC_PET_RAISE_UPGRADE,
+                     CMD_PET_RAISE_ALL_PET: SC_PET_RAISE_ALL_PET,
+                     CMD_PET_RAISE_PET_MASTER: SC_PET_RAISE_PET_MASTER,
+                     CMD_PET_RAISE_MY_PET: SC_PET_RAISE_MY_PET,
+                     CMD_PET_RAISE_RANK: SC_PET_RAISE_RANK,
+                     CMD_PET_RAISE_ADVENTURE: SC_PET_RAISE_ADVENTURE,
+                     CMD_PET_RAISE_ADVENTURE_AWARD:
+                         SC_PET_RAISE_ADVENTURE_AWARD,
+                     CMD_PET_RAISE_END_REWARD: SC_PET_RAISE_END_REWARD,
+                     CMD_PET_RAISE_UNLOCK_SCENE: SC_PET_RAISE_UNLOCK_SCENE,
+                     CMD_PET_RAISE_REPLACE: SC_PET_RAISE_REPLACE}.get(cmd)
         if reply_cmd is None:
             reply_cmd = (cmd + 1) & 0xFFFF
         # The loading protocol has server-initiated frames that have no matching
@@ -5254,6 +5271,36 @@ CMD_BALANCE_TRAINER_INFO = 0x54D8
 SC_BALANCE_TRAINER_INFO = 0x54D9
 CMD_BALANCE_TRAINER_LEVELUP = 0x54DA
 SC_BALANCE_TRAINER_LEVELUP = 0x54DB
+CMD_PET_RAISE_INFO = 0x571D
+SC_PET_RAISE_INFO = 0x5722
+CMD_PET_RAISE_GET_PET = 0x5723
+SC_PET_RAISE_GET_PET = 0x5724
+CMD_PET_RAISE_FREE = 0x5725
+SC_PET_RAISE_FREE = 0x5726
+CMD_PET_RAISE_FEED = 0x5727
+SC_PET_RAISE_FEED = 0x5728
+CMD_PET_RAISE_UPGRADE_INFO = 0x5729
+SC_PET_RAISE_UPGRADE_INFO = 0x572A
+CMD_PET_RAISE_UPGRADE = 0x572B
+SC_PET_RAISE_UPGRADE = 0x572C
+CMD_PET_RAISE_ALL_PET = 0x572D
+SC_PET_RAISE_ALL_PET = 0x572E
+CMD_PET_RAISE_PET_MASTER = 0x572F
+SC_PET_RAISE_PET_MASTER = 0x5732
+CMD_PET_RAISE_MY_PET = 0x5733
+SC_PET_RAISE_MY_PET = 0x5736
+CMD_PET_RAISE_RANK = 0x5737
+SC_PET_RAISE_RANK = 0x5739
+CMD_PET_RAISE_ADVENTURE = 0x573A
+SC_PET_RAISE_ADVENTURE = 0x573B
+CMD_PET_RAISE_ADVENTURE_AWARD = 0x573C
+SC_PET_RAISE_ADVENTURE_AWARD = 0x573D
+CMD_PET_RAISE_END_REWARD = 0x5743
+SC_PET_RAISE_END_REWARD = 0x5744
+CMD_PET_RAISE_UNLOCK_SCENE = 0x5745
+SC_PET_RAISE_UNLOCK_SCENE = 0x5746
+CMD_PET_RAISE_REPLACE = 0x5747
+SC_PET_RAISE_REPLACE = 0x5748
 
 
 def gather_get_list(client: "Client", kind: int) -> dict:
@@ -5475,6 +5522,249 @@ def balance_trainer_levelup(client: "Client", ger_type: int, position: int,
         out["record"] = _read_balance_record(r)
     out["consumed"] = r.pos == len(r.data)
     return out
+
+
+def _pet_raise_attrs(r: "Reader") -> dict[int, int]:
+    out = {}
+    for _ in range(r.u16()):
+        key = r.u8()
+        out[key] = r.u64()
+    return out
+
+
+def _pet_raise_pet(r: "Reader") -> dict:
+    return {
+        "uid": r.u16(),
+        "ger_id": r.u16(),
+        "level": r.u16(),
+        "attrs": _pet_raise_attrs(r),
+        "satiety": r.u16(),
+        "growth": r.u32(),
+        "status": r.u8(),
+        "satiety_end": r.u32(),
+        "feed_count": r.u32(),
+        "quality": r.u8(),
+    }
+
+
+def _pet_raise_reward_info(r: "Reader") -> dict:
+    out = {"coin": r.u32(), "role_exp": r.u32(), "ger_exp": r.u32(),
+           "gold": r.u32(), "reputation": r.u32(), "items": [], "gers": []}
+    for _ in range(r.u16()):
+        out["items"].append((r.u16(), r.u16(), r.u8(), r.u16()))
+    for _ in range(r.u16()):
+        out["gers"].append((r.u16(), r.u16(), r.u16()))
+    return out
+
+
+def pet_raise_info(client: "Client") -> dict:
+    resp = client.call(CMD_PET_RAISE_INFO, b"")
+    assert resp.cmd == SC_PET_RAISE_INFO, hex(resp.cmd)
+    r = Reader(resp.payload)
+    out = {"state": r.u8(), "scene_count": r.u16(), "scenes": []}
+    if out["state"] > 1:
+        for _ in range(out["scene_count"]):
+            scene = {"scene_id": r.u8(), "status": r.u8(), "pets": []}
+            for _ in range(r.u16()):
+                scene["pets"].append(_pet_raise_pet(r))
+            scene["score"] = r.u32()
+            scene["adv_status"] = r.u8()
+            scene["adv_map"] = r.u16()
+            scene["adv_pet"] = r.u16()
+            scene["adv_end"] = r.u32()
+            scene["adv_cost"] = r.u16()
+            scene["adv_free"] = r.u8()
+            out["scenes"].append(scene)
+    out["end_time"] = r.u32()
+    out["evolved"] = r.u16()
+    out["current_scene"] = r.u8()
+    out["current_pet"] = r.u16()
+    out["current_ger"] = r.u16()
+    out["current_quality"] = r.u8()
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def pet_raise_get_pet(client: "Client", scene_id: int,
+                      item_uid: int) -> dict:
+    resp = client.call(CMD_PET_RAISE_GET_PET,
+                       struct.pack(">BQ", scene_id, item_uid))
+    assert resp.cmd == SC_PET_RAISE_GET_PET, hex(resp.cmd)
+    r = Reader(resp.payload)
+    out = {"status": r.u8(), "uid": None, "ger_id": None, "quality": None}
+    if out["status"] == 0:
+        out["uid"] = r.u16()
+        out["ger_id"] = r.u16()
+        out["quality"] = r.u8()
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def pet_raise_free(client: "Client", scene_id: int, pet_uid: int) -> int:
+    resp = client.call(CMD_PET_RAISE_FREE,
+                       struct.pack(">BH", scene_id, pet_uid))
+    assert resp.cmd == SC_PET_RAISE_FREE, hex(resp.cmd)
+    r = Reader(resp.payload)
+    status = r.u8()
+    assert r.pos == len(r.data)
+    return status
+
+
+def pet_raise_feed(client: "Client", item_uid: int, count: int,
+                   scene_id: int, pet_uid: int) -> dict:
+    resp = client.call(CMD_PET_RAISE_FEED,
+                       struct.pack(">QIBH", item_uid, count, scene_id,
+                                   pet_uid))
+    assert resp.cmd == SC_PET_RAISE_FEED, hex(resp.cmd)
+    r = Reader(resp.payload)
+    out = {"pet_uid": r.u16()}
+    out["gains"] = _pet_raise_attrs(r)
+    out["satiety"] = r.u16()
+    out["satiety_end"] = r.u32()
+    out["feed_count"] = r.u32()
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def pet_raise_upgrade_info(client: "Client", scene_id: int,
+                           pet_uid: int) -> dict:
+    resp = client.call(CMD_PET_RAISE_UPGRADE_INFO,
+                       struct.pack(">BH", scene_id, pet_uid))
+    assert resp.cmd == SC_PET_RAISE_UPGRADE_INFO, hex(resp.cmd)
+    r = Reader(resp.payload)
+    out = {"pet_uid": r.u16(), "lists": []}
+    if r.pos < len(r.data):
+        for _ in range(3):
+            out["lists"].append([r.u8() for _ in range(r.u16())])
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def pet_raise_upgrade(client: "Client", scene_id: int,
+                      pet_uid: int) -> dict:
+    resp = client.call(CMD_PET_RAISE_UPGRADE,
+                       struct.pack(">BH", scene_id, pet_uid))
+    assert resp.cmd == SC_PET_RAISE_UPGRADE, hex(resp.cmd)
+    r = Reader(resp.payload)
+    out = {"status": r.u8(), "pet_uid": None, "ger_id": None,
+           "bonus": {}, "attrs": {}, "feed_count": None}
+    if out["status"] == 0:
+        out["pet_uid"] = r.u16()
+        out["ger_id"] = r.u16()
+        out["bonus"] = _pet_raise_attrs(r)
+        out["attrs"] = _pet_raise_attrs(r)
+        out["feed_count"] = r.u32()
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def pet_raise_all_pet(client: "Client") -> dict:
+    resp = client.call(CMD_PET_RAISE_ALL_PET, b"")
+    assert resp.cmd == SC_PET_RAISE_ALL_PET, hex(resp.cmd)
+    r = Reader(resp.payload)
+    out = {"count": r.u16()}
+    out["gers"] = [r.u16() for _ in range(out["count"])]
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def pet_raise_my_pet(client: "Client") -> dict:
+    resp = client.call(CMD_PET_RAISE_MY_PET, b"")
+    assert resp.cmd == SC_PET_RAISE_MY_PET, hex(resp.cmd)
+    r = Reader(resp.payload)
+    out = {"count": r.u16(), "rows": []}
+    for _ in range(out["count"]):
+        out["rows"].append({
+            "ger_id": r.u16(), "obtained_at": r.u32(), "level": r.u16(),
+            "growth": r.u32(), "flag": r.u8(), "value": r.u32(),
+            "item_count": r.u16()})
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def pet_raise_pet_master(client: "Client", param: int = 0) -> dict:
+    resp = client.call(CMD_PET_RAISE_PET_MASTER, struct.pack(">H", param))
+    assert resp.cmd == SC_PET_RAISE_PET_MASTER, hex(resp.cmd)
+    r = Reader(resp.payload)
+    out = {"count": r.u16(), "rows": []}
+    for _ in range(out["count"]):
+        out["rows"].append({"rank": r.u16(), "score": r.u32(),
+                            "name": r.string()})
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def pet_raise_rank(client: "Client", rank_type: int) -> dict:
+    resp = client.call(CMD_PET_RAISE_RANK, struct.pack(">B", rank_type))
+    assert resp.cmd == SC_PET_RAISE_RANK, hex(resp.cmd)
+    r = Reader(resp.payload)
+    out = {"type": r.u8(), "count": r.u16(), "rows": []}
+    for _ in range(out["count"] + 1):
+        out["rows"].append({
+            "rank": r.u16(), "server_id": r.u32(), "name": r.string(),
+            "score16": r.u16(), "score32": r.u32()})
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def pet_raise_adventure(client: "Client", map_id: int, scene_id: int,
+                        pet_uid: int) -> dict:
+    resp = client.call(CMD_PET_RAISE_ADVENTURE,
+                       struct.pack(">HBH", map_id, scene_id, pet_uid))
+    assert resp.cmd == SC_PET_RAISE_ADVENTURE, hex(resp.cmd)
+    r = Reader(resp.payload)
+    out = {"status": r.u8(), "scene_id": None, "end": None, "cost": None,
+           "free": None}
+    if out["status"] == 0:
+        out["scene_id"] = r.u8()
+        out["end"] = r.u32()
+        out["cost"] = r.u16()
+        out["free"] = r.u8()
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def pet_raise_adventure_award(client: "Client", scene_id: int) -> dict:
+    resp = client.call(CMD_PET_RAISE_ADVENTURE_AWARD,
+                       struct.pack(">B", scene_id))
+    assert resp.cmd == SC_PET_RAISE_ADVENTURE_AWARD, hex(resp.cmd)
+    r = Reader(resp.payload)
+    out = {"status": r.u8(), "scene_id": None, "reward": None}
+    if out["status"] == 0:
+        out["scene_id"] = r.u8()
+        out["reward"] = _pet_raise_reward_info(r)
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def pet_raise_end_reward(client: "Client", scene_id: int) -> dict:
+    resp = client.call(CMD_PET_RAISE_END_REWARD, struct.pack(">B", scene_id))
+    assert resp.cmd == SC_PET_RAISE_END_REWARD, hex(resp.cmd)
+    r = Reader(resp.payload)
+    out = {"status": r.u8(), "scene_id": None, "reward": None}
+    if out["status"] == 0:
+        out["scene_id"] = r.u8()
+        out["reward"] = _pet_raise_reward_info(r)
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def pet_raise_unlock_scene(client: "Client", scene_id: int) -> int:
+    resp = client.call(CMD_PET_RAISE_UNLOCK_SCENE, struct.pack(">B", scene_id))
+    assert resp.cmd == SC_PET_RAISE_UNLOCK_SCENE, hex(resp.cmd)
+    r = Reader(resp.payload)
+    status = r.u8()
+    assert r.pos == len(r.data)
+    return status
+
+
+def pet_raise_replace(client: "Client", pet_uid: int) -> int:
+    resp = client.call(CMD_PET_RAISE_REPLACE, struct.pack(">H", pet_uid))
+    assert resp.cmd == SC_PET_RAISE_REPLACE, hex(resp.cmd)
+    r = Reader(resp.payload)
+    status = r.u8()
+    assert r.pos == len(r.data)
+    return status
 
 
 def run(port: int, account: str) -> bool:
@@ -13566,6 +13856,164 @@ def run(port: int, account: str) -> bool:
         f"count={bt_info0['count']} rec_ok={bt_rec_ok} "
         f"7130={bt_7130}")
     bt.close()
+
+    # M54 A2 切片 12 精灵养成 (PM_RaiseManager): all 15 request/response pairs
+    # use explicit non-adjacent ids. A fresh account starts at state 1 with no
+    # scenes attached; get_pet(1,0) hands out the free starter, replace(0)
+    # switches the manager to state 2, and every pet block carries the 5-key
+    # attribute map + satiety/growth/status/timers/quality. Feeding uses the
+    # bag uid (item id in the MVP), 32129 gives growth experience (max level 38
+    # at 80000) and increments feed_count; 20021 evolves to 20022 once level>35,
+    # feed_count>100 and the 体质/智慧 difference<40 are all met.
+    pr = login_extra(account + "pr40")
+    pr_info0 = pet_raise_info(pr)
+    pr_get_free = pet_raise_get_pet(pr, 1, 0)
+    pr_starter_uid = pr_get_free["uid"]
+    pr_starter_ger = pr_get_free["ger_id"]
+    pr_info_wait = pet_raise_info(pr)
+    pr_replace = pet_raise_replace(pr, 0)
+    pr_info1 = pet_raise_info(pr)
+    pr_bad_free = pet_raise_free(pr, 2, pr_starter_uid)
+    pr_bad_get_scene = pet_raise_get_pet(pr, 2, 0)
+    pr_egg_draw = mail_draw(pr, mail_grant(
+        pr, MAIL_BOX, MAIL_TID, "pet raise eggs", 32132, 400))
+    pr_food_draw = mail_draw(pr, mail_grant(
+        pr, MAIL_BOX, MAIL_TID, "pet raise exp food", 32129, 200))
+    drain_pushes(pr)
+    # Replace the starter with a 20021 (conditions are all level/feed/attr-diff
+    # driven) by freeing unlucky egg hatches; the loop is capped well above the
+    # 1/22 geometric mean.
+    pet_uid = pr_starter_uid
+    pet_ger = pr_starter_ger
+    pr_egg_tries = 0
+    if pet_ger != 20021:
+        pr_egg_tries = 1
+        assert pet_raise_free(pr, 1, pet_uid) == 0
+        while pr_egg_tries < 400:
+            hatched = pet_raise_get_pet(pr, 1, 32132)
+            assert hatched["status"] == 0, hatched
+            pet_uid = hatched["uid"]
+            pet_ger = hatched["ger_id"]
+            if pet_ger == 20021:
+                break
+            assert pet_raise_free(pr, 1, pet_uid) == 0
+            pr_egg_tries += 1
+        drain_pushes(pr)
+    pr_feed_bad_item = pet_raise_feed(pr, 999999, 1, 1, pet_uid)
+    pr_feed_bad_pet = pet_raise_feed(pr, 32129, 1, 1, 65535)
+    pr_replace_again = pet_raise_replace(pr, 0)
+    pr_feed1 = pet_raise_feed(pr, 32129, 100, 1, pet_uid)
+    pr_feed2 = pet_raise_feed(pr, 32129, 60, 1, pet_uid)
+    pr_feed_counts = item_counts(pr)
+    pr_info_fed = pet_raise_info(pr)
+    pr_upinfo = pet_raise_upgrade_info(pr, 1, pet_uid)
+    pr_up = pet_raise_upgrade(pr, 1, pet_uid)
+    pr_upinfo_final = pet_raise_upgrade_info(pr, 1, pet_uid)
+    pr_info_final = pet_raise_info(pr)
+    pr_all = pet_raise_all_pet(pr)
+    pr_my = pet_raise_my_pet(pr)
+    pr_master = pet_raise_pet_master(pr, 0)
+    pr_rank = pet_raise_rank(pr, 1)
+    pr_adv_bad_map = pet_raise_adventure(pr, 999, 1, pet_uid)
+    pr_adv_bad_scene = pet_raise_adventure(pr, 1, 2, pet_uid)
+    pr_adv = pet_raise_adventure(pr, 1, 1, pet_uid)
+    pr_info_adv = pet_raise_info(pr)
+    pr_adv_award_early = pet_raise_adventure_award(pr, 1)
+    pr_unlock = pet_raise_unlock_scene(pr, 2)
+    pr_unlock_bad = pet_raise_unlock_scene(pr, 1)
+    pr_end_bad = pet_raise_end_reward(pr, 1)
+    pr_feed_starter_ger = (
+        pr_info0["state"] == 1 and pr_info0["scene_count"] == 0
+        and pr_info0["current_pet"] == 0 and pr_info0["consumed"]
+        and pr_get_free["status"] == 0 and pr_get_free["quality"] == 1
+        and 20011 <= pr_starter_ger <= 30073
+        and pr_get_free["consumed"]
+        and pr_info_wait["state"] == 1
+        and pr_info_wait["current_pet"] == pr_starter_uid
+        and pr_info_wait["scene_count"] == 0 and pr_replace == 0
+        and pr_info1["state"] == 2 and pr_info1["scene_count"] == 1
+        and pr_info1["scenes"][0]["scene_id"] == 1
+        and pr_info1["scenes"][0]["status"] == 1
+        and len(pr_info1["scenes"][0]["pets"]) == 1
+        and pr_info1["scenes"][0]["pets"][0]["uid"] == pr_starter_uid
+        and pr_info1["scenes"][0]["pets"][0]["level"] == 1
+        and pr_info1["scenes"][0]["pets"][0]["growth"] == 0
+        and pr_info1["consumed"]
+        and pr_bad_free == 1 and pr_bad_get_scene["status"] == 1
+        and pr_egg_draw == 1 and pr_food_draw == 1
+        and pet_ger == 20021 and pr_egg_tries < 400
+        and pr_replace_again == 0
+        and pr_feed_bad_item["pet_uid"] == pet_uid
+        and pr_feed_bad_item["satiety"] == 0
+        and pr_feed_bad_item["feed_count"] == 0
+        and pr_feed_bad_pet["feed_count"] == 0
+        and pr_feed1["pet_uid"] == pet_uid and pr_feed1["satiety"] == 200
+        and pr_feed1["satiety_end"] != 0
+        and pr_feed1["feed_count"] == 100 and pr_feed1["consumed"]
+        and pr_feed2["satiety"] == 200
+        and pr_feed2["feed_count"] == 160
+        and pr_feed_counts.get(32129) == (0x2976, 40)
+        and pr_info_fed["consumed"]
+        and pr_info_fed["scenes"][0]["pets"][0]["level"] == 38
+        and pr_info_fed["scenes"][0]["pets"][0]["growth"] == 80000
+        and pr_info_fed["scenes"][0]["pets"][0]["status"] == 3
+        and pr_upinfo["pet_uid"] == pet_uid
+        and pr_upinfo["lists"] == [[], [1, 2, 3], [1, 2, 3]]
+        and pr_upinfo["consumed"]
+        and pr_up["status"] == 0 and pr_up["pet_uid"] == pet_uid
+        and pr_up["ger_id"] == 20022
+        and pr_up["bonus"] == {1: 10, 2: 10, 3: 10, 4: 10, 5: 10}
+        and pr_up["attrs"] == {1: 10, 2: 10, 3: 10, 4: 10, 5: 10}
+        and pr_up["feed_count"] == 160 and pr_up["consumed"]
+        and pr_upinfo_final["pet_uid"] == pet_uid
+        and pr_upinfo_final["lists"] == [] and pr_upinfo_final["consumed"]
+        and pr_info_final["evolved"] == 1
+        and pr_info_final["scenes"][0]["pets"][0]["ger_id"] == 20022
+        and pr_info_final["scenes"][0]["pets"][0]["quality"] == 2
+        and pr_info_final["scenes"][0]["pets"][0]["status"] == 4
+        and pr_info_final["scenes"][0]["pets"][0]["attrs"]
+        == {1: 10, 2: 10, 3: 10, 4: 10, 5: 10}
+        and pr_all == {"count": 1, "gers": [20022], "consumed": True}
+        and pr_my["count"] == 1 and pr_my["consumed"]
+        and pr_my["rows"][0]["ger_id"] == 20022
+        and pr_my["rows"][0]["level"] == 38
+        and pr_my["rows"][0]["growth"] == 80000
+        and pr_my["rows"][0]["flag"] == 0
+        and pr_my["rows"][0]["value"] == 32124
+        and pr_my["rows"][0]["item_count"] == 4
+        and pr_master["count"] == 1 and pr_master["consumed"]
+        and pr_master["rows"][0]["rank"] == 1
+        and pr_master["rows"][0]["score"] == 8000
+        and pr_master["rows"][0]["name"] != ""
+        and pr_rank["type"] == 1 and pr_rank["count"] == 0
+        and len(pr_rank["rows"]) == 1 and pr_rank["consumed"]
+        and pr_adv_bad_map["status"] == 1
+        and pr_adv_bad_scene["status"] == 1
+        and pr_adv["status"] == 0 and pr_adv["scene_id"] == 1
+        and pr_adv["cost"] == 3600 and pr_adv["free"] == 1
+        and pr_adv["end"] > 0 and pr_adv["consumed"]
+        and pr_info_adv["scenes"][0]["adv_status"] == 2
+        and pr_info_adv["scenes"][0]["adv_map"] == 1
+        and pr_info_adv["scenes"][0]["adv_pet"] == pet_uid
+        and pr_info_adv["scenes"][0]["adv_end"] == pr_adv["end"]
+        and pr_adv_award_early["status"] == 1
+        and pr_adv_award_early["consumed"]
+        and pr_unlock == 1 and pr_unlock_bad == 0
+        and pr_end_bad["status"] == 1 and pr_end_bad["consumed"])
+    failures += not step(
+        "M54 精灵养成: info/get_pet/free/feed/upgrade_info/upgrade/all_pet/"
+        "my_pet/pet_master/rank/adventure/unlock/end_reward honor explicit "
+        "ids, 5-key attrs, 32129 growth, 20021->20022 evolution and refusal "
+        "shapes",
+        pr_feed_starter_ger,
+        f"info0={pr_info0} get_free={pr_get_free} wait={pr_info_wait} "
+        f"rep={pr_replace} info1={pr_info1} tries={pr_egg_tries} "
+        f"feed1={pr_feed1} feed2={pr_feed2} up={pr_up} "
+        f"upinfo={pr_upinfo} upinfo_final={pr_upinfo_final} "
+        f"final={pr_info_final} all={pr_all} my={pr_my} master={pr_master} "
+        f"rank={pr_rank} adv={pr_adv} adv_early={pr_adv_award_early} "
+        f"unlock={pr_unlock}/{pr_unlock_bad} end={pr_end_bad}")
+    pr.close()
 
     # B4 飞机升阶/技能 (0x39d3 -> 0x39d4, 0x3a08 -> 0x3a09). The skill rows come
     # from Type-105 unlock items in the bag and the upgrade cost from the current

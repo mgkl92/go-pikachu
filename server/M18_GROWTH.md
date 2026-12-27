@@ -784,6 +784,102 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   level6 exp0 并扣 33110，SIGKILL 保留且重放旧 uid/非 cap 突破拒绝，回拨
   v78 删表迁移重建空表并回 level0；共 518 PASS）。
 
+## 4.15 精灵养成（M54 A2 切片 12）
+
+- 客户端入口：功能 921（精灵养成）→ `PM_LayerRaiseBegin` / `PM_LayerRaiseIncubate`
+  / `PM_LayerRaiseEnd` / `PM_NodeRaise*`，`PM_RaiseManager` 注册 15 组非连续应答：
+  `0x571D→0x5722`、`0x5723→0x5724`、`0x5725→0x5726`、`0x5727→0x5728`、
+  `0x5729→0x572A`、`0x572B→0x572C`、`0x572D→0x572E`、`0x572F→0x5732`、
+  `0x5733→0x5736`、`0x5737→0x5739`、`0x573A→0x573B`、`0x573C→0x573D`、
+  `0x5743→0x5744`、`0x5745→0x5746`、`0x5747→0x5748`；旧客户端在 `+0x16C`
+  累计在途请求计数，服务端必须对每个被接受的请求回包。
+- 配表：解析 `xml/pet/` 的 9 张 TSV（UTF-8 BOM，`utf-8-sig`；含尾行替换字符，
+  数值字段用 `leading_u32` 容错）：`pet_ger` 51 行（22 个基础形态 `%10==1`）、
+  `pet_ger_exp` 2..100 级累计成长（100 级 1021535）、`pet_ger_map` 3 张冒险
+  地图（1 青郁草原/2 堡箭冰原/3 凰滔火山）、`pet_ger_eat` 11 种果实（32118..32127
+  五项属性 +1-3/+3-5、32128/32129 经验 12/25）、`pet_ger_effect` 1 成长获得%
+  /2 饱食度消除时间-%/3..7 属性果实掉落（3→32124 智力、4→32123 力量、
+  5→32125 敏捷、6→32127 速度、7→32126 体质）、`pet_ger_uprank` 29 条进化边与
+  3 条中文条件、`pet_ger_unlock_ground` 4 场地（风默认；林/火/山需 4/8/12 次进化）、
+  `pet_ger_raise_reward` 10 档场景积分奖励、`pet_ger_rank_reward` 5 档排名奖励。
+  Catalog 新增 `PetRaise*Proto` 与 `FindPetRaiseGer/Uprank/Effect/Eat/Ground`、
+  `PetRaiseLevelExp`/`PetRaiseLevelForGrowth`/`PetRaiseRewardForScore` 等查询。
+- 状态模型与持久化：schema v80 新增三张幂等表 `role_pet_raise(role_id, end_time,
+  adv_total, evolved_count, current_scene, current_pet)`、
+  `role_pet_raise_scene(role_id, scene_id, unlocked, status, adv_status, adv_map,
+  adv_pet, adv_end, adv_cost, adv_free)`、
+  `role_pet_raise_pet(role_id, pet_uid, ger_id, level, growth, satiety,
+  satiety_end, feed_count, quality, obtained_at, attr1..attr5, scene_id,
+  scene_slot)`；`LoadPetRaise` 校验 satiety≤200/重复 uid/重复 (scene,slot) 并回填
+  默认 4 场地（场地 1 默认解锁，status/adv_status/adv_free 默认 1），
+  `SavePetRaise` 仅在 dirty 时在 `SaveRole` 同事务内三表 DELETE+INSERT，失败并入
+  OR 链整事务回滚；v79→v80 迁移兼容回拨 fixture。
+- 协议与行为（15 条）：
+  - `0x571D cs_petRaise_info` → `0x5722`：回 `{u8 state, u16 scene_count, blocks,
+    u32 end_time, u16 evolved, u8 current_scene, u16 current_pet, u16 current_ger,
+    u8 current_quality}`；state 1 无场地/2 有场地/3 场景达成终局面板；
+    `PetRaiseWritePetBlock` = `u16 uid,u16 ger_id,u16 level,5×(u8 key,u64 value),
+    u16 satiety,u32 growth,u8 status,u32 satiety_end,u32 feed_count,u8 quality`，
+    `PetRaiseWriteSceneBlock` = `u8 scene_id,u8 status,u16 count,pet blocks,
+    u32 score,u8 adv_status,u16 adv_map,u16 adv_pet,u32 adv_end,u16 adv_cost,
+    u8 adv_free`（仅 state>1 输出场地块）。
+  - `0x5723 cs_petRaise_get_pet`（`{u8 scene,u64 item_uid}`）：`item_uid=0`
+    仅限未拥有精灵时领 1 只随机基础形态（quality1）；否则扣背包 32132（quality
+    1..4）或 32133（quality 3..5）得随机池新精灵，uid 由 `PetRaiseNextUid` 递增，
+    单场 4 只、总上限 80；成功回 `{0, u16 uid, u16 ger_id, u8 quality}`，失败
+    仅 `{u8 status}`。
+  - `0x5725 cs_petRaise_free`（`{u8,u16}`）：放生自己场地内的精灵并回 `{u8 0}`。
+  - `0x5727 cs_petRaise_feed`（`{u64 item_uid,u32 count,u8 scene,u16 pet_uid}`）：
+    校验果实 32118..32129 与数量，按 `pet_ger_eat.FullValue` 累加饱食度/喂养次数；
+    经验果按 `full_value*(exp_only?20:10)` 加成长（32129 每次 500），effect 1 按
+    `(100+min(100,level))%` 放大成长、effect 2 按同百分比缩短饱食度间隔（基础
+    3600s，下限 60s）；属性果从中文 `Desc` 解析 `lohi` 并 roll `low..hi` 加到
+    1..5 属性；成长按 `pet_ger_exp` 反推等级（上限 100），饱食度封顶 200，
+    `satiety_end = now + interval` 仅当饱食度≥100；回 `{u16 uid, u16 gainCount,
+    gainCount×(u8 key,u64 value), u16 satiety,u32 satiety_end,u32 feed_count}`
+    （只有实际增加的非零属性进入 gain 列表，可为空）。
+  - `0x5729 cs_petRaise_upgrade_info`（`{u8 scene,u16 uid}`）→ `0x572A`：
+    `{u16 uid, 3×(u16 count,u8 index...)}` 输出筛选后的可进化任务索引；
+    中文条件解析覆盖精灵等级/训练师等级/时间/喂养次数/天赋点/同时拥有精灵/
+    上阵数量/饱食度区间/冒险时间/属性及属性差值；`0x572B cs_petRaise_upgrade`
+    仅当三项条件全满足且存在上行进化边时进化：五属性各加 `5*min(5,quality+1)`、
+    quality+1、ger_id 换成目标、`evolved_count+1`，回 `{u8 status,u16 uid,u16
+    ger,[5×(u8 key,u64 bonus)],[5×(u8 key,u64 value)],u32 feed_count}`；无上行边
+    时 `PM_NodeRaiseEvolve` 本身拒绝点击。
+  - `0x572D cs_petRaise_all_pet` → `0x572E`（`u16 count + u16 ger_ids`）；
+    `0x572F cs_petRaise_pet_master`（`{u16 map}`）→ `0x5732`（`u16 count +
+    {u16 rank,u32 score,string name}`）；`0x5733 cs_petRaise_my_pet` → `0x5736`
+    （`u16 count + {u16 ger,u32 obtained_at,u16 level,u32 growth,u8 flag,u32
+    value,u16 item_count}`，value 由 effect 3..7 映射属性果实 id）；
+    `0x5737 cs_petRaise_rank`（`{u8 type}`）→ `0x5739`（`u8 type,u16 count,
+    rank rows + self row`）。
+  - `0x573A cs_petRaise_adventure`（`{u16 map,u8 scene,u16 uid}`）→ `0x573B`：
+    放置 1 只精灵冒险，时长 `map_id * 3600` 秒、成本 `min(0xFFFF, duration)`，
+    回 `{u8 status [,u8 scene,u32 end,u16 cost,u8 free]}`；`0x573C
+    cs_petRaise_adventure_award`（`{u8 scene}`）→ `0x573D`：到期按 map_id 发
+    `coin=map_id*1000`、蛋（`min(100,20*map_id)%`，map≥3 用 32133）、effect 果实
+    `1+level/10`、成长 `+map_id*1000`，并累加 `adv_total += map_id*3600`；
+    `0x5743 cs_petRaise_end_reward`（`{u8 scene}`）→ `0x5744`：场景积分
+    `Σ growth/10` 查 `pet_ger_raise_reward` 发奖并清空该场全部精灵、重置场地行；
+    `0x5745 cs_petRaise_unlock_scene`（`{u8 scene}`）→ `0x5746`：按
+    `pet_ger_unlock_ground` 检查已进化次数（4/8/12）后解锁，只只回单字节 `{u8 status}`
+    （0 已解锁/成功，1 失败；客户端 `PM_RaiseManager` 统一按在途计数收包，不读取
+    负载字段，该单字节为服务端状态约定）。
+  - `0x5747 cs_petRaise_replace`（`{u16 uid}`）→ `0x5748`：切换当前展示/出战精灵，
+    回 `{u8 status}`；`0x573F/0x5741/0x5742` 为服务端推送 id（饱食度/精灵更新/
+    场地状态）。
+  - 所有变更 handler 在整份 `Role` 快照下修改，成功 pre-push 道具/货币/背包帧
+    （`PushItems`/`PushItemCounts`/`PushCurrency`）并 `SaveRole`（同事务
+    `SavePetRaise`），失败回滚快照；日志前缀 `[world] pet raise ...`。
+- 验证：`vertical_slice.py` 新增 1 条（新号 `pr40` 依次走 info/get_pet/free/feed/
+  upgrade_info/upgrade/all_pet/my_pet/pet_master/rank/adventure/unlock/end_reward
+  与 replace，实名断言各帧字段、错误状态与背包消耗，共 **550 PASS**）；
+  `persistence_check.py` 新增 phase 133 三条（种子两宠物+喂养 2 次+场景 1 冒险写
+  三表并核对行字段、SIGKILL 保留喂养/属性/冒险状态；SQL 改 evolved_count=4 后
+  0x5745 解锁场景 2 幂等、再次 SIGKILL 保留且重放旧持久字段一致；回拨 v79 删除
+  三表迁移重建空表并重置 info，共 **521 PASS**）；`stub_report --no-log` 当前
+  **380 implemented / 876 stubs**。
+
 ---
 
 ## 5. 缺口（下一刀）

@@ -82,13 +82,16 @@
 | `item_soul_attr` (v77) | `role_id`, `item_id`, `slot` (1..6), `attr_type` (服务端属性 id), `attr_value`；PK `(role_id,item_id,slot)` | M54 A2 切片 7 `cs_soulEquip_extra_z_attr 0x60ED`；Type 115..118 灵源装备词条由 `Role::item_soul_attrs` 六槽数组持有，`WriteItemRecord`/`WriteEquipRecord` 输出，`SaveItemSoulAttrs` 在 `SaveRole` 事务内 DELETE+INSERT 全表，`LoadItemSoulAttrs` 清理非法/无主行并标脏，`ConsumeItem` 归零同步删行；v76→v77 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 129 / v76→v77 fixture |
 | `role_brood` (v78) | `role_id`, `kind` (1 产蛋/2 孵蛋), `slot` (0..7), `parent1_type`, `parent1_quality`, `parent2_type`, `parent2_quality`, `egg_item_id`, `finish_at`, `duration`；PK `(role_id,kind,slot)` | M54 A2 切片 10 `cs_trainerRear_insert 0x41A6` 成功后 `Role::brood_machines` + `brood_machines_dirty` 并 `SaveRole` 同事务 DELETE+INSERT 占用席（空闲席不落行），`SaveBrood` 失败并入 OR 链回滚；`LoadBrood` 校验 kind/slot/quality 并清重复/非法行、按是否清理标脏；`0x41A3/0x41A4` 由状态快照回答；v77→v78 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 131 / v77→v78 fixture |
 | `role_balance_trainer` (v79) | `role_id`, `ger_type`, `position_id` (1..6), `level` (0..100), `exp`；PK `(role_id,ger_type,position_id)` | M54 A2 切片 11 `cs_balancetrainer_levelup 0x54DA` 成功后 `Role::balance_trainer_parts` + `balance_trainer_parts_dirty` 并 `SaveRole` 同事务 DELETE+INSERT（level0/exp0 不落行），`SaveBalanceTrainer` 失败并入 OR 链回滚；`LoadBalanceTrainer` 校验 ger_type/position/level/exp 并清重复/非法行、按是否清理标脏；`0x54D8/0x54D9` 由 `Role::GetBalanceTrainerPart` 快照回答；v78→v79 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 132 / v78→v79 fixture |
+| `role_pet_raise` (v80) | `role_id` PK, `end_time`, `adv_total`, `evolved_count` (已进化次数), `current_scene`, `current_pet` | M54 A2 切片 12 `cs_petRaise_get_pet 0x5723` / `free 0x5725` / `feed 0x5727` / `upgrade 0x572B` / `adventure 0x573A` / `adventure_award 0x573C` / `end_reward 0x5743` / `unlock_scene 0x5745` / `replace 0x5747` 后改 `Role::pet_raise_*` 并 `pet_raise_dirty=true`，`SavePetRaise` 在 `SaveRole` 同事务三表 DELETE+INSERT；`LoadPetRaise` 校验 satiety≤200、重复 uid、重复 `(scene_id,scene_slot)` 并补 `EnsurePetRaiseDefaults()`，按是否清理标脏；`0x571D/0x5722` 读回；v79→v80 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 133 / v79→v80 fixture |
+| `role_pet_raise_scene` (v80) | `role_id`, `scene_id` (1..4), `unlocked`, `status`, `adv_status`, `adv_map`, `adv_pet`, `adv_end`, `adv_cost`, `adv_free`；PK `(role_id,scene_id)` | M54 A2 切片 12 场景四行（场地 1 默认解锁，状态默认 1）；冒险按 `map_id*3600` 秒写入 `adv_end/adv_cost/adv_map/adv_pet`（`adv_status` 1 空闲/2 冒险中），`unlock_scene 0x5745` 按 `pet_ger_unlock_ground` 进化门槛置 `unlocked=1`，`end_reward 0x5743` 清空场景精灵并重置场地；与 `role_pet_raise` 同事务保存 | 阶段 133 / v79→v80 fixture |
+| `role_pet_raise_pet` (v80) | `role_id`, `pet_uid` (u16 递增), `ger_id`, `level` (1..100), `growth`, `satiety` (0..200), `satiety_end`, `feed_count`, `quality` (1..5), `obtained_at`, `attr1..attr5`, `scene_id`, `scene_slot`；PK `(role_id,pet_uid)` | M54 A2 切片 12 每场 4 槽、总计上限 80；`get_pet 0x5723` 从 32132/32133 蛋或空手领 1 只基础形态并递增 uid；`feed 0x5727` 写成长/等级/饱食度/喂养次数/五属性；`upgrade 0x572B` 换 `ger_id`/品质并加五属性；`free 0x5725` 删除；冒险与终局奖励读取/清空；与 `role_pet_raise` 同事务保存 | 阶段 133 / v79→v80 fixture |
 | `role`.**daily_reward_claimed_day / daily_reward_generic_id / daily_reward_title_mask** (v69) | 上次 type2 领取的本地 YYYYMMDD、上次领取的 `reward_daily` 行号（0/1..90，30→31、90→31 循环）与 `reward_title` 0..9 领取位图；默认 0 | M41 切片 24 `cs_daily_draw 0x2AFD`（type 1 title / type 2 daily）成功后置字段 + `daily_reward_dirty` 并 `SaveRole`；`LoadRoleBy*` 读回；`cs_daily_get_list 0x2AF9` 只读推导下一条/已领；v68→v69 条件 ADD COLUMN（检查 `PRAGMA table_info(role)`，兼容 v36 回拨 fixture） | 阶段 110 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（至 phase 132，**518 条断言**，含
+验收脚本：`python3 tools/persistence_check.py`（至 phase 133，**521 条断言**，含
 v60→v61 `role_homeboss`、v61→v62 `item_level`、v62→v63 `item_enchant`、
 v63→v64 `item_up_star`、v64→v65 `item_rank`、v65→v66 `item_legend`、
-v66→v67 `item_exp`、v67→v68 `item_rank_over_tim`、v68→v69 `role.daily_reward_*`、v69→v70 `item_z_attr`/`item_z_refine`、v70→v71 `item_formation_attr`/`item_formation_refine`、v71→v72 `ger.enormous_*`、v72→v73 `item_alpha_diamond`、v73→v74 `item_alpha_rank`、v74→v75 `item_alpha_soul`、v75→v76 `ger_crystal`、v76→v77 `item_soul_attr`、v77→v78 `role_brood`、v78→v79 `role_balance_trainer` 迁移，M41 单次/一键/精灵一键/
+v66→v67 `item_exp`、v67→v68 `item_rank_over_tim`、v68→v69 `role.daily_reward_*`、v69→v70 `item_z_attr`/`item_z_refine`、v70→v71 `item_formation_attr`/`item_formation_refine`、v71→v72 `ger.enormous_*`、v72→v73 `item_alpha_diamond`、v73→v74 `item_alpha_rank`、v74→v75 `item_alpha_soul`、v75→v76 `ger_crystal`、v76→v77 `item_soul_attr`、v77→v78 `role_brood`、v78→v79 `role_balance_trainer`、v79→v80 `role_pet_raise*` 迁移，M41 单次/一键/精灵一键/
 装备附魔/粉色升星/装备升品/传奇锻造/完美精炼/传奇锻造进阶/神赐锻造/符文精炼升品/
 符文传奇锻造/粉色装备升品与 SIGKILL；phase 96 断言
 costtype 1/2/5 材料组扣除、legend 1..5 与 SIGKILL；phase 97 断言
@@ -216,6 +219,16 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > 61 只→level5 exp0 且 RewardInfo 显示 33110、删 61 行；空材料突破扣 33110 →
 > level6 exp0 并删行；SIGKILL 保留且重放旧 uid/非 cap 突破拒绝；回拨 v78 删表
 > 迁移重建空表并回 level0；断言共 **518 条**；schema v79。
+> M54 A2 切片 12 的 `0x571D..0x5747 cs_petRaise_*` 15 条将 schema 升至 v80，新增
+> 幂等 `role_pet_raise` / `role_pet_raise_scene` / `role_pet_raise_pet` 三表，新增
+> phase 133 三条：info 初始 state1；空手领 uid1→产蛋 32132 领 uid2、喂养 2 次
+> 32129（satiety 50/feed_count 2/level 5/growth 1000）后 `replace` uid2 并对场景 1
+> 发 `0x573A` 冒险，DB 三表逐字段核对（场地 4 行、两宠、adv_status 2/adv_end/成本
+> 3600）；SIGKILL 后 `0x571D` 场景块含两宠属性/喂养/冒险完全一致，SQL 置
+> `evolved_count=4` 后 `0x5745` 解锁场景 2 回 0、重放仍回 0，再次 SIGKILL 场景 2
+> 解锁与两宠/冒险保留、DB meta `(4,1,2)` 且场地行 `(1,1,1),(2,1,1),(3,0,1),(4,0,1)`；
+> 回拨 v79 删三表迁移重建空表、info 回 `state1/scene0/evolved0` 且角色保留；断言共
+> **521 条**；schema v80。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |
