@@ -161,6 +161,9 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x5B09: return 0x5B0A;  // cs_plane_item_equip -> sc_plane_item_equip (sc_item_equip layout)
     case 0x5B0B: return 0x5B0C;  // cs_plane_equip_info -> sc_plane_equip_info
     case 0x5B0D: return 0x5B0E;  // cs_plane_equip_compose_batch -> sc_plane_equip_compose_batch
+    // 精灵二转升星 (PM_NodeGerRankUpNewPanel): cs_ger_second_up_rank answers
+    // with sc_ger_second_up_rank 0x28F9 (TK_GerManager::onServerMsgRecv).
+    case 0x28F8: return 0x28F9;  // cs_ger_second_up_rank -> sc_ger_second_up_rank
     // 专属装备 (PM_ExcluEquipManager): flag 0x27a0 -> 0x27a1 and level-up
     // 0x2985 -> 0x2986 both keep request+1; listed explicitly so the client's
     // request/response pairs cannot drift.

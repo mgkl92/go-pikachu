@@ -25,6 +25,9 @@ struct GerProto {
   bool is_mirage = false;
   uint8_t born_medal_slot = 0;
   uint8_t star = 0;
+  // `general.spconst` selects the client's `TK_GerSpCostTemplete` row; 7001 /
+  // 7002 / 7003 are the three 二转升星 (`ger_rank_second`) cost families.
+  uint16_t spconst = 0;
   // `supergeneral.super_star` (0/1/2; 0 for regular `general` rows), the
   // GerTemplete "sub star" that selects awake unlock and consume tables.
   uint8_t sub_star = 0;
@@ -56,6 +59,14 @@ struct GerProto {
     if (slot == 100) return skill_ids[12];
     return 0;
   }
+};
+
+// One non-transmigration segment of `xml/ger_rank_second` (quality 20..23 /
+// 25..28) for one `spconst` family. `coin` is deducted from role gold and
+// `food_count` same-star, non-light, quality-0 bodies are consumed.
+struct GerSecondRankCostProto {
+  uint32_t coin = 0;
+  uint32_t food_count = 0;
 };
 
 // One row of `xml/skill/skill` (1483 rows in v9.7.1). `damage_type` follows
@@ -1199,6 +1210,8 @@ class Catalog {
   bool LoadFrom(const std::string& decoded_dir);
 
   [[nodiscard]] const GerProto* FindGer(uint32_t type_id) const;
+  [[nodiscard]] const GerSecondRankCostProto* FindGerSecondRankCost(
+      uint16_t spconst, uint8_t quality) const;
   [[nodiscard]] const SkillProto* FindSkill(uint16_t id) const;
   [[nodiscard]] const std::unordered_map<uint16_t, SkillProto>& skills() const {
     return skills_;
@@ -2359,6 +2372,8 @@ class Catalog {
   std::unordered_map<uint32_t, DecomposeBookProto> decompose_book_;
   std::array<std::array<double, 8>, 5> equip_decompose_exp_{};
   std::vector<uint32_t> decompose_grade_thresholds_;
+  std::unordered_map<uint16_t, std::array<GerSecondRankCostProto, 8>>
+      ger_second_rank_costs_;
   std::unordered_map<uint32_t, GerProto> super_gers_;
   std::unordered_map<uint32_t, GerProto> mirage_gers_;
   std::vector<CombineRecipeProto> combine_recipes_;

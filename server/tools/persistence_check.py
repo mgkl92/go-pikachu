@@ -618,6 +618,8 @@ class Server:
 CMD_GER_INFO = 0x28A1
 CMD_GER_EAT = 0x28B6
 CMD_GER_UP_RANK = 0x28B8
+CMD_GER_SECOND_UP_RANK = 0x28F8
+SC_GER_SECOND_UP_RANK = 0x28F9
 # 资质: upgrade 0x2900 -> 0x2901, preview 0x2902 -> 0x2903.
 CMD_ROLE_CAN_TRANSMIGRATION = 0x27B7
 CMD_ROLE_DO_TRANSMIGRATION = 0x27B5
@@ -17139,6 +17141,244 @@ def main() -> int:
             f"count={ae122_mig_count} items={ae122_mig_items} "
             f"rows={ae122_mig_rows}/{ae122_mig_done}")
         ae122_mig.close()
+
+        print("phase 123: M18 精灵二转升星 (0x28F8/0x28F9, schema v75)")
+        ae123_acct = account + "gr123"
+        ae123 = login(args.port, ae123_acct)
+        ae123_role = role_snapshot(ae123)["uid"]
+        con = sqlite3.connect(args.db)
+        ae123_target_a = con.execute(
+            "SELECT id FROM ger WHERE role_id=? ORDER BY id LIMIT 1",
+            (ae123_role,)).fetchone()[0]
+        con.close()
+        ae123.close()
+        server.stop()
+        # Seed quality-20/24/25/28 targets, eligible quality-0 bodies and
+        # rejection fodder straight into the DB; phase 123 then checks both
+        # the live and post-restart persistence of the handler's writes.
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET gold=? WHERE id=?",
+                    (20_000_000, ae123_role))
+        con.execute(
+            "UPDATE ger SET type_id=?, star=?, level=1, exp=0 WHERE id=?",
+            (7010, 20, ae123_target_a))
+
+        def ae123_add(ger_type: int, star: int) -> int:
+            cur = con.execute(
+                "INSERT INTO ger(role_id,type_id,star,level,exp) "
+                "VALUES(?,?,?,1,0)", (ae123_role, ger_type, star))
+            return cur.lastrowid
+
+        ae123_target_b = ae123_add(20701, 25)   # spconst=7001
+        ae123_target_c = ae123_add(7020, 24)    # transmigration segment
+        ae123_target_d = ae123_add(7011, 20)    # spconst=0, no cost row
+        ae123_target_low = ae123_add(5020, 5)
+        ae123_food_high = ae123_add(7011, 5)
+        ae123_food_light = ae123_add(27010, 0)
+        ae123_food_star6 = ae123_add(6010, 0)
+        ae123_foods = [ae123_add(7011, 0) for _ in range(12)]
+        con.commit()
+        con.close()
+        server.start()
+        ae123 = login(args.port, ae123_acct)
+
+        def ae123_send(cli: "Client", target: int, foods: list[int]):
+            payload = (struct.pack(">QH", target, len(foods)) +
+                       b"".join(struct.pack(">Q", uid) for uid in foods))
+            reply = cli.call(CMD_GER_SECOND_UP_RANK, payload)
+            r = Reader(reply.payload)
+            status = r.u8()
+            uid = r.u64() if status == 1 else None
+            return reply.cmd, status, uid, r.pos == len(r.data)
+
+        def ae123_deletes(cli: "Client") -> list[int]:
+            cli.call(CMD_VERSION)
+            out: list[int] = []
+            for push in cli.pushes:
+                if push.cmd != 0x28BE:
+                    continue
+                r = Reader(push.payload)
+                out.extend(r.u64() for _ in range(r.u16()))
+                assert r.pos == len(r.data), "0x28be trailing bytes"
+            cli.pushes.clear()
+            return out
+
+        drain_pushes(ae123)
+        ae123_short = ae123_send(
+            ae123, ae123_target_a, ae123_foods[:2])
+        ae123_short_gold = read_gold(ae123)
+        ae123_short_recs = {rec["ger_id"]: rec
+                            for rec in ger_records(ae123)}
+        ae123_short_del = ae123_deletes(ae123)
+        failures += not step(
+            "cs_ger_second_up_rank rejects a valid 7010 quality-20 request "
+            "when 20M gold cannot pay the 30M cost and leaves state untouched",
+            ae123_short == (
+                SC_GER_SECOND_UP_RANK, 2, None, True)
+            and ae123_short_gold == 20_000_000
+            and ae123_short_recs.get(ae123_target_a, {}).get("star") == 20
+            and all(uid in ae123_short_recs for uid in ae123_foods[:2])
+            and ae123_short_del == [],
+            f"reply={ae123_short} gold={ae123_short_gold} "
+            f"del={ae123_short_del}")
+        ae123.close()
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET gold=? WHERE id=?",
+                    (200_000_000, ae123_role))
+        con.commit()
+        con.close()
+        server.start()
+        ae123 = login(args.port, ae123_acct)
+        drain_pushes(ae123)
+
+        ae123_f0, ae123_f1 = ae123_foods[0], ae123_foods[1]
+        reject_cases = [
+            (9999, [ae123_f0, ae123_f1]),
+            (ae123_target_low, [ae123_f0, ae123_f1]),
+            (ae123_target_c, [ae123_f0, ae123_f1]),
+            (ae123_target_d, [ae123_f0, ae123_f1]),
+            (ae123_target_a, []),
+            (ae123_target_a, [ae123_f0]),
+            (ae123_target_a, ae123_foods[:3]),
+            (ae123_target_a, [ae123_f0, ae123_food_high]),
+            (ae123_target_a, [ae123_f0, ae123_food_light]),
+            (ae123_target_a, [ae123_f0, ae123_food_star6]),
+            (ae123_target_a, [ae123_f0, ae123_f0]),
+            (ae123_target_a, [ae123_f0, ae123_target_a]),
+            (ae123_target_a, [ae123_f0, 9999]),
+        ]
+        ae123_rejects = [ae123_send(ae123, target, foods)
+                         for target, foods in reject_cases]
+        ae123_reject_del = ae123_deletes(ae123)
+        ae123_reject_recs = {rec["ger_id"]: rec
+                             for rec in ger_records(ae123)}
+        ae123_reject_gold = read_gold(ae123)
+        failures += not step(
+            "0x28f8 rejects unknown/low/q24/spconst-0 targets, empty/short/"
+            "long food lists, quality/light/wrong-star/duplicate/self/missing "
+            "food with status 2 and no delete or gold change",
+            ae123_rejects == [
+                (SC_GER_SECOND_UP_RANK, 2, None, True)
+                for _ in reject_cases]
+            and ae123_reject_del == []
+            and ae123_reject_gold == 200_000_000
+            and ae123_reject_recs.get(ae123_target_a, {}).get("star") == 20
+            and ae123_reject_recs.get(ae123_target_b, {}).get("star") == 25
+            and ae123_reject_recs.get(ae123_target_c, {}).get("star") == 24
+            and ae123_reject_recs.get(ae123_target_d, {}).get("star") == 20
+            and ae123_reject_recs.get(ae123_target_low, {}).get("star") == 5
+            and all(uid in ae123_reject_recs for uid in ae123_foods),
+            f"rejects={len(ae123_rejects)} del={ae123_reject_del} "
+            f"gold={ae123_reject_gold}")
+
+        ae123.pushes.clear()
+        ae123_ok_a = ae123_send(ae123, ae123_target_a, ae123_foods[:2])
+        ae123_del_a = ae123_deletes(ae123)
+        ae123_gold_a = read_gold(ae123)
+        ae123_recs_a = {rec["ger_id"]: rec for rec in ger_records(ae123)}
+        con = sqlite3.connect(args.db)
+        ae123_db_a = con.execute(
+            "SELECT id,star FROM ger WHERE role_id=? AND id IN (?,?,?,?,?) "
+            "ORDER BY id",
+            (ae123_role, ae123_target_a, ae123_f0, ae123_f1,
+             ae123_food_high, ae123_food_light)).fetchall()
+        ae123_gold_db_a = con.execute(
+            "SELECT gold FROM role WHERE id=?", (ae123_role,)).fetchone()[0]
+        ae123_db_count_a = con.execute(
+            "SELECT COUNT(*) FROM ger WHERE role_id=?",
+            (ae123_role,)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "0x28f8 merges 7010 q20->21 with two 7011 bodies and 30M gold, "
+            "pushes both 0x28be deletions + currency, and persists star/gold/"
+            "row deletion under schema v75",
+            ae123_ok_a == (SC_GER_SECOND_UP_RANK, 1, ae123_target_a, True)
+            and ae123_del_a == [ae123_f0, ae123_f1]
+            and ae123_gold_a == 170_000_000
+            and ae123_recs_a.get(ae123_target_a, {}).get("star") == 21
+            and ae123_f0 not in ae123_recs_a
+            and ae123_f1 not in ae123_recs_a
+            and ae123_recs_a.get(ae123_target_b, {}).get("star") == 25
+            and ae123_recs_a.get(ae123_target_c, {}).get("star") == 24
+            and ae123_recs_a.get(ae123_target_d, {}).get("star") == 20
+            and ae123_db_a == [
+                (ae123_target_a, 21), (ae123_food_high, 5),
+                (ae123_food_light, 0)]
+            and ae123_gold_db_a == 170_000_000
+            and ae123_db_count_a == 18,
+            f"reply={ae123_ok_a} del={ae123_del_a} gold={ae123_gold_a} "
+            f"db={ae123_db_a}/{ae123_gold_db_a}/{ae123_db_count_a}")
+
+        ae123_b_foods = ae123_foods[2:6]
+        ae123.pushes.clear()
+        ae123_ok_b = ae123_send(ae123, ae123_target_b, ae123_b_foods)
+        ae123_del_b = ae123_deletes(ae123)
+        ae123_gold_b = read_gold(ae123)
+        ae123_recs_b = {rec["ger_id"]: rec for rec in ger_records(ae123)}
+        con = sqlite3.connect(args.db)
+        ae123_db_b = con.execute(
+            "SELECT id,star FROM ger WHERE role_id=? AND id IN (?,?,?) "
+            "ORDER BY id",
+            (ae123_role, ae123_target_a, ae123_target_b,
+             ae123_b_foods[0])).fetchall()
+        ae123_gold_db_b = con.execute(
+            "SELECT gold FROM role WHERE id=?", (ae123_role,)).fetchone()[0]
+        ae123_db_count_b = con.execute(
+            "SELECT COUNT(*) FROM ger WHERE role_id=?",
+            (ae123_role,)).fetchone()[0]
+        ae123_version_b = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "a second 20701 q25->26 request selects spconst=7001, consumes "
+            "four bodies and 48M gold, and leaves 122M + 14 ger rows",
+            ae123_ok_b == (SC_GER_SECOND_UP_RANK, 1, ae123_target_b, True)
+            and ae123_del_b == ae123_b_foods
+            and ae123_gold_b == 122_000_000
+            and ae123_recs_b.get(ae123_target_a, {}).get("star") == 21
+            and ae123_recs_b.get(ae123_target_b, {}).get("star") == 26
+            and all(uid not in ae123_recs_b for uid in ae123_b_foods)
+            and ae123_db_b == [
+                (ae123_target_a, 21), (ae123_target_b, 26)]
+            and ae123_gold_db_b == 122_000_000
+            and ae123_db_count_b == 14
+            and ae123_version_b == SCHEMA_VERSION,
+            f"reply={ae123_ok_b} del={ae123_del_b} gold={ae123_gold_b} "
+            f"db={ae123_db_b}/{ae123_gold_db_b}/{ae123_db_count_b} "
+            f"version={ae123_version_b}")
+
+        ae123.close()
+        server.kill()
+        server.start()
+        ae123 = login(args.port, ae123_acct)
+        ae123_reload_gold = read_gold(ae123)
+        ae123_reload_recs = {rec["ger_id"]: rec
+                             for rec in ger_records(ae123)}
+        drain_pushes(ae123)
+        ae123_replay = ae123_send(ae123, ae123_target_b, [])
+        ae123_replay_del = ae123_deletes(ae123)
+        ae123_reload_gold2 = read_gold(ae123)
+        failures += not step(
+            "after SIGKILL both planted stars, 122M gold and all deleted "
+            "food rows survive; an empty-body replay still rejects without "
+            "spending or deleting",
+            ae123_reload_gold == 122_000_000
+            and ae123_reload_recs.get(ae123_target_a, {}).get("star") == 21
+            and ae123_reload_recs.get(ae123_target_b, {}).get("star") == 26
+            and ae123_reload_recs.get(ae123_target_c, {}).get("star") == 24
+            and ae123_reload_recs.get(ae123_target_d, {}).get("star") == 20
+            and all(uid not in ae123_reload_recs
+                    for uid in ae123_foods[:6])
+            and all(uid in ae123_reload_recs
+                    for uid in ae123_foods[6:])
+            and ae123_replay == (
+                SC_GER_SECOND_UP_RANK, 2, None, True)
+            and ae123_replay_del == []
+            and ae123_reload_gold2 == 122_000_000,
+            f"gold={ae123_reload_gold}/{ae123_reload_gold2} "
+            f"replay={ae123_replay} del={ae123_replay_del}")
+        ae123.close()
 
     finally:
         server.stop()

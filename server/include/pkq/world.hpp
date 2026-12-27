@@ -407,6 +407,18 @@ inline constexpr uint16_t kCmdGerEat = 0x28B6;
 // removeGerByUID(material) and then re-requests cs_ger_detail for the kept uid.
 inline constexpr uint16_t kCmdGerUpRank = 0x28B8;
 
+// cs_ger_second_up_rank (0x28f8) is the 二转升星 button for spirits at quality
+// 20..28 other than the transmigration segment 24. TK_GerManager::
+// cs_ger_second_up_rank writes {u64 gerUID, u16 foodCount, foodCount x u64
+// foodUID}; PM_NodeGerRankUpNewPanel fills the food list with non-light
+// same-star quality-0 bodies and pays the `ger_rank_second` row selected by the
+// template's `spconst` (7001/7002/7003) and the target's current quality.
+// sc_ger_second_up_rank (0x28f9) is {u8 status, u64 gerUID} on status 1 and
+// just {u8 status} on failure.
+inline constexpr uint16_t kCmdGerSecondUpRank = 0x28F8;
+inline constexpr uint8_t kGerSecondUpRankOk = 1;
+inline constexpr uint8_t kGerSecondUpRankFailed = 2;
+
 // 觉醒 (M46f phase 2): four client commands from TK_GerManager. Each reply is
 // {u8 status, ...} where status 1 means success.
 //   cs_awake_ger 0x5079 {u64 gerUID, u8 slot} -> sc_awake_ger 0x507A
@@ -3639,6 +3651,7 @@ class World {
   void OnRoleDoTransmigration(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerEat(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerSecondUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialSelect(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialClear(SessionState* session, SerBuffer* in, SerBuffer* out);

@@ -413,6 +413,8 @@ CMD_GER_INTELLIGENCE_PREVIEW = 0x2902
 # 批 0 成长确认：升级 0x28B6 -> 0x28B7、升星 0x28B8 -> 0x28B9.
 CMD_GER_EAT = 0x28B6
 CMD_GER_UP_RANK = 0x28B8
+# 二转升星 (M18): 0x28F8 -> 0x28F9 {u8 status, [u64 gerUID] on status 1}.
+CMD_GER_SECOND_UP_RANK = 0x28F8
 # 资质确认 0x2900 -> 0x2901 {u8 status, [u64 uid, u8 lv, u64 exp]}
 CMD_GER_UP_INTELLIGENCE = 0x2900
 # 转生: conditions 0x27B7 -> 0x27B8 (7 x u32), confirm 0x27B5 -> 0x27B6 (u32).
@@ -8055,6 +8057,26 @@ def run(port: int, account: str) -> bool:
         up_status == 2 and up_uid == ger_uid and up_material == 0
         and r.pos == len(r.data),
         f"status={up_status} uid={up_uid} material={up_material}")
+
+    # 26b. 二转升星 0x28F8 -> 0x28F9 {u8 status, [u64 gerUID] on success}. The
+    # starter is only quality 5, so the fresh-save slice can only exercise the
+    # rejected branches; the persisted success/rollback paths are in
+    # persistence_check.py phase 123.
+    second_bad = []
+    for payload in (
+        struct.pack(">QH", ger_uid, 0),
+        struct.pack(">QH", 9999, 1) + struct.pack(">Q", ger_uid),
+        struct.pack(">QH", ger_uid, 1) + struct.pack(">Q", ger_uid),
+        struct.pack(">Q", ger_uid),
+    ):
+        reply = client.call(CMD_GER_SECOND_UP_RANK, payload)
+        rr = Reader(reply.payload)
+        second_bad.append((reply.cmd, rr.u8(), rr.pos == len(rr.data)))
+    failures += not step(
+        "cs_ger_second_up_rank 0x28f8/0x28f9 rejects quality<20, unknown "
+        "uids, self-food and truncated payloads with status 2 and no tail",
+        second_bad == [(0x28F9, 2, True)] * 4,
+        f"responses={second_bad}")
 
     # 27. 宝典 (M20, PM_GerHandBookManager). The window is client-side: its eight
     # tabs are built from xml/ger_handbook by initConfig @0x13cdf94, so 0x5AA3 only

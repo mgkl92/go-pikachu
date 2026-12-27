@@ -2213,6 +2213,7 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdRoleDoTransmigration: OnRoleDoTransmigration(session, in, out); break;
     case kCmdGerEat: OnGerEat(session, in, out); break;
     case kCmdGerUpRank: OnGerUpRank(session, in, out); break;
+    case kCmdGerSecondUpRank: OnGerSecondUpRank(session, in, out); break;
     case kCmdAwakeGer: OnAwakeGer(session, in, out); break;
     case kCmdAwakeRecastGer: OnAwakeRecastGer(session, in, out); break;
     case kCmdAwakeExchangeSkill: OnAwakeExchangeSkill(session, in, out); break;
@@ -4278,6 +4279,104 @@ void World::OnGerUpRank(SessionState* session, SerBuffer* in, SerBuffer* out) {
               static_cast<unsigned long long>(ger_uid),
               static_cast<unsigned long long>(material_uid), status,
               ger == nullptr ? 0 : ger->star);
+}
+
+void World::OnGerSecondUpRank(SessionState* session, SerBuffer* in,
+                              SerBuffer* out) {
+  // cs_ger_second_up_rank (0x28f8) {u64 gerUID, u16 foodCount, foodCount x u64
+  // foodUID} -> sc_ger_second_up_rank (0x28f9) {u8 status, u64 gerUID} on
+  // success, {u8 status} otherwise. Quality 20..23 and 25..28 use the
+  // `ger_rank_second` segment selected by `spconst` and `star - 20`/`star - 21`;
+  // quality 24 is the separate cs_ger_second_transmigration exchange.
+  uint64_t ger_uid = 0;
+  uint16_t food_count = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU64(&ger_uid) || !in->ReadU16(&food_count) ||
+      food_count > 64 || role == nullptr || catalog_ == nullptr ||
+      repository_ == nullptr) {
+    out->WriteU8(kGerSecondUpRankFailed);
+    return;
+  }
+  std::vector<uint64_t> food_uids;
+  food_uids.reserve(food_count);
+  for (uint16_t i = 0; i < food_count; ++i) {
+    uint64_t uid = 0;
+    if (!in->ReadU64(&uid)) {
+      out->WriteU8(kGerSecondUpRankFailed);
+      return;
+    }
+    food_uids.push_back(uid);
+  }
+
+  Ger* target = FindGerById(role, ger_uid);
+  const GerProto* target_proto =
+      target == nullptr ? nullptr : catalog_->FindGer(target->type_id);
+  const GerSecondRankCostProto* cost = nullptr;
+  if (target_proto != nullptr && target_proto->sub_star == 0) {
+    cost = catalog_->FindGerSecondRankCost(target_proto->spconst, target->star);
+  }
+  bool valid = cost != nullptr && target != nullptr &&
+               cost->coin != 0 && cost->food_count == food_uids.size() &&
+               role->gold >= static_cast<int64_t>(cost->coin);
+  std::unordered_set<uint64_t> seen;
+  if (valid) {
+    for (uint64_t uid : food_uids) {
+      if (uid == 0 || uid == ger_uid || !seen.insert(uid).second) {
+        valid = false;
+        break;
+      }
+      if (std::find(role->formation.begin(), role->formation.end(),
+                    static_cast<int64_t>(uid)) != role->formation.end()) {
+        valid = false;
+        break;
+      }
+      const Ger* food = FindGerById(role, uid);
+      const GerProto* food_proto =
+          food == nullptr ? nullptr : catalog_->FindGer(food->type_id);
+      if (food == nullptr || food_proto == nullptr || food->star != 0 ||
+          food_proto->star != target_proto->star || food_proto->sub_star != 0 ||
+          food_proto->is_light || food_proto->is_divine ||
+          food_proto->is_mirage) {
+        valid = false;
+        break;
+      }
+    }
+  }
+  if (!valid) {
+    out->WriteU8(kGerSecondUpRankFailed);
+    return;
+  }
+
+  const uint8_t new_star = static_cast<uint8_t>(target->star + 1);
+  const int64_t old_gold = role->gold;
+  const std::vector<Ger> old_gers = role->gers;
+  role->gold -= static_cast<int64_t>(cost->coin);
+  target->star = new_star;
+  role->gers.erase(
+      std::remove_if(role->gers.begin(), role->gers.end(),
+                     [&food_uids](const Ger& ger) {
+                       return std::find(food_uids.begin(), food_uids.end(),
+                                        static_cast<uint64_t>(ger.id)) !=
+                              food_uids.end();
+                     }),
+      role->gers.end());
+  if (!repository_->SaveRole(*role)) {
+    role->gold = old_gold;
+    role->gers = old_gers;
+    out->WriteU8(kGerSecondUpRankFailed);
+    return;
+  }
+  PushCurrency(session);
+  for (uint64_t uid : food_uids) PushGerRemoved(session, uid);
+  PushAchievementChange(session, {kTaskConditionFightPower});
+  out->WriteU8(kGerSecondUpRankOk);
+  out->WriteU64(ger_uid);
+  std::printf("[world] ger second_up_rank role=%lld uid=%llu foods=%zu "
+              "status=1 star=%u gold=%lld\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid), food_uids.size(),
+              static_cast<unsigned>(new_star),
+              static_cast<long long>(role->gold));
 }
 
 void World::OnGerUpIntelligence(SessionState* session, SerBuffer* in, SerBuffer* out) {

@@ -294,6 +294,7 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     if (proto.type_id == 0) continue;
     if (const std::string* name = row.Get("gername")) proto.name = *name;
     proto.star = static_cast<uint8_t>(ToU32(row.Get("gestar")));
+    proto.spconst = static_cast<uint16_t>(ToU32(row.Get("spconst")));
     proto.is_light = ToU32(row.Get("islight")) != 0;
     proto.enchant_type = static_cast<uint8_t>(ToU32(row.Get("enchantType")));
     proto.attack = ToU32(row.Get("gerAttack"));
@@ -1303,6 +1304,49 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       }
       const uint32_t id = static_cast<uint32_t>(std::strtoul(row[0].c_str(), nullptr, 10));
       if (id != 0) role_head_frames_.push_back(id);
+    }
+  }
+
+  // 精灵二转升星 cost (xml/ger_rank_second): <types><type id="7001|7002|7003">
+  // holds one <item quility="..." coin="..." gerconstnum="..."/> per segment.
+  // Quality 24 is absent: it routes to cs_ger_second_transmigration instead.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/ger_rank_second");
+    size_t type_pos = 0;
+    while ((type_pos = text.find("<type", type_pos)) != std::string::npos) {
+      const size_t after = type_pos + 5;
+      if (after < text.size() && text[after] != ' ' && text[after] != '\t' &&
+          text[after] != '\r' && text[after] != '\n' && text[after] != '>') {
+        type_pos = after;
+        continue;
+      }
+      const size_t open_end = text.find('>', type_pos);
+      if (open_end == std::string::npos) break;
+      const std::string_view open_tag(text.data() + type_pos,
+                                      open_end + 1 - type_pos);
+      size_t close = text.find("</type>", open_end + 1);
+      if (close == std::string::npos) close = text.size();
+      const std::string_view block(text.data() + type_pos, close - type_pos);
+      type_pos = close + 7;
+      const std::vector<XmlRow> type_rows = ParseXmlRows(open_tag, "type");
+      if (type_rows.empty()) continue;
+      const uint32_t spconst = ToU32(type_rows.front().Get("id"));
+      if (spconst != 7001 && spconst != 7002 && spconst != 7003) continue;
+      std::array<GerSecondRankCostProto, 8> rows{};
+      for (const XmlRow& item : ParseXmlRows(block, "item")) {
+        const uint32_t quality = ToU32(item.Get("quility"));
+        size_t index = 0;
+        if (quality >= 20 && quality <= 23) {
+          index = quality - 20;
+        } else if (quality >= 25 && quality <= 28) {
+          index = quality - 21;
+        } else {
+          continue;
+        }
+        rows[index].coin = ToU32(item.Get("coin"));
+        rows[index].food_count = ToU32(item.Get("gerconstnum"));
+      }
+      ger_second_rank_costs_[static_cast<uint16_t>(spconst)] = rows;
     }
   }
 
@@ -3916,6 +3960,24 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
 const GerProto* Catalog::FindGer(uint32_t type_id) const {
   const auto it = gers_.find(type_id);
   return it == gers_.end() ? nullptr : &it->second;
+}
+
+const GerSecondRankCostProto* Catalog::FindGerSecondRankCost(
+    uint16_t spconst, uint8_t quality) const {
+  if (spconst == 0) return nullptr;
+  size_t index = 0;
+  if (quality >= 20 && quality <= 23) {
+    index = quality - 20;
+  } else if (quality >= 25 && quality <= 28) {
+    index = quality - 21;
+  } else {
+    return nullptr;
+  }
+  const auto it = ger_second_rank_costs_.find(spconst);
+  if (it == ger_second_rank_costs_.end()) return nullptr;
+  const GerSecondRankCostProto& cost = it->second[index];
+  if (cost.coin == 0 || cost.food_count == 0) return nullptr;
+  return &cost;
 }
 
 const SkillProto* Catalog::FindSkill(uint16_t id) const {

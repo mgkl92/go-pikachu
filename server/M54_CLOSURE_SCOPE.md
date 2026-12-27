@@ -2,8 +2,8 @@
 
 > 目标：在进入服务器/客户端代码整理前，把“主流程可进入的养成 + 核心战斗 + 经济闭环”
 > 全部做成真实协议、真实状态与持久化断言；其它活动/跨服/排行长尾只登记，不阻塞冻结。
-> 基线（当前）：schema **v75**，`vertical_slice` **539 PASS**，`persistence_check` **459 PASS**,
-> `stub_report --no-log` **349 implemented / 907 stubs**。
+> 基线（当前）：schema **v75**，`vertical_slice` **540 PASS**，`persistence_check` **464 PASS**,
+> `stub_report --no-log` **350 implemented / 906 stubs**。
 >
 > 说明：`callers` 来自 `reverse/code/readable/<owner>/<name>.c` 的静态调用数量，
 > 只表示客户端调用点数量，不代表入口一定可达；逐条开工仍需按既有流程做反编译与入口确认。
@@ -44,14 +44,14 @@
 估算：A1-core 约 20–25 条有效命令，**7–10 个切片 / 5–8 人日**；
 若 Alpha 装备全量纳入同一阶段，再增加 **4–6 个切片 / 4–6 人日**。
 
-## 2. A2：精灵与角色养成收尾（37 条剩余桩）
+## 2. A2：精灵与角色养成收尾（36 条剩余桩）
 
 范围：`TK_GerManager`、`PM_RaiseManager`、`PM_BroodManager`、
 `PM_BalanceTrainerManager`、`PM_NewTeamManager`；`role_misc`
 （标题/皮肤等，按主流程入口取舍）。
 
 优先组：
-1. **精灵阶位链**：`0x28f8 cs_ger_second_up_rank`、`0x28fa cs_ger_batch_uprank`、
+1. **精灵阶位链**：`0x28fa cs_ger_batch_uprank`、
    `0x28fc cs_ger_second_transmigration`、`0x35e9 cs_pinkger_up_rank`、
    `0x35fd cs_pinkger_branch_up_rank`、`0x47e7 cs_ger2_exchange`。
 2. **水晶/魂装**：`0x5335/0x5337/0x533a cs_crystal_*`、`0x60ed soulEquip_extra_z_attr`。
@@ -61,6 +61,14 @@
 5. **外观/队伍 Tag**：`PM_NewTeamManager` 的 `ger_set_icon/tag`、`role_misc` 的
    称号/皮肤按是否进入主流程决定 A 或延期。
 
+已完成：切片 1 `0x28f8 cs_ger_second_up_rank`（`0x28f8 → 0x28f9`，无 schema 改动；
+解析 `xml/ger_rank_second` 的 7001/7002/7003 三族按 `spconst` 与品质 20..23/25..28
+取 `coin`+`gerconstnum`，q24 留给 `cs_ger_second_transmigration`；请求
+`{u64 gerUID,u16 foodCount,foodCount×u64 foodUID}`，成功回 `{u8 1,u64 gerUID}`、
+失败仅 `{u8 2}`，校验主表普通模板、金币、材料数与同星非闪光品质 0 本体/不在主阵/
+不重复/非自身/非缺失，扣金币、目标品质+1、删材料行并快照回滚，保存成功推货币 +
+逐只 `0x28be` + 战力任务；见 `M18_GROWTH.md` §4.4）。
+
 | cmd | 命令 | owner | callers |
 |---|---|---|---:|
 | `0x28c0` | `cs_ger_set_icon` | `PM_NewTeamManager` | 2 |
@@ -69,7 +77,6 @@
 | `0x28c6` | `cs_ger_change_tag` | `PM_NewTeamManager` | 2 |
 | `0x28cf` | `cs_ger_saved_tag` | `PM_NewTeamManager` | 4 |
 | `0x28f6` | `cs_ger_set_body` | `TK_GerManager` | 0 |
-| `0x28f8` | `cs_ger_second_up_rank` | `TK_GerManager` | 1 |
 | `0x28fa` | `cs_ger_batch_uprank` | `TK_GerManager` | 1 |
 | `0x28fc` | `cs_ger_second_transmigration` | `TK_GerManager` | 1 |
 | `0x35e9` | `cs_pinkger_up_rank` | `TK_GerManager` | 1 |
