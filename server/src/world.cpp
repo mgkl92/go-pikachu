@@ -2601,6 +2601,12 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdTrainerRearAccelerate:
       OnTrainerRearAccelerate(session, in, out);
       break;
+    case kCmdBalanceTrainerInfo:
+      OnBalanceTrainerInfo(session, in, out);
+      break;
+    case kCmdBalanceTrainerLevelup:
+      OnBalanceTrainerLevelup(session, in, out);
+      break;
     default: {
       // Fall through to the generated stubs: they decode the request using the
       // parameter types recovered from the client and answer with zeroed fields.
@@ -27850,6 +27856,70 @@ std::vector<uint16_t> BroodHatchPool(const Catalog& catalog, uint8_t star) {
   return pool;
 }
 
+// 协调训练师 response helpers. PM_BT_BodyPart::Read reads five u32s
+// (position, level, level_max, exp, next_level_exp), then PM_RewardInfo, then
+// u8 attrType + u64 attrValue. PM_BT_BalanceGer::Read prefixes the body-part
+// list with {u32 gerTypeID, u32 tableID, u16 bodyCount}.
+void WriteBalanceTrainerCost(const Catalog& catalog, uint8_t position_id,
+                             const BalanceTrainerLevelProto& row,
+                             uint32_t level, SerBuffer* out) {
+  // PM_RewardInfo::Read: five u32 currency/reward fields, then item rows and
+  // spirit rows. Only the breakthrough stage carries an item cost: one stone
+  // 33109..33114 for that body part.
+  out->WriteU32(0);
+  out->WriteU32(0);
+  out->WriteU32(0);
+  out->WriteU32(0);
+  out->WriteU32(0);
+  const uint32_t item_id =
+      (level == row.level_max && level < 100)
+          ? catalog.BalanceBreakthroughItem(position_id)
+          : 0;
+  if (item_id != 0) {
+    out->WriteU16(1);
+    out->WriteU16(static_cast<uint16_t>(item_id));
+    out->WriteU16(0);  // item level
+    out->WriteU8(0);   // item rank
+    out->WriteU16(static_cast<uint16_t>(kBalanceTrainerBreakthroughItemCount));
+  } else {
+    out->WriteU16(0);
+  }
+  out->WriteU16(0);  // spirit rewards
+}
+
+void WriteBalanceTrainerBodyPart(const Catalog& catalog,
+                                 const BalanceTrainerPartProto& part,
+                                 const BalanceTrainerPartState& state,
+                                 SerBuffer* out) {
+  const BalanceTrainerLevelProto* row =
+      catalog.FindBalanceTrainerLevel(part.position_id, state.level);
+  const BalanceTrainerLevelProto empty;
+  const BalanceTrainerLevelProto& level_row = row == nullptr ? empty : *row;
+  out->WriteU32(part.position_id);
+  out->WriteU32(state.level);
+  out->WriteU32(level_row.level_max);
+  out->WriteU32(state.exp);
+  out->WriteU32(level_row.level_exp);
+  WriteBalanceTrainerCost(catalog, part.position_id, level_row, state.level, out);
+  out->WriteU8(static_cast<uint8_t>(level_row.attr_type & 0xFF));
+  out->WriteU64(level_row.attr_value);
+}
+
+void WriteBalanceTrainerRecord(const Catalog& catalog,
+                               const BalanceTrainerGerProto& ger,
+                               const Role* role, SerBuffer* out) {
+  out->WriteU32(ger.ger_id);
+  out->WriteU32(ger.id);
+  out->WriteU16(static_cast<uint16_t>(ger.parts.size()));
+  for (const BalanceTrainerPartProto& part : ger.parts) {
+    const BalanceTrainerPartState state =
+        role == nullptr
+            ? BalanceTrainerPartState{}
+            : role->GetBalanceTrainerPart(ger.ger_id, part.position_id);
+    WriteBalanceTrainerBodyPart(catalog, part, state, out);
+  }
+}
+
 }  // namespace
 
 void World::OnTrainerRearBrief(SessionState* session, SerBuffer* in,
@@ -28274,6 +28344,237 @@ void World::OnTrainerRearAccelerate(SessionState* session, SerBuffer* in,
               static_cast<unsigned>(slot), static_cast<unsigned>(minutes),
               static_cast<unsigned long long>(cost),
               static_cast<long long>(new_finish));
+}
+
+void World::OnBalanceTrainerInfo(SessionState* session, SerBuffer* in,
+                                 SerBuffer* out) {
+  // cs_balancetrainer_info 0x54d8 (empty) -> sc_balancetrainer_info 0x54d9.
+  // The client's manager stores the whole array at +0x80; its datasource
+  // renders all rows from xml/profession_coordination/position_to_ger and
+  // marks unowned or non-max-shape spirits as locked, so the list always holds
+  // all 57 coordinator templates (function_rule 836 #2).
+  (void)in;
+  if (catalog_ == nullptr) {
+    out->WriteU16(0);
+    return;
+  }
+  Role* role = RoleOf(session);
+  const auto& gers = catalog_->balance_trainer_gers();
+  out->WriteU16(static_cast<uint16_t>(gers.size()));
+  for (const BalanceTrainerGerProto& ger : gers) {
+    WriteBalanceTrainerRecord(*catalog_, ger, role, out);
+  }
+}
+
+void World::OnBalanceTrainerLevelup(SessionState* session, SerBuffer* in,
+                                    SerBuffer* out) {
+  // cs_balancetrainer_levelup 0x54da:
+  //   {u32 gerTypeID, u32 positionID, u16 materialCount, count x u64 materialUID}
+  // Non-empty materials feed eligible 7-star quality-0 level<=1 spirits
+  // (importance <= 70) into the selected body part; an empty list is the
+  // breakthrough action at level == level_max and consumes one 33109..33114
+  // stone for that position. Reply 0x54db is {u32 status} on failure, or
+  // {u32 1, u32 gerTypeID, u32 positionID, PM_BT_BalanceGer record}.
+  uint32_t ger_type = 0;
+  uint32_t position = 0;
+  uint16_t count = 0;
+  auto fail = [&](uint32_t status) { out->WriteU32(status); };
+  if (in == nullptr || !in->ReadU32(&ger_type) || !in->ReadU32(&position) ||
+      !in->ReadU16(&count) || count > 200) {
+    fail(kBalanceTrainerFailed);
+    return;
+  }
+  std::vector<uint64_t> material_uids;
+  material_uids.reserve(count);
+  for (uint16_t i = 0; i < count; ++i) {
+    uint64_t uid = 0;
+    if (!in->ReadU64(&uid)) {
+      fail(kBalanceTrainerFailed);
+      return;
+    }
+    material_uids.push_back(uid);
+  }
+  Role* role = RoleOf(session);
+  const BalanceTrainerGerProto* ger_proto =
+      catalog_ == nullptr || ger_type > 0xFFFF
+          ? nullptr
+          : catalog_->FindBalanceTrainerGer(ger_type);
+  const BalanceTrainerPartProto* part_proto = nullptr;
+  if (ger_proto != nullptr && position >= 1 && position <= 6) {
+    for (const BalanceTrainerPartProto& part : ger_proto->parts) {
+      if (part.position_id == position) {
+        part_proto = &part;
+        break;
+      }
+    }
+  }
+  if (role == nullptr || repository_ == nullptr || ger_proto == nullptr ||
+      part_proto == nullptr) {
+    fail(kBalanceTrainerFailed);
+    return;
+  }
+  const BalanceTrainerPartState state = role->GetBalanceTrainerPart(
+      static_cast<uint16_t>(ger_type), static_cast<uint8_t>(position));
+  const BalanceTrainerLevelProto* row = catalog_->FindBalanceTrainerLevel(
+      static_cast<uint8_t>(position), state.level);
+  if (state.level >= 100 || row == nullptr) {
+    fail(state.level >= 100 ? kBalanceTrainerMaxLevel : kBalanceTrainerFailed);
+    return;
+  }
+  const uint32_t item_id = catalog_->BalanceBreakthroughItem(
+      static_cast<uint8_t>(position));
+
+  if (count == 0) {
+    // Breakthrough: only available at the rank cap, requires the matching
+    // stone. It advances the body part to the next position_level row with a
+    // fresh exp bar (rank +1 / 魅力值 +1 according to function_rule 836 #7).
+    if (row->level_max != state.level || item_id == 0) {
+      fail(kBalanceTrainerFailed);
+      return;
+    }
+    const ItemStack* stone = role->FindItem(item_id);
+    if (stone == nullptr ||
+        stone->count < kBalanceTrainerBreakthroughItemCount) {
+      fail(kBalanceTrainerFailed);
+      return;
+    }
+    const Role old_role = *role;
+    if (!role->ConsumeItem(item_id, kBalanceTrainerBreakthroughItemCount)) {
+      *role = old_role;
+      fail(kBalanceTrainerFailed);
+      return;
+    }
+    const uint32_t new_level = state.level + 1;
+    role->SetBalanceTrainerPart(static_cast<uint16_t>(ger_type),
+                                static_cast<uint8_t>(position), new_level, 0);
+    if (!repository_->SaveRole(*role)) {
+      *role = old_role;
+      fail(kBalanceTrainerFailed);
+      return;
+    }
+    PushItemCounts(session, {item_id});
+    out->WriteU32(kBalanceTrainerOk);
+    out->WriteU32(ger_type);
+    out->WriteU32(position);
+    WriteBalanceTrainerRecord(*catalog_, *ger_proto, role, out);
+    std::printf("[world] balance trainer breakthrough role=%lld ger=%u pos=%u "
+                "level=%u item=%u status=1\n",
+                static_cast<long long>(role->id), ger_type, position,
+                new_level, item_id);
+    return;
+  }
+
+  if (state.level >= row->level_max) {
+    fail(kBalanceTrainerFailed);
+    return;
+  }
+  uint64_t add_exp = 0;
+  std::unordered_set<uint64_t> seen;
+  for (uint64_t uid : material_uids) {
+    if (uid == 0 || !seen.insert(uid).second) {
+      fail(kBalanceTrainerFailed);
+      return;
+    }
+    if (std::find(role->formation.begin(), role->formation.end(),
+                  static_cast<int64_t>(uid)) != role->formation.end() ||
+        std::find(role->mirage_team.begin(), role->mirage_team.end(),
+                  static_cast<int64_t>(uid)) != role->mirage_team.end()) {
+      fail(kBalanceTrainerFailed);
+      return;
+    }
+    const Ger* material = FindGerById(role, uid);
+    const GerProto* material_proto =
+        material == nullptr ? nullptr : catalog_->FindAnyGer(material->type_id);
+    if (material == nullptr || material_proto == nullptr ||
+        material_proto->star != 7 || material_proto->sub_star >= 2 ||
+        material_proto->importance > 70 || material_proto->is_light ||
+        material_proto->is_divine || material_proto->is_mirage ||
+        material->star != 0 || material->level > 1) {
+      fail(kBalanceTrainerFailed);
+      return;
+    }
+    const uint32_t exp =
+        catalog_->BalanceMaterialExp(material_proto->importance, material->star);
+    if (exp == 0) {
+      fail(kBalanceTrainerFailed);
+      return;
+    }
+    add_exp += exp;
+  }
+  if (add_exp == 0) {
+    fail(kBalanceTrainerFailed);
+    return;
+  }
+
+  // Mirror PM_BalanceTrainerManager::getNewLevelByAddExp: subtract each
+  // level's level_exp while the current block cap allows it. When a level-up
+  // crosses the last block the client clamps with the original row's
+  // level_exp; the exact clamp is kept here so preview and state agree.
+  uint32_t new_level = state.level;
+  uint64_t total = static_cast<uint64_t>(state.exp) + add_exp;
+  uint32_t threshold = row->level_exp;
+  uint32_t new_exp = state.exp;
+  if (threshold <= total) {
+    if (new_level < row->level_max) {
+      bool stopped_early = false;
+      do {
+        total -= threshold;
+        ++new_level;
+        const BalanceTrainerLevelProto* next =
+            catalog_->FindBalanceTrainerLevel(static_cast<uint8_t>(position),
+                                              new_level);
+        if (next == nullptr) {
+          --new_level;
+          total += threshold;
+          stopped_early = true;
+          break;
+        }
+        threshold = next->level_exp;
+        if (total < threshold) {
+          stopped_early = true;
+          break;
+        }
+      } while (new_level < row->level_max);
+      new_exp = stopped_early ? static_cast<uint32_t>(total) : row->level_exp;
+    } else {
+      new_exp = threshold;
+    }
+  } else {
+    new_exp = static_cast<uint32_t>(total);
+  }
+  if (new_level > 100) {
+    new_level = 100;
+    new_exp = 0;
+  }
+
+  const Role old_role = *role;
+  role->SetBalanceTrainerPart(static_cast<uint16_t>(ger_type),
+                              static_cast<uint8_t>(position), new_level,
+                              new_exp);
+  role->gers.erase(
+      std::remove_if(role->gers.begin(), role->gers.end(),
+                     [&material_uids](const Ger& ger) {
+                       return std::find(material_uids.begin(),
+                                        material_uids.end(),
+                                        static_cast<uint64_t>(ger.id)) !=
+                              material_uids.end();
+                     }),
+      role->gers.end());
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    fail(kBalanceTrainerFailed);
+    return;
+  }
+  for (uint64_t uid : material_uids) PushGerRemoved(session, uid);
+  out->WriteU32(kBalanceTrainerOk);
+  out->WriteU32(ger_type);
+  out->WriteU32(position);
+  WriteBalanceTrainerRecord(*catalog_, *ger_proto, role, out);
+  std::printf("[world] balance trainer levelup role=%lld ger=%u pos=%u "
+              "materials=%zu add_exp=%llu level=%u exp=%u status=1\n",
+              static_cast<long long>(role->id), ger_type, position,
+              material_uids.size(),
+              static_cast<unsigned long long>(add_exp), new_level, new_exp);
 }
 
 void World::OnNanmBuff(SessionState* session, SerBuffer* in, SerBuffer* out) {

@@ -486,6 +486,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             trainer_rear_brief, trainer_rear_info,
                             trainer_rear_insert, trainer_rear_mature,
                             trainer_rear_accelerate,
+                            balance_trainer_info, balance_trainer_levelup,
                             ALPHA_EQUIP_DIAMOND_REINFORCE_MATERIAL,
                             ALPHA_EQUIP_DIAMOND_QUALITY_STARS,
                             ALPHA_EQUIP_SWORD, ALPHA_EQUIP_SHIELD,
@@ -565,7 +566,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 78
+SCHEMA_VERSION = 79
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -20165,6 +20166,315 @@ def main() -> int:
             f"brief={ae131_mig_brief} bag={ae131_mig_bag} "
             f"gold={ae131_mig_gold}")
         ae131_mig.close()
+
+        print("\nPhase 132: 协调训练师 (0x54D8/0x54DA, schema v79)")
+        ae132_acct = "ae132_" + str(args.port)
+        ae132 = login(args.port, ae132_acct)
+        ae132_role = role_snapshot(ae132)["uid"]
+        ae132.close()
+        server.stop()
+
+        con = sqlite3.connect(args.db)
+
+        def ae132_add(ger_type, star, level=1, exp=0):
+            cur = con.execute(
+                "INSERT INTO ger(role_id,type_id,star,level,exp) "
+                "VALUES(?,?,?,?,?)",
+                (ae132_role, ger_type, star, level, exp))
+            return cur.lastrowid
+
+        ae132_mats = [ae132_add(7010, 0) for _ in range(70)]
+        ae132_q7 = ae132_add(7010, 7, 1)
+        ae132_imp = ae132_add(7130, 0, 1)
+        ae132_lv2 = ae132_add(7010, 0, 2)
+        ae132_stone = 33110
+        con.execute(
+            "INSERT INTO item(role_id,item_id,count) VALUES(?,?,?) "
+            "ON CONFLICT(role_id,item_id) DO UPDATE SET count=excluded.count",
+            (ae132_role, ae132_stone, 1))
+        con.commit()
+        con.close()
+
+        server.start()
+        ae132 = login(args.port, ae132_acct)
+        drain_pushes(ae132)
+
+        def ae132_part(info, ger_type, position):
+            for row in info["records"]:
+                if row["ger_type"] != ger_type:
+                    continue
+                for part in row["parts"]:
+                    if part["position"] == position:
+                        return part
+            return None
+
+        def ae132_deletes(cli):
+            cli.call(CMD_VERSION)
+            out = []
+            for push in cli.pushes:
+                if push.cmd != 0x28BE:
+                    continue
+                r = Reader(push.payload)
+                for _ in range(r.u16()):
+                    out.append(r.u64())
+                assert r.pos == len(r.data)
+            return out
+
+        ae132_info0 = balance_trainer_info(ae132)
+        ae132_p0 = ae132_part(ae132_info0, 7130, 2)
+        ae132_recs0 = {
+            g["ger_id"]: (g["type_id"], g["star"], g["level"], g["exp"])
+            for g in ger_records(ae132)}
+        drain_pushes(ae132)
+        ae132_rej_imp = balance_trainer_levelup(
+            ae132, 7130, 2, [ae132_imp])
+        ae132_rej_lv2 = balance_trainer_levelup(
+            ae132, 7130, 2, [ae132_lv2])
+        ae132_rej_q7 = balance_trainer_levelup(
+            ae132, 7130, 2, [ae132_q7])
+        ae132_rej_has_stone = balance_trainer_levelup(ae132, 7130, 3, [])
+        ae132_rej_ok = [
+            ae132_rej_imp, ae132_rej_lv2, ae132_rej_q7,
+            ae132_rej_has_stone]
+        ae132_recs_after_rej = {
+            g["ger_id"]: (g["type_id"], g["star"], g["level"], g["exp"])
+            for g in ger_records(ae132)}
+        con = sqlite3.connect(args.db)
+        ae132_db_rej = con.execute(
+            "SELECT COUNT(*) FROM role_balance_trainer WHERE role_id=?",
+            (ae132_role,)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "0x54D9 lists all 57 templates on a fresh role (7130/pos2 level0 "
+            "need80 attr38 value0), and 0x54DA rejects importance>70, level>1, "
+            "quality!=0 and non-cap empty requests without consumption",
+            ae132_info0["count"] == 57 and ae132_info0["consumed"]
+            and len(ae132_info0["records"]) == 57
+            and all(len(row["parts"]) == 5
+                    for row in ae132_info0["records"])
+            and ae132_p0 == {
+                "position": 2, "level": 0, "level_max": 5, "exp": 0,
+                "need": 80,
+                "reward": {"coin": 0, "role_exp": 0, "ger_exp": 0,
+                           "gold": 0, "reputation": 0, "items": [],
+                           "gers": []},
+                "attr_type": 38, "attr_value": 0}
+            and all(reply == {"status": 2, "ger_type": None,
+                              "position": None, "record": None,
+                              "consumed": True}
+                    for reply in ae132_rej_ok)
+            and ae132_recs_after_rej == ae132_recs0
+            and ae132_recs0[ae132_mats[0]] == (7010, 0, 1, 0)
+            and ae132_db_rej == 0,
+            f"info={ae132_info0['count']} p0={ae132_p0} "
+            f"rej={ae132_rej_ok} recs={len(ae132_recs0)}/"
+            f"{len(ae132_recs_after_rej)} db={ae132_db_rej}")
+
+        drain_pushes(ae132)
+        ae132_r1 = balance_trainer_levelup(
+            ae132, 7130, 2, ae132_mats[:9])
+        ae132_r1_del = ae132_deletes(ae132)
+        ae132_r1_recs = {
+            g["ger_id"]: (g["type_id"], g["star"], g["level"], g["exp"])
+            for g in ger_records(ae132)}
+        drain_pushes(ae132)
+        ae132_r1_part = ae132_part(
+            {"records": [ae132_r1["record"]]}, 7130, 2)
+        con = sqlite3.connect(args.db)
+        ae132_db1 = con.execute(
+            "SELECT ger_type,position_id,level,exp FROM role_balance_trainer "
+            "WHERE role_id=? ORDER BY ger_type,position_id",
+            (ae132_role,)).fetchall()
+        con.close()
+        failures += not step(
+            "0x54DA feeds 9 quality-0 7-star importance-70 spirits (10 exp "
+            "each) into 7130/pos2: level0 need80 -> level1 exp10 need110, "
+            "deletes the 9 rows with 0x28BE and writes one v79 row",
+            ae132_r1["status"] == 1 and ae132_r1["ger_type"] == 7130
+            and ae132_r1["position"] == 2 and ae132_r1["consumed"]
+            and ae132_r1_part == {
+                "position": 2, "level": 1, "level_max": 5, "exp": 10,
+                "need": 110,
+                "reward": {"coin": 0, "role_exp": 0, "ger_exp": 0,
+                           "gold": 0, "reputation": 0, "items": [],
+                           "gers": []},
+                "attr_type": 38, "attr_value": 2}
+            and ae132_r1_del == ae132_mats[:9]
+            and all(uid not in ae132_r1_recs for uid in ae132_mats[:9])
+            and len(ae132_r1_recs) == len(ae132_recs0) - 9
+            and ae132_db1 == [(7130, 2, 1, 10)],
+            f"r1={ae132_r1} del={len(ae132_r1_del)}/{ae132_r1_del[:3]} "
+            f"part={ae132_r1_part} recs={len(ae132_r1_recs)} db={ae132_db1}")
+
+        ae132.close()
+        server.kill()
+        server.start()
+        ae132_re = login(args.port, ae132_acct)
+        drain_pushes(ae132_re)
+        ae132_info_re = balance_trainer_info(ae132_re)
+        ae132_p_re = ae132_part(ae132_info_re, 7130, 2)
+        failures += not step(
+            "SIGKILL reload restores 7130/pos2 level1 exp10 from "
+            "role_balance_trainer",
+            ae132_p_re is not None and ae132_p_re["level"] == 1
+            and ae132_p_re["exp"] == 10 and ae132_p_re["need"] == 110
+            and ae132_p_re["attr_value"] == 2,
+            f"part={ae132_p_re}")
+
+        drain_pushes(ae132_re)
+        ae132_r2 = balance_trainer_levelup(
+            ae132_re, 7130, 2, ae132_mats[9:])
+        ae132_r2_del = ae132_deletes(ae132_re)
+        drain_pushes(ae132_re)
+        ae132_r2_part = ae132_part(
+            {"records": [ae132_r2["record"]]}, 7130, 2)
+        con = sqlite3.connect(args.db)
+        ae132_db2 = con.execute(
+            "SELECT ger_type,position_id,level,exp FROM role_balance_trainer "
+            "WHERE role_id=? ORDER BY ger_type,position_id",
+            (ae132_role,)).fetchall()
+        con.close()
+        failures += not step(
+            "0x54DA feeds the remaining 61 spirits: total 700 exp reaches the "
+            "level-5 block cap exp0, need230, attr38 value10 and shows the "
+            "33110 breakthrough stone in PM_RewardInfo",
+            ae132_r2["status"] == 1 and ae132_r2["ger_type"] == 7130
+            and ae132_r2["position"] == 2 and ae132_r2["consumed"]
+            and ae132_r2_part == {
+                "position": 2, "level": 5, "level_max": 5, "exp": 0,
+                "need": 230,
+                "reward": {"coin": 0, "role_exp": 0, "ger_exp": 0,
+                           "gold": 0, "reputation": 0,
+                           "items": [(33110, 0, 0, 1)], "gers": []},
+                "attr_type": 38, "attr_value": 10}
+            and ae132_r2_del == ae132_mats[9:]
+            and ae132_db2 == [(7130, 2, 5, 0)],
+            f"r2={ae132_r2} del={len(ae132_r2_del)} part={ae132_r2_part} "
+            f"db={ae132_db2}")
+
+        drain_pushes(ae132_re)
+        ae132_break = balance_trainer_levelup(ae132_re, 7130, 2, [])
+        ae132_break_upd = item_counts(ae132_re)
+        ae132_break_del = item_deletes(ae132_re)
+        ae132_break_bag = dict(bag_items(ae132_re))
+        drain_pushes(ae132_re)
+        ae132_break_part = ae132_part(
+            {"records": [ae132_break["record"]]}, 7130, 2)
+        con = sqlite3.connect(args.db)
+        ae132_db3 = con.execute(
+            "SELECT ger_type,position_id,level,exp FROM role_balance_trainer "
+            "WHERE role_id=? ORDER BY ger_type,position_id",
+            (ae132_role,)).fetchall()
+        ae132_item_db3 = con.execute(
+            "SELECT COUNT(*) FROM item WHERE role_id=? AND item_id=?",
+            (ae132_role, ae132_stone)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "an empty 0x54DA at level5 consumes one 33110 stone and advances "
+            "7130/pos2 to level6 exp0, level_max10 need260 attr38 value12 with "
+            "no remaining cost item",
+            ae132_break["status"] == 1
+            and ae132_break["ger_type"] == 7130
+            and ae132_break["position"] == 2 and ae132_break["consumed"]
+            and ae132_break_part == {
+                "position": 2, "level": 6, "level_max": 10, "exp": 0,
+                "need": 260,
+                "reward": {"coin": 0, "role_exp": 0, "ger_exp": 0,
+                           "gold": 0, "reputation": 0, "items": [],
+                           "gers": []},
+                "attr_type": 38, "attr_value": 12}
+            and ae132_break_bag.get(ae132_stone, 0) == 0
+            and ae132_break_upd == {}
+            and ae132_break_del == [ae132_stone]
+            and ae132_db3 == [(7130, 2, 6, 0)]
+            and ae132_item_db3 == 0,
+            f"break={ae132_break} part={ae132_break_part} "
+            f"upd={ae132_break_upd} del={ae132_break_del} "
+            f"db={ae132_db3} item_db={ae132_item_db3}")
+
+        ae132_re.close()
+        server.kill()
+        server.start()
+        ae132_final = login(args.port, ae132_acct)
+        drain_pushes(ae132_final)
+        ae132_final_info = balance_trainer_info(ae132_final)
+        ae132_final_part = ae132_part(ae132_final_info, 7130, 2)
+        drain_pushes(ae132_final)
+        ae132_replay_feed = balance_trainer_levelup(
+            ae132_final, 7130, 2, ae132_mats[:1])
+        ae132_replay_break = balance_trainer_levelup(
+            ae132_final, 7130, 2, [])
+        ae132_replay_del = ae132_deletes(ae132_final)
+        drain_pushes(ae132_final)
+        con = sqlite3.connect(args.db)
+        ae132_db_final = con.execute(
+            "SELECT ger_type,position_id,level,exp FROM role_balance_trainer "
+            "WHERE role_id=? ORDER BY ger_type,position_id",
+            (ae132_role,)).fetchall()
+        ae132_version_final = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "SIGKILL reload keeps level6 exp0; replaying an old material uid "
+            "and the now non-cap empty breakthrough both reject without "
+            "deleting the row or spending anything",
+            ae132_final_info["count"] == 57
+            and ae132_final_part is not None
+            and ae132_final_part["level"] == 6
+            and ae132_final_part["exp"] == 0
+            and ae132_final_part["level_max"] == 10
+            and ae132_final_part["need"] == 260
+            and ae132_final_part["attr_value"] == 12
+            and ae132_replay_feed == {
+                "status": 2, "ger_type": None, "position": None,
+                "record": None, "consumed": True}
+            and ae132_replay_break == {
+                "status": 2, "ger_type": None, "position": None,
+                "record": None, "consumed": True}
+            and ae132_replay_del == []
+            and ae132_db_final == [(7130, 2, 6, 0)]
+            and ae132_version_final == SCHEMA_VERSION,
+            f"part={ae132_final_part} feed={ae132_replay_feed} "
+            f"break={ae132_replay_break} del={ae132_replay_del} "
+            f"db={ae132_db_final} v={ae132_version_final}")
+        ae132_final.close()
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE role_balance_trainer")
+        con.execute("PRAGMA user_version=78")
+        con.commit()
+        con.close()
+        server.start()
+        ae132_mig = login(args.port, ae132_acct)
+        drain_pushes(ae132_mig)
+        ae132_mig_info = balance_trainer_info(ae132_mig)
+        ae132_mig_part = ae132_part(ae132_mig_info, 7130, 2)
+        ae132_mig_uid = role_snapshot(ae132_mig)["uid"]
+        con = sqlite3.connect(args.db)
+        ae132_mig_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name='role_balance_trainer'")]
+        ae132_mig_count = con.execute(
+            "SELECT COUNT(*) FROM role_balance_trainer").fetchone()[0]
+        ae132_mig_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "a v78 database without role_balance_trainer migrates to schema "
+            "v79 with an empty table and resets 0x54D9 state to level0",
+            ae132_mig_version == SCHEMA_VERSION
+            and ae132_mig_tables == ["role_balance_trainer"]
+            and ae132_mig_count == 0
+            and ae132_mig_info["count"] == 57
+            and ae132_mig_part is not None
+            and ae132_mig_part["level"] == 0
+            and ae132_mig_part["exp"] == 0
+            and ae132_mig_uid == ae132_role,
+            f"version={ae132_mig_version} tables={ae132_mig_tables} "
+            f"count={ae132_mig_count} count57={ae132_mig_info['count']} "
+            f"part={ae132_mig_part} uid={ae132_mig_uid}/{ae132_role}")
+        ae132_mig.close()
 
     finally:
         server.stop()

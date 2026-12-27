@@ -35,6 +35,11 @@ struct GerProto {
   // `supergeneral.super_star` (0/1/2; 0 for regular `general` rows), the
   // GerTemplete "sub star" that selects awake unlock and consume tables.
   uint8_t sub_star = 0;
+  // `gerimportance` (general/supergeneral): 70 = ordinary 7-star fodder,
+  // 71 = regular 7-star coordinator spirit, 72 = 闪光, 73 = 超神精灵,
+  // 74 = 暗金. 协调训练师 (function 836) accepts only importance <= 70 as
+  // upgrade material (`onCheckImportance` rejects > 70).
+  uint16_t importance = 0;
   // `general.islight` = 1 for the 闪光 variant (22010 for 2010 etc.). The
   // pokedex counts those separately (ger_handbook_task type 9).
   bool is_light = false;
@@ -177,6 +182,35 @@ struct BroodEggProto {
   uint16_t item_id = 0;
   uint32_t time_minutes = 0;
   std::string img;
+};
+
+// `xml/profession_coordination/position_to_ger`: one coordinator spirit row
+// (table `id` + `ger_id`) with the active body parts of that spirit. Each
+// spirit lists five active parts; the unused slot has position_id 0.
+struct BalanceTrainerPartProto {
+  uint8_t position_id = 0;
+  std::string name;
+  std::string image;
+  std::string talk;
+};
+
+struct BalanceTrainerGerProto {
+  uint32_t id = 0;
+  uint16_t ger_id = 0;
+  std::vector<BalanceTrainerPartProto> parts;
+};
+
+// `xml/profession_coordination/position_level`: one (position, level) row.
+// `level_exp` is the exp needed to reach the next level, `level_max` the cap
+// of the current rank block (5/10/.../100), and `attr_type`/`attr_value` the
+// secondary attribute granted at that level (37..42 pass through
+// serverAttrToClientAttr unchanged).
+struct BalanceTrainerLevelProto {
+  uint32_t level_exp = 0;
+  uint32_t rank = 0;
+  uint32_t level_max = 0;
+  uint32_t attr_type = 0;
+  uint32_t attr_value = 0;
 };
 
 // One `<reward>` under `xml/superger_rank`'s `<gerrank gerid="..." rank="...">`.
@@ -1340,6 +1374,43 @@ class Catalog {
   }
   [[nodiscard]] const std::vector<BroodProductProto>& brood_products() const {
     return brood_products_;
+  }
+  // 协调训练师 (PM_BalanceTrainerManager, function type 836): the 57 target
+  // spirits of xml/profession_coordination/position_to_ger, the six
+  // position_level tables (levels 0..100), the material exp table ger_exp
+  // keyed by gerimportance and quality, and the six breakthrough stones from
+  // item_exp (33109..33114 in position order).
+  [[nodiscard]] const BalanceTrainerGerProto* FindBalanceTrainerGer(
+      uint32_t ger_id) const {
+    const auto it = balance_trainer_ger_index_.find(ger_id);
+    if (it == balance_trainer_ger_index_.end()) return nullptr;
+    if (it->second >= balance_trainer_gers_.size()) return nullptr;
+    return &balance_trainer_gers_[it->second];
+  }
+  [[nodiscard]] const BalanceTrainerLevelProto* FindBalanceTrainerLevel(
+      uint8_t position_id, uint32_t level) const {
+    if (position_id < 1 || position_id > 6) return nullptr;
+    const auto& rows = balance_trainer_levels_[position_id - 1];
+    if (level >= rows.size()) return nullptr;
+    return &rows[level];
+  }
+  [[nodiscard]] uint32_t BalanceMaterialExp(uint16_t importance,
+                                            uint8_t quality) const {
+    const auto it = balance_material_exp_.find(importance);
+    if (it == balance_material_exp_.end()) return 0;
+    if (quality >= it->second.size()) return 0;
+    return it->second[quality];
+  }
+  [[nodiscard]] uint32_t BalanceBreakthroughItem(uint8_t position_id) const {
+    if (position_id < 1 ||
+        static_cast<size_t>(position_id) > balance_breakthrough_items_.size()) {
+      return 0;
+    }
+    return balance_breakthrough_items_[position_id - 1];
+  }
+  [[nodiscard]] const std::vector<BalanceTrainerGerProto>&
+  balance_trainer_gers() const {
+    return balance_trainer_gers_;
   }
   // PM_CrystalManager::getCurrentRankPerLevelUpExp: the gold/level-exp step at
   // `level` for a crystal type/rank, floored to 1000 like the client.
@@ -2535,6 +2606,12 @@ class Catalog {
       soul_equip_books_by_type_;
   std::vector<BroodProductProto> brood_products_;
   std::unordered_map<uint16_t, BroodEggProto> brood_eggs_;
+  std::vector<BalanceTrainerGerProto> balance_trainer_gers_;
+  std::unordered_map<uint32_t, size_t> balance_trainer_ger_index_;
+  std::array<std::vector<BalanceTrainerLevelProto>, 6>
+      balance_trainer_levels_;
+  std::unordered_map<uint16_t, std::vector<uint32_t>> balance_material_exp_;
+  std::vector<uint32_t> balance_breakthrough_items_;
   std::unordered_map<uint16_t, std::unordered_map<uint16_t, uint8_t>>
       super_ger_rank_trees_;
   std::unordered_map<uint16_t, uint16_t> super_ger_rank_bases_;

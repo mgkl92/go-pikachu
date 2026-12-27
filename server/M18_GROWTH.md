@@ -739,6 +739,51 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   与分析、SIGKILL 保留、再加速 840 分钟成熟产出资质 0 星 7 精灵并清表、再次
   SIGKILL 重放拒绝、回拨 v77 删表迁移重建空表且保留精灵/蛋/钻石；共 511 PASS）。
 
+## 4.14 协调训练师（M54 A2 切片 11）
+
+- 客户端入口：功能 836（协调训练师，80 级开启）→ `PM_LayerBalanceTrainerMain`，
+  `PM_BalanceTrainerManager` 注册应答 `0x54d9` / `0x54db`。
+  `0x54d8 cs_balancetrainer_info` 空请求，回 `0x54d9 sc_balancetrainer_info`：
+  `{u16 count, count × PM_BT_BalanceGer}`，`PM_BT_BalanceGer::Read` 为
+  `{u32 gerTypeID, u32 tableID, u16 bodyCount, bodyCount × PM_BT_BodyPart}`；
+  `PM_BT_BodyPart::Read` 为
+  `{u32 positionID, u32 level, u32 level_max, u32 exp, u32 next_level_exp,
+  PM_RewardInfo, u8 attrType, u64 attrValue}`，`PM_RewardInfo` 为
+  5×`u32`（coin/role_exp/ger_exp/gold/reputation）+ `u16` 道具行
+  `{u16 typeID,u16 level,u8 rank,u16 num}` + `u16` 精灵行 3×u16。
+- 配表：解析 `xml/profession_coordination/` 的 4 张 TSV 表（`position_to_ger`
+  57 个可训练精灵，每个 5 个部位，部位 id 为 1..6 中的 5 个；`position_level`
+  6 个部位 × 0..100 级，level0 需 80 经验、level_max 阶梯 5/10/15…/100，
+  attr_type 37..42（力量/智力/耐力/精神/感知/灵巧），attr_value 0..511；
+  `ger_exp` 按 `(gerimportance, 品质)` 给经验：importance 70 品质 0 = 10、
+  importance 71 品质 0 = 80 等；`item_exp` 对应 6 颗突破石 33109..33114，
+  按部位顺序各 10 经验）。`xml/general` 与 `xml/supergeneral` 补
+  `GerProto.importance`（`gerimportance`）；`serverAttrToClientAttr` 对
+  ≥30 的属性 id 透传，因此 37..42 可直接下发。
+- `0x54da cs_balancetrainer_levelup` 请求
+  `{u32 gerTypeID, u32 positionID, u16 materialCount, materialCount × u64
+  materialUID}`：非空材料把符合条件（7★ importance≤70 非闪光/神格/幻影、
+  品质 0、`level≤1`、不在主阵/幻影队、不重复）的精灵按 `ger_exp` 累加经验，
+  沿用客户端 `getNewLevelByAddExp` 的逐级扣除与 block cap 截断；空材料仅在
+  `level == level_max`（且 <100）时为突破，消耗对应 33109..33114 石头 1 颗并
+  进入下一 `position_level` 块（exp 归 0）。应答 `0x54db` 失败仅
+  `{u32 status}`（2 通用失败，3 已满级），成功
+  `{u32 1, u32 gerTypeID, u32 positionID, PM_BT_BalanceGer}`；材料精灵逐只发
+  `0x28be` 删除推送，突破消耗发道具数量/删除推送，整份 `Role` 快照回滚。
+- 持久化：schema v79 新增幂等
+  `role_balance_trainer(role_id, ger_type, position_id, level, exp,
+  PRIMARY KEY(role_id, ger_type, position_id))`，v78→v79 迁移；默认
+  level0/exp0 不落行，`LoadBalanceTrainer` 校验范围并清理非法/重复行，
+  `SaveBalanceTrainer` 在 `SaveRole` 同事务 DELETE+INSERT。
+- 验证：`vertical_slice.py` 新增 1 条（info 57 模板 × 5 部位、7130 table_id 1
+  pos2..6 映射 38..42；畸形/未知目标/缺失部位/未到阶 cap 空请求/未知 uid/
+  品质 7 材料/重复 uid 全部拒绝且不消费，共 549 PASS）；`persistence_check.py`
+  新增 phase 132 七条（种子品质 0 7★ importance70 精灵 70 只与 33110 突破石，
+  拒绝 importance71/level2/quality7/非 cap 空请求，9 只→level1 exp10，
+  SIGKILL 保留，61 只→level5 exp0 且 RewardInfo 显示 33110，空材料突破→
+  level6 exp0 并扣 33110，SIGKILL 保留且重放旧 uid/非 cap 突破拒绝，回拨
+  v78 删表迁移重建空表并回 level0；共 518 PASS）。
+
 ---
 
 ## 5. 缺口（下一刀）

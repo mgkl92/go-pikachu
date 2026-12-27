@@ -48,6 +48,17 @@ struct ItemStack {
 
 // Per-spirit crystal progression (cs_crystal_* 0x5335/0x5337/0x533a, table
 // `ger_crystal`, schema v76). A missing row is rank 1 / level 1 / 0 exp.
+// Per (ger_type, position_id) 协调训练师 progress (schema v79,
+// role_balance_trainer). Level 0 / exp 0 is the implicit default with no row.
+struct BalanceTrainerPartState {
+  uint32_t level = 0;
+  uint32_t exp = 0;
+
+  bool operator==(const BalanceTrainerPartState& other) const {
+    return level == other.level && exp == other.exp;
+  }
+};
+
 struct GerCrystalState {
   uint8_t rank = 1;
   uint16_t level = 1;
@@ -437,6 +448,10 @@ struct Role {
   // 3/4/6/8 seats.
   std::vector<BroodMachine> brood_machines;
   bool brood_machines_dirty = false;
+  // 协调训练师 (M54 A2 切片 11, schema v79), persisted in role_balance_trainer.
+  // Key = (ger_type << 8) | position_id; a missing entry is level 0 / exp 0.
+  std::map<uint32_t, BalanceTrainerPartState> balance_trainer_parts;
+  bool balance_trainer_parts_dirty = false;
   // 训练师专精 (M46i, schema v57), persisted in role_trainer.
   uint32_t trainer_id = 0;
   uint16_t trainer_special_id = 0;
@@ -1423,6 +1438,30 @@ struct Role {
       trainer_skill_levels[type] = level;
     }
     trainer_prof_dirty = true;
+  }
+  static uint32_t BalanceTrainerKey(uint16_t ger_type, uint8_t position_id) {
+    return (static_cast<uint32_t>(ger_type) << 8) | position_id;
+  }
+  [[nodiscard]] BalanceTrainerPartState GetBalanceTrainerPart(
+      uint16_t ger_type, uint8_t position_id) const {
+    const auto it = balance_trainer_parts.find(
+        BalanceTrainerKey(ger_type, position_id));
+    return it == balance_trainer_parts.end() ? BalanceTrainerPartState{}
+                                             : it->second;
+  }
+  void SetBalanceTrainerPart(uint16_t ger_type, uint8_t position_id,
+                             uint32_t level, uint32_t exp) {
+    const uint32_t key = BalanceTrainerKey(ger_type, position_id);
+    if (level == 0 && exp == 0) {
+      if (balance_trainer_parts.erase(key) != 0) {
+        balance_trainer_parts_dirty = true;
+      }
+      return;
+    }
+    BalanceTrainerPartState& state = balance_trainer_parts[key];
+    state.level = level;
+    state.exp = exp;
+    balance_trainer_parts_dirty = true;
   }
 };
 

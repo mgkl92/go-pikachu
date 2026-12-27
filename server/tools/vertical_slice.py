@@ -5250,6 +5250,10 @@ CMD_TRAINER_REAR_INFO = 0x41A3
 CMD_TRAINER_REAR_INSERT = 0x41A6
 CMD_TRAINER_REAR_MATURE = 0x41A8
 CMD_TRAINER_REAR_ACCELERATE = 0x41AA
+CMD_BALANCE_TRAINER_INFO = 0x54D8
+SC_BALANCE_TRAINER_INFO = 0x54D9
+CMD_BALANCE_TRAINER_LEVELUP = 0x54DA
+SC_BALANCE_TRAINER_LEVELUP = 0x54DB
 
 
 def gather_get_list(client: "Client", kind: int) -> dict:
@@ -5413,6 +5417,62 @@ def trainer_rear_accelerate(client: "Client", kind: int, slot: int,
     out = {"status": r.u8(), "kind": r.u8(), "slot": r.u8(), "end": None}
     if out["status"] == 1:
         out["end"] = r.u32()
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def _read_balance_reward_info(r: "Reader") -> dict:
+    out = {"coin": r.u32(), "role_exp": r.u32(), "ger_exp": r.u32(),
+           "gold": r.u32(), "reputation": r.u32(), "items": [], "gers": []}
+    for _ in range(r.u16()):
+        out["items"].append((r.u16(), r.u16(), r.u8(), r.u16()))
+    for _ in range(r.u16()):
+        out["gers"].append((r.u16(), r.u16(), r.u16()))
+    return out
+
+
+def _read_balance_body_part(r: "Reader") -> dict:
+    out = {"position": r.u32(), "level": r.u32(), "level_max": r.u32(),
+           "exp": r.u32(), "need": r.u32()}
+    out["reward"] = _read_balance_reward_info(r)
+    out["attr_type"] = r.u8()
+    out["attr_value"] = r.u64()
+    return out
+
+
+def _read_balance_record(r: "Reader") -> dict:
+    out = {"ger_type": r.u32(), "table_id": r.u32(), "parts": []}
+    for _ in range(r.u16()):
+        out["parts"].append(_read_balance_body_part(r))
+    return out
+
+
+def balance_trainer_info(client: "Client") -> dict:
+    """cs_balancetrainer_info 0x54d8 -> 0x54d9 sc_balancetrainer_info."""
+    resp = client.call(CMD_BALANCE_TRAINER_INFO, b"")
+    assert resp.cmd == SC_BALANCE_TRAINER_INFO, hex(resp.cmd)
+    r = Reader(resp.payload)
+    out = {"count": r.u16(), "records": []}
+    for _ in range(out["count"]):
+        out["records"].append(_read_balance_record(r))
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def balance_trainer_levelup(client: "Client", ger_type: int, position: int,
+                            materials: list[int]) -> dict:
+    """cs_balancetrainer_levelup 0x54da -> 0x54db sc_balancetrainer_levelup."""
+    payload = (struct.pack(">IIH", ger_type, position, len(materials))
+               + b"".join(struct.pack(">Q", uid) for uid in materials))
+    resp = client.call(CMD_BALANCE_TRAINER_LEVELUP, payload)
+    assert resp.cmd == SC_BALANCE_TRAINER_LEVELUP, hex(resp.cmd)
+    r = Reader(resp.payload)
+    out = {"status": r.u32(), "ger_type": None, "position": None,
+           "record": None}
+    if out["status"] == 1:
+        out["ger_type"] = r.u32()
+        out["position"] = r.u32()
+        out["record"] = _read_balance_record(r)
     out["consumed"] = r.pos == len(r.data)
     return out
 
@@ -13426,6 +13486,86 @@ def run(port: int, account: str) -> bool:
         f"brief={brood_brief0} info={brood_info_p}/{brood_info_b} "
         f"insert={brood_bad_product}/{brood_bad_egg} mature={brood_bad_mature} "
         f"accel={brood_bad_accel}")
+
+    # M54 A2 切片 11 协调训练师 (PM_BalanceTrainerManager 0x54D8/0x54DA):
+    # info must always answer the 57 position_to_ger rows with their 5 body
+    # parts; fresh role state is level 0 / exp 0, level_max 5, need 80 and the
+    # level-0 attribute value. The material command refuses invalid target/
+    # position, non-cap empty lists, quality != 0 / wrong-level spirits (mail
+    # grants carry quality 7) and unknown uids without consuming anything.
+    bt = login_extra(account + "bt39")
+    bt_uid = role_snapshot(bt)["uid"]
+    bt_bad = Reader(bt.call(CMD_BALANCE_TRAINER_LEVELUP, b"\x00").payload)
+    bt_bad_status = bt_bad.u32()
+    bt_bad_consumed = bt_bad.pos == len(bt_bad.data)
+    bt_info0 = balance_trainer_info(bt)
+    bt_mat_draw = mail_draw(bt, mail_grant(
+        bt, MAIL_BOX, MAIL_TID, "bt mat 7010", 0, 0, 7010, 1))
+    bt_mat_uid = next(g["ger_id"] for g in all_ger_records(bt)
+                      if g["type_id"] == 7010)
+    bt_no_target = balance_trainer_levelup(bt, 9999, 2, [])
+    bt_no_part = balance_trainer_levelup(bt, 7130, 1, [])
+    bt_bad_pos = balance_trainer_levelup(bt, 7130, 99, [])
+    bt_empty_early = balance_trainer_levelup(bt, 7130, 2, [])
+    bt_unknown_mat = balance_trainer_levelup(bt, 7130, 2, [999999999])
+    bt_q7_mat = balance_trainer_levelup(bt, 7130, 2, [bt_mat_uid])
+    bt_dup_mat = balance_trainer_levelup(bt, 7130, 2,
+                                         [bt_mat_uid, bt_mat_uid])
+    bt_info1 = balance_trainer_info(bt)
+    bt_recs0 = {row["ger_type"]: row for row in bt_info0["records"]}
+    bt_recs1 = {row["ger_type"]: row for row in bt_info1["records"]}
+    bt_7130 = bt_recs0.get(7130, {})
+    bt_7130_parts = bt_7130.get("parts", [])
+    bt_rec_ok = (
+        sorted(bt_recs0) == sorted(
+            [7130, 7180, 7190, 7200, 7210, 7220, 7230, 7240, 7250, 7260,
+             7270, 7280, 7290, 7300, 7310, 7320, 7330, 7340, 7350, 7360]
+            + [27130, 27180, 27190, 27200, 27210, 27220, 27230, 27240,
+               27250, 27260, 27270, 27280, 27290, 27300, 27310, 27320,
+               27330, 27340, 27350, 27360]
+            + list(range(37010, 37350, 20)))
+        and all(row["table_id"] != 0 and len(row["parts"]) == 5
+                for row in bt_info0["records"])
+        and all(part["level"] == 0 and part["exp"] == 0
+                and part["level_max"] == 5 and part["need"] == 80
+                and part["reward"] == {
+                    "coin": 0, "role_exp": 0, "ger_exp": 0, "gold": 0,
+                    "reputation": 0, "items": [], "gers": []}
+                and part["attr_type"] in range(37, 43)
+                and part["attr_value"] == 0
+                for row in bt_info0["records"] for part in row["parts"])
+        and bt_7130.get("table_id") == 1
+        and [(p["position"], p["attr_type"]) for p in bt_7130_parts]
+        == [(2, 38), (3, 39), (4, 40), (5, 41), (6, 42)]
+        and bt_info0["consumed"] and bt_info1["consumed"]
+        and bt_info0["records"] == bt_info1["records"])
+    failures += not step(
+        "M54 协调训练师: info answers 57 templates x 5 body parts with level-0/"
+        "need-80 rows; low/malformed/quality-7/unknown material requests refuse "
+        "without state change",
+        bt_bad_status == 2 and bt_bad_consumed
+        and bt_mat_draw == 1 and bt_mat_uid > 0
+        and bt_no_target == {"status": 2, "ger_type": None, "position": None,
+                             "record": None, "consumed": True}
+        and bt_no_part == {"status": 2, "ger_type": None, "position": None,
+                           "record": None, "consumed": True}
+        and bt_bad_pos == {"status": 2, "ger_type": None, "position": None,
+                           "record": None, "consumed": True}
+        and bt_empty_early == {"status": 2, "ger_type": None, "position": None,
+                               "record": None, "consumed": True}
+        and bt_unknown_mat == {"status": 2, "ger_type": None, "position": None,
+                               "record": None, "consumed": True}
+        and bt_q7_mat == {"status": 2, "ger_type": None, "position": None,
+                          "record": None, "consumed": True}
+        and bt_dup_mat == {"status": 2, "ger_type": None, "position": None,
+                           "record": None, "consumed": True}
+        and bt_rec_ok,
+        f"bad={bt_bad_status}/{bt_bad_consumed} draw={bt_mat_draw}/"
+        f"{bt_mat_uid} replies={bt_no_target}/{bt_no_part}/{bt_bad_pos}/"
+        f"{bt_empty_early}/{bt_unknown_mat}/{bt_q7_mat}/{bt_dup_mat} "
+        f"count={bt_info0['count']} rec_ok={bt_rec_ok} "
+        f"7130={bt_7130}")
+    bt.close()
 
     # B4 飞机升阶/技能 (0x39d3 -> 0x39d4, 0x3a08 -> 0x3a09). The skill rows come
     # from Type-105 unlock items in the bag and the upgrade cost from the current

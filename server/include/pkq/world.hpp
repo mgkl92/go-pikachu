@@ -1042,6 +1042,21 @@ inline constexpr uint8_t kBroodNotReady = 3;
 inline constexpr uint8_t kBroodNoResource = 4;
 inline constexpr uint8_t kBroodSaveFailed = 5;
 inline constexpr uint32_t kBroodAccelerateDiamondPerMinute = 5;
+// 协调训练师 (PM_BalanceTrainerManager, M54 A2 切片 11):
+//   0x54d8 cs_balancetrainer_info    -> 0x54d9 {u16 count, records}
+//   0x54da cs_balancetrainer_levelup -> 0x54db {u32 status, [u32 gerType,
+//                                                 u32 position, record]}
+// The record is {u32 gerTypeID, u32 tableID, u16 bodyCount, body parts}.
+// Status 1 = success, 2 = client text 21200147 (levelup failed), 3 = text
+// 21200152 (already at max level).
+inline constexpr uint16_t kCmdBalanceTrainerInfo = 0x54D8;
+inline constexpr uint16_t kScBalanceTrainerInfo = 0x54D9;
+inline constexpr uint16_t kCmdBalanceTrainerLevelup = 0x54DA;
+inline constexpr uint16_t kScBalanceTrainerLevelup = 0x54DB;
+inline constexpr uint32_t kBalanceTrainerOk = 1;
+inline constexpr uint32_t kBalanceTrainerFailed = 2;
+inline constexpr uint32_t kBalanceTrainerMaxLevel = 3;
+inline constexpr uint32_t kBalanceTrainerBreakthroughItemCount = 1;
 // 家园 (batch 4, first self-built module). cs_home_info 0x5141 -> 0x5142 and
 // cs_home_build 0x5143 -> 0x5144; both are request+1 because
 // PM_HomeLandManager::onServerMsgRecv registers them that way.
@@ -4267,6 +4282,10 @@ class World {
   void OnTrainerRearInsert(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrainerRearMature(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrainerRearAccelerate(SessionState* session, SerBuffer* in,
+                               SerBuffer* out);
+  void OnBalanceTrainerInfo(SessionState* session, SerBuffer* in,
+                            SerBuffer* out);
+  void OnBalanceTrainerLevelup(SessionState* session, SerBuffer* in,
                                SerBuffer* out);
   // The season's HP pool. A season row may pin it (`max_hp != 0`); otherwise it
   // is `MakeActor(boss, level).max_hp * kNanmBossHpScale`, i.e. derived from

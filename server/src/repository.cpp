@@ -72,7 +72,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 78;
+constexpr int kSchemaVersion = 79;
 
 namespace {
 
@@ -1688,6 +1688,21 @@ bool Repository::Migrate() {
     version = 78;
     if (!SetUserVersion(version)) return false;
   }
+  // v78 -> v79: 协调训练师 progress (M54 A2 切片 11, PM_BalanceTrainerManager
+  // 0x54D8/0x54DA). One row per trained body part; level 0 / exp 0 has no row.
+  if (version < 79) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_balance_trainer("
+              "role_id INTEGER NOT NULL,"
+              "ger_type INTEGER NOT NULL,"
+              "position_id INTEGER NOT NULL,"
+              "level INTEGER NOT NULL,"
+              "exp INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, ger_type, position_id))")) {
+      return false;
+    }
+    version = 79;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1839,6 +1854,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadMirageTeam(&role);
   LoadTrainerProf(&role);
   LoadBrood(&role);
+  LoadBalanceTrainer(&role);
   LoadEquips(&role);
   LoadFormation(&role);
   LoadDungeonClears(&role);
@@ -2142,6 +2158,39 @@ bool Repository::LoadBrood(Role* role) {
     role->brood_machines.push_back(machine);
   }
   role->brood_machines_dirty = !clean;
+  return true;
+}
+
+bool Repository::LoadBalanceTrainer(Role* role) {
+  role->balance_trainer_parts.clear();
+  bool clean = true;
+  Statement stmt(db_,
+                 "SELECT ger_type,position_id,level,exp FROM role_balance_trainer "
+                 "WHERE role_id=?1 ORDER BY ger_type,position_id");
+  stmt.BindInt64(1, role->id);
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    const int64_t ger_type = sqlite3_column_int64(stmt.stmt, 0);
+    const int64_t position = sqlite3_column_int64(stmt.stmt, 1);
+    const int64_t level = sqlite3_column_int64(stmt.stmt, 2);
+    const int64_t exp = sqlite3_column_int64(stmt.stmt, 3);
+    const bool valid = ger_type > 0 && ger_type <= 0xFFFF &&
+                       position >= 1 && position <= 6 && level >= 0 &&
+                       level <= 100 && exp >= 0 && exp <= 0xFFFFFFFFLL &&
+                       !(level == 0 && exp == 0);
+    if (!valid) {
+      clean = false;
+      continue;
+    }
+    const uint32_t key = Role::BalanceTrainerKey(
+        static_cast<uint16_t>(ger_type), static_cast<uint8_t>(position));
+    if (role->balance_trainer_parts.count(key) != 0) {
+      clean = false;
+      continue;
+    }
+    role->balance_trainer_parts[key] = BalanceTrainerPartState{
+        static_cast<uint32_t>(level), static_cast<uint32_t>(exp)};
+  }
+  role->balance_trainer_parts_dirty = !clean;
   return true;
 }
 
@@ -3588,6 +3637,39 @@ bool Repository::SaveTrainerProf(const Role& role) {
   return true;
 }
 
+bool Repository::SaveBalanceTrainer(const Role& role) {
+  if (!role.balance_trainer_parts_dirty) return true;
+  {
+    Statement del(db_, "DELETE FROM role_balance_trainer WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] delete role_balance_trainer failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  for (const auto& [key, state] : role.balance_trainer_parts) {
+    if (state.level == 0 && state.exp == 0) continue;
+    const int64_t ger_type = static_cast<int64_t>((key >> 8) & 0xFFFF);
+    const int64_t position = static_cast<int64_t>(key & 0xFF);
+    Statement stmt(
+        db_,
+        "INSERT INTO role_balance_trainer(role_id,ger_type,position_id,level,exp) "
+        "VALUES(?1,?2,?3,?4,?5)");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, ger_type);
+    stmt.BindInt64(3, position);
+    stmt.BindInt64(4, static_cast<int64_t>(state.level));
+    stmt.BindInt64(5, static_cast<int64_t>(state.exp));
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] insert role_balance_trainer failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
 bool Repository::SaveItems(const Role& role) {
   // A stack consumed down to zero is erased from role.items, so an upsert-only
   // save left its last nonzero row in the table and LoadItems resurrected it on
@@ -3789,6 +3871,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   const bool trainer_ok = SaveTrainer(role);
   const bool trainer_prof_ok = SaveTrainerProf(role);
   const bool brood_ok = SaveBrood(role);
+  const bool balance_trainer_ok = SaveBalanceTrainer(role);
   const bool equips_ok = SaveEquips(role);
   const bool item_levels_ok = SaveItemLevels(role);
   const bool item_enchants_ok = SaveItemEnchants(role);
@@ -3832,7 +3915,8 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   const bool daily_counters_ok = SaveDailyCounters(role);
   if (!row_ok || !gers_ok || !ger_crystals_ok || !formation_ok || !mirage_ok || !items_ok || !medals_ok ||
       !medal_states_ok || !medal_tasks_ok || !talents_ok || !trainer_ok ||
-      !trainer_prof_ok || !brood_ok || !equips_ok || !item_levels_ok ||
+      !trainer_prof_ok || !brood_ok || !balance_trainer_ok ||
+      !equips_ok || !item_levels_ok ||
       !item_enchants_ok ||
       !item_up_stars_ok || !item_ranks_ok || !item_legends_ok ||
       !item_exps_ok || !item_rank_over_tims_ok || !item_z_attrs_ok ||
@@ -3901,6 +3985,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   role.trainer_dirty = false;
   role.trainer_prof_dirty = false;
   role.brood_machines_dirty = false;
+  role.balance_trainer_parts_dirty = false;
   return true;
 }
 

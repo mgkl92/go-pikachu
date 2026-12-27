@@ -297,6 +297,7 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     proto.spconst = static_cast<uint16_t>(ToU32(row.Get("spconst")));
     proto.rank_god1 = static_cast<uint16_t>(ToU32(row.Get("rankgod1")));
     proto.rank_saint1 = static_cast<uint16_t>(ToU32(row.Get("ranksaint1")));
+    proto.importance = static_cast<uint16_t>(ToU32(row.Get("gerimportance")));
     proto.is_light = ToU32(row.Get("islight")) != 0;
     proto.is_physics = ToU32(row.Get("IsPhy")) != 0;
     proto.enchant_type = static_cast<uint8_t>(ToU32(row.Get("enchantType")));
@@ -385,6 +386,7 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
       if (const std::string* value = row.Get("super_star")) {
         proto.sub_star = static_cast<uint8_t>(ToU32(value));
       }
+      proto.importance = static_cast<uint16_t>(ToU32(row.Get("gerimportance")));
       proto.is_light = ToU32(row.Get("islight")) != 0;
       proto.is_physics = ToU32(row.Get("IsPhy")) != 0;
       proto.enchant_type = static_cast<uint8_t>(ToU32(row.Get("enchantType")));
@@ -4103,6 +4105,123 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // 协调训练师 (PM_BalanceTrainerManager, function type 836): four TSV tables
+  // under xml/profession_coordination. position_to_ger lists the 57 trainable
+  // spirits and their five active body parts; position_level carries the six
+  // per-position level ladders (0..100); ger_exp maps (gerimportance, quality)
+  // to the material exp; item_exp lists the six breakthrough stones 33109..33114
+  // in position order.
+  {
+    auto is_u32 = [](const std::string& text) {
+      if (text.empty()) return false;
+      for (unsigned char c : text) {
+        if (std::isdigit(c) == 0) return false;
+      }
+      return true;
+    };
+    auto u32 = [](const std::string& text) {
+      return static_cast<uint32_t>(std::strtoul(text.c_str(), nullptr, 10));
+    };
+    for (auto& rows : balance_trainer_levels_) rows.assign(101, {});
+    const TsvTable levels = ParseTsv(
+        ReadFile(decoded_dir + "/xml/profession_coordination/position_level"));
+    const int lv_pos = levels.ColumnIndex("position_id");
+    const int lv_level = levels.ColumnIndex("level");
+    const int lv_exp = levels.ColumnIndex("level_exp");
+    const int lv_rank = levels.ColumnIndex("rank");
+    const int lv_max = levels.ColumnIndex("level_max");
+    const int lv_attr_type = levels.ColumnIndex("attr_type");
+    const int lv_attr_value = levels.ColumnIndex("attr_value");
+    if (lv_pos >= 0 && lv_level >= 0 && lv_exp >= 0 && lv_rank >= 0 &&
+        lv_max >= 0 && lv_attr_type >= 0 && lv_attr_value >= 0) {
+      const int max_col = std::max({lv_pos, lv_level, lv_exp, lv_rank, lv_max,
+                                    lv_attr_type, lv_attr_value});
+      for (const auto& row : levels.rows) {
+        if (static_cast<int>(row.size()) <= max_col ||
+            !is_u32(row[lv_pos]) || !is_u32(row[lv_level])) {
+          continue;
+        }
+        const uint32_t position_id = u32(row[lv_pos]);
+        const uint32_t level = u32(row[lv_level]);
+        if (position_id < 1 || position_id > 6 || level > 100) continue;
+        BalanceTrainerLevelProto proto;
+        proto.level_exp = u32(row[lv_exp]);
+        proto.rank = u32(row[lv_rank]);
+        proto.level_max = u32(row[lv_max]);
+        proto.attr_type = u32(row[lv_attr_type]);
+        proto.attr_value = u32(row[lv_attr_value]);
+        balance_trainer_levels_[position_id - 1][level] = proto;
+      }
+    }
+
+    const TsvTable position_to_ger = ParseTsv(
+        ReadFile(decoded_dir + "/xml/profession_coordination/position_to_ger"));
+    for (const auto& row : position_to_ger.rows) {
+      if (row.size() < 26 || !is_u32(row[0]) || !is_u32(row[1])) continue;
+      BalanceTrainerGerProto proto;
+      proto.id = u32(row[0]);
+      const uint32_t ger_id = u32(row[1]);
+      if (proto.id == 0 || ger_id == 0 || ger_id > 0xFFFF) continue;
+      proto.ger_id = static_cast<uint16_t>(ger_id);
+      for (size_t slot = 0; slot < 6; ++slot) {
+        const size_t base = 2 + slot * 4;
+        if (!is_u32(row[base])) continue;
+        const uint32_t position_id = u32(row[base]);
+        if (position_id == 0) continue;
+        if (position_id > 6) continue;
+        BalanceTrainerPartProto part;
+        part.position_id = static_cast<uint8_t>(position_id);
+        part.name = row[base + 1];
+        part.image = row[base + 2];
+        part.talk = row[base + 3];
+        proto.parts.push_back(std::move(part));
+      }
+      if (proto.parts.empty()) continue;
+      balance_trainer_ger_index_[proto.ger_id] = balance_trainer_gers_.size();
+      balance_trainer_gers_.push_back(std::move(proto));
+    }
+
+    const TsvTable ger_exp = ParseTsv(
+        ReadFile(decoded_dir + "/xml/profession_coordination/ger_exp"));
+    const int ge_key = ger_exp.ColumnIndex("gerimportance");
+    std::array<int, 31> ge_cols;
+    ge_cols.fill(-1);
+    for (int q = 0; q <= 30; ++q) {
+      ge_cols[static_cast<size_t>(q)] =
+          ger_exp.ColumnIndex("ger_" + std::to_string(q) + "_exp");
+    }
+    if (ge_key >= 0) {
+      for (const auto& row : ger_exp.rows) {
+        if (static_cast<int>(row.size()) <= ge_key || !is_u32(row[ge_key])) {
+          continue;
+        }
+        const uint32_t importance = u32(row[ge_key]);
+        if (importance > 0xFFFF) continue;
+        std::vector<uint32_t> exps(31, 0);
+        for (int q = 0; q <= 30; ++q) {
+          const int col = ge_cols[static_cast<size_t>(q)];
+          if (col >= 0 && static_cast<int>(row.size()) > col &&
+              is_u32(row[col])) {
+            exps[static_cast<size_t>(q)] = u32(row[col]);
+          }
+        }
+        balance_material_exp_[static_cast<uint16_t>(importance)] =
+            std::move(exps);
+      }
+    }
+
+    const TsvTable item_exp = ParseTsv(
+        ReadFile(decoded_dir + "/xml/profession_coordination/item_exp"));
+    for (const auto& row : item_exp.rows) {
+      if (row.empty() || !is_u32(row[0])) continue;
+      const uint32_t item_id = u32(row[0]);
+      if (item_id == 0 || item_id > 0xFFFF) continue;
+      balance_breakthrough_items_.push_back(item_id);
+    }
+    std::sort(balance_breakthrough_items_.begin(),
+              balance_breakthrough_items_.end());
+  }
+
   for (const StageProto& stage : stages_) {
     for (uint32_t reward_id : stage.reward_ids) {
       if (chapter_rewards_.find(reward_id) != chapter_rewards_.end()) ++box_count;
@@ -4211,6 +4330,10 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
   std::printf("[catalog] %zu brood products, %zu brood eggs "
               "(xml/item/egg_cultivate)\n",
               brood_products_.size(), brood_eggs_.size());
+  std::printf("[catalog] %zu 协调训练师 targets, %zu material exp rows, "
+              "%zu breakthrough items (xml/profession_coordination)\n",
+              balance_trainer_gers_.size(), balance_material_exp_.size(),
+              balance_breakthrough_items_.size());
   std::printf("[catalog] %zu trainer specialization skill rows, %zu character rows\n",
               trainer_special_skills_.size(), trainer_special_characters_.size());
   return !gers_.empty();

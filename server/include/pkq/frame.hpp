@@ -182,6 +182,9 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x41A6: return 0x41A7;  // cs_trainerRear_insert -> sc_trainerRear_insert
     case 0x41A8: return 0x41A9;  // cs_trainerRear_mature -> sc_trainerRear_mature
     case 0x41AA: return 0x41AB;  // cs_trainerRear_accelerate -> sc_trainerRear_accelerate
+    // 协调训练师 (PM_BalanceTrainerManager): both pairs keep normal +1.
+    case 0x54D8: return 0x54D9;  // cs_balancetrainer_info -> sc_balancetrainer_info
+    case 0x54DA: return 0x54DB;  // cs_balancetrainer_levelup -> sc_balancetrainer_levelup
     // 小百变怪换体 (PM_LayerGerExchangeMain): cs_ger2_exchange 0x47e7 answers
     // with sc_ger2_exchange 0x47e8.
     case 0x47E7: return 0x47E8;  // cs_ger2_exchange -> sc_ger2_exchange

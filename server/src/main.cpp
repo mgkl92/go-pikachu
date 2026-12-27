@@ -564,6 +564,10 @@ int SelfTest() {
          "cs_trainerRear_mature reply is 0x41A9");
   expect(pkq::ResponseCommandFor(0x41AA) == 0x41AB,
          "cs_trainerRear_accelerate reply is 0x41AB");
+  expect(pkq::ResponseCommandFor(0x54D8) == 0x54D9,
+         "cs_balancetrainer_info reply is 0x54D9");
+  expect(pkq::ResponseCommandFor(0x54DA) == 0x54DB,
+         "cs_balancetrainer_levelup reply is 0x54DB");
   expect(pkq::ResponseCommandFor(0x5B69) == 0x5B6B, "cs_rate_info reply is 0x5B6B");
   expect(pkq::ResponseCommandFor(0x5B6C) == 0x5B6F, "cs_rate_class reply is 0x5B6F");
   expect(pkq::ResponseCommandFor(0x5B70) == 0x5B71, "cs_rate_search reply is 0x5B71");
