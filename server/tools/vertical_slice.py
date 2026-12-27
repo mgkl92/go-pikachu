@@ -423,6 +423,14 @@ CMD_GER_BATCH_UPRANK = 0x28FA
 CMD_GER_PINKGER_UP_RANK = 0x35E9
 # 小百变怪换体 (M18): 0x47E7 -> 0x47E8 {u8 status}.
 CMD_GER2_EXCHANGE = 0x47E7
+# 水晶 (M18): info 0x533A -> 0x533B, uplevel 0x5335 -> 0x5336, uprank
+# 0x5337 -> 0x5338. Requests {u64 gerUID} / {u8 type, u64 amount, u64 gerUID}.
+CMD_GER_CRYSTAL_INFO = 0x533A
+SC_GER_CRYSTAL_INFO = 0x533B
+CMD_GER_CRYSTAL_UPLEVEL = 0x5335
+SC_GER_CRYSTAL_UPLEVEL = 0x5336
+CMD_GER_CRYSTAL_UPRANK = 0x5337
+SC_GER_CRYSTAL_UPRANK = 0x5338
 # 资质确认 0x2900 -> 0x2901 {u8 status, [u64 uid, u8 lv, u64 exp]}
 CMD_GER_UP_INTELLIGENCE = 0x2900
 # 转生: conditions 0x27B7 -> 0x27B8 (7 x u32), confirm 0x27B5 -> 0x27B6 (u32).
@@ -8172,6 +8180,34 @@ def run(port: int, account: str) -> bool:
         "invalid target types and truncated payloads with status 2",
         ger2_bad == [(0x47E8, 2, True)] * 8,
         f"responses={ger2_bad}")
+
+    # 26g. 水晶 (M18): cs_crystal_info 0x533a -> 0x533b, uplevel 0x5335 ->
+    # 0x5336 and uprank 0x5337 -> 0x5338. The fresh starter is below role level
+    # 200 and has a gestar<7 template, so all three reject; persistence_check.py
+    # phase 128 covers the unlocked slot prefix, level/rank exp and SIGKILL.
+    crystal_bad = []
+    for cmd in (CMD_GER_CRYSTAL_INFO,
+                CMD_GER_CRYSTAL_UPLEVEL,
+                CMD_GER_CRYSTAL_UPRANK):
+        payloads = (
+            struct.pack(">Q", ger_uid),
+            struct.pack(">Q", 9999),
+            struct.pack(">BQQ", 1, 12000, ger_uid),
+            struct.pack(">BQQ", 1, 0, ger_uid),
+            struct.pack(">BQ", 1, 12000),
+            b"",
+        )
+        for payload in payloads:
+            reply = client.call(cmd, payload)
+            rr = Reader(reply.payload)
+            crystal_bad.append((reply.cmd, rr.u8(), rr.pos == len(rr.data)))
+    failures += not step(
+        "cs_crystal_info/uplevel/uprank 0x533a/0x5335/0x5337 reject the "
+        "gate-locked starter, unknown uids, zero/truncated payloads with status 2",
+        crystal_bad == [(SC_GER_CRYSTAL_INFO, 2, True)] * 6
+        + [(SC_GER_CRYSTAL_UPLEVEL, 2, True)] * 6
+        + [(SC_GER_CRYSTAL_UPRANK, 2, True)] * 6,
+        f"responses={crystal_bad}")
 
     # 27. 宝典 (M20, PM_GerHandBookManager). The window is client-side: its eight
     # tabs are built from xml/ger_handbook by initConfig @0x13cdf94, so 0x5AA3 only

@@ -522,6 +522,39 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 
 ---
 
+## 4.9 水晶链 `cs_crystal_info/uplevel/uprank` 0x533A/0x5335/0x5337 → 0x533B/0x5336/0x5338（M54 A2 切片 6）
+
+- 协议：三条请求分别 `{u64 gerUID}`（info）、`{u8 type, u64 amount, u64 gerUID}`
+  （uplevel/uprank），应答分别为 `0x533B`、`0x5336`、`0x5338`；info 成功
+  `{u8 1, u64 gerUID, u8 physicsFlag, u16 count, count×{u8 type,u8 rank,u16 level,
+  u64 levelExp,u64 rankExp}}`，uplevel/uprank 成功
+  `{u8 1, u8 selectedType, u64 gerUID, state row}`，失败均仅 `{u8 2}`。
+  真实客户端回复 id 为 info 0x533A→0x533B、uplevel 0x5335→0x5336、uprank
+  0x5337→0x5338；`frame.hpp ResponseCommandFor` 已显式登记。
+- 配表：Catalog 解析 `xml/crystal` 12 类型×7 rank（84 行）到 `GerCrystalProto`：
+  `lmax`、`roleLevle`、`gerRank`/`pinkrank`、`gerAwake`、`ExpSum`、`RankCost`；
+  解析 `xml/general`/`supergeneral`/`mirgeneral` 的 `IsPhy` 到 `GerProto.is_physics`。
+  第 5 槽按物理/非物理分别使用 type 6/12，info 的 `physicsFlag` 对应回 2/1。
+- 解锁门：模板 `star > 6` 且角色 `level >= 200`；info 逐槽按 `xml/crystal`
+  rank1 行校验 `roleLevle`、`gerRank`（普通形态）或 `pinkrank`（闪光形态）、
+  `gerAwake`（ger 觉醒技能数），返回解锁前缀；非解锁/非活跃槽的 uplevel/uprank
+  一律拒绝。
+- 经验与成本：level 经验公式复用 `PM_CrystalManager::getCurrentRankPerLevelUpExp`：
+  `d = level*20/maxLevel + 5`，`floor((d*d*(ExpSum/maxLevel)/250)/1000)*1000`；
+  uplevel 每 1 金币买 1 点 levelExp，跨级直至本 rank 的 `lmax` 且封顶后 exp0；
+  uprank 每 1 个物品 `32024` 源质晶簇买 1 点 rankExp，按当前 rank 的 `RankCost`
+  跨 rank 直至 rank 7，保留 level/levelExp。
+- 状态与持久化：schema v76 新增 `ger_crystal(role_id, ger_id, crystal_type,
+  crystal_rank, crystal_level, level_exp, rank_exp)` 表（默认 rank1/level1/exp0
+  无行），写前整份 `Role` 快照、`SaveRole` 失败完整回滚；成功 `uplevel` 推货币
+  `0x277D/0x277F`，`uprank` 推 `PushItemCounts` 道具计数帧。
+- 校验：`vertical_slice.py` 步骤 26g（锁定初始精灵/未知 uid/零值/截断/空包共
+  18 条拒绝回 status2）；`persistence_check.py` phase 128 六条（解锁前缀与
+  物理/非物理槽、非法/不足请求不落库、部分 levelExp/rankExp 持久化、升阶至
+  rank 7 保留 levelExp、SIGKILL 后保留与重放拒绝）。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。
@@ -542,8 +575,8 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
    同时 `GerData::copyData` 的 `speed(+0x180)` 字段改用 table 的 type 27（不再恒 0）。
    `vertical_slice` 的第 5 步改成读真实帧（校验 12=100 / 15=15 / 27=38、70/70 字节
    消费），第 12 步（升级药）改从 `cs_ger_info` 读升级前后等级/经验。
-7. **转生/阶位链**：二转升星、二转换体、批量升星、闪光升阶与小百变怪换体已落地
-   （§4.4–§4.8）；`0x35FD` 闪光分支升阶仍需逐个取证。
+7. **转生/阶位链**：二转升星、二转换体、批量升星、闪光升阶、小百变怪换体与水晶链已落地
+   （§4.4–§4.9）；`0x35FD` 闪光分支升阶与魂装链仍需逐个取证。
 
 ---
 

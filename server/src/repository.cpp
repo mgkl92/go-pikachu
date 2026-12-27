@@ -72,7 +72,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 75;
+constexpr int kSchemaVersion = 76;
 
 namespace {
 
@@ -1634,6 +1634,24 @@ bool Repository::Migrate() {
     version = 75;
     if (!SetUserVersion(version)) return false;
   }
+  // v75 -> v76: per-spirit crystal progression (cs_crystal_info 0x533a,
+  // cs_crystal_uplevel 0x5335, cs_crystal_uprank 0x5337). Rank 1 / level 1 /
+  // zero exp is the implicit default and has no row.
+  if (version < 76) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS ger_crystal("
+              "role_id INTEGER NOT NULL,"
+              "ger_id INTEGER NOT NULL,"
+              "crystal_type INTEGER NOT NULL,"
+              "crystal_rank INTEGER NOT NULL,"
+              "crystal_level INTEGER NOT NULL,"
+              "level_exp INTEGER NOT NULL,"
+              "rank_exp INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, ger_id, crystal_type))")) {
+      return false;
+    }
+    version = 76;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1760,6 +1778,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
       static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 33));
 
   LoadGers(&role);
+  LoadGerCrystals(&role);
   LoadItems(&role);
   LoadItemLevels(&role);
   LoadItemEnchants(&role);
@@ -2809,6 +2828,70 @@ bool Repository::LoadItemAlphaSouls(Role* role) {
   return true;
 }
 
+bool Repository::SaveGerCrystals(const Role& role) {
+  if (!role.ger_crystals_dirty) return true;
+  {
+    Statement del(db_, "DELETE FROM ger_crystal WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) return false;
+  }
+  for (const auto& [key, state] : role.ger_crystals) {
+    if (state.IsDefault()) continue;
+    if (role.FindGer(key.first) == nullptr) continue;
+    if (state.rank < 1 || state.rank > 7 || state.level < 1 ||
+        state.level > 0xFFFF || state.rank_exp > 0x7FFFFFFFFFFFFFFFULL ||
+        state.level_exp > 0x7FFFFFFFFFFFFFFFULL) {
+      continue;
+    }
+    Statement insert(
+        db_,
+        "INSERT INTO ger_crystal(role_id,ger_id,crystal_type,crystal_rank,"
+        "crystal_level,level_exp,rank_exp) VALUES(?1,?2,?3,?4,?5,?6,?7)");
+    insert.BindInt64(1, role.id);
+    insert.BindInt64(2, key.first);
+    insert.BindInt(3, static_cast<int>(key.second));
+    insert.BindInt(4, static_cast<int>(state.rank));
+    insert.BindInt(5, static_cast<int>(state.level));
+    insert.BindInt64(6, static_cast<int64_t>(state.level_exp));
+    insert.BindInt64(7, static_cast<int64_t>(state.rank_exp));
+    if (sqlite3_step(insert.stmt) != SQLITE_DONE) return false;
+  }
+  return true;
+}
+
+bool Repository::LoadGerCrystals(Role* role) {
+  Statement stmt(db_,
+                 "SELECT ger_id,crystal_type,crystal_rank,crystal_level,"
+                 "level_exp,rank_exp FROM ger_crystal WHERE role_id=?1 "
+                 "ORDER BY ger_id,crystal_type");
+  stmt.BindInt64(1, role->id);
+  bool pruned = false;
+  while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    const int64_t ger_id = sqlite3_column_int64(stmt.stmt, 0);
+    const int64_t raw_type = sqlite3_column_int64(stmt.stmt, 1);
+    const int64_t raw_rank = sqlite3_column_int64(stmt.stmt, 2);
+    const int64_t raw_level = sqlite3_column_int64(stmt.stmt, 3);
+    const int64_t raw_level_exp = sqlite3_column_int64(stmt.stmt, 4);
+    const int64_t raw_rank_exp = sqlite3_column_int64(stmt.stmt, 5);
+    if (ger_id <= 0 || raw_type < 1 || raw_type > 12 || raw_rank < 1 ||
+        raw_rank > 7 || raw_level < 1 || raw_level > 0xFFFF ||
+        raw_level_exp < 0 || raw_rank_exp < 0 ||
+        role->FindGer(ger_id) == nullptr) {
+      pruned = true;
+      continue;
+    }
+    GerCrystalState state;
+    state.rank = static_cast<uint8_t>(raw_rank);
+    state.level = static_cast<uint16_t>(raw_level);
+    state.level_exp = static_cast<uint64_t>(raw_level_exp);
+    state.rank_exp = static_cast<uint64_t>(raw_rank_exp);
+    if (state.IsDefault()) continue;
+    role->ger_crystals[{ger_id, static_cast<uint8_t>(raw_type)}] = state;
+  }
+  if (pruned) role->ger_crystals_dirty = true;
+  return true;
+}
+
 bool Repository::SaveItemRankOverTims(const Role& role) {
   if (!role.item_rank_over_tims_dirty) return true;
   {
@@ -3429,6 +3512,7 @@ bool Repository::SaveRole(Role& role) {
   stmt.BindInt64(32, role.id);
   const bool row_ok = sqlite3_step(stmt.stmt) == SQLITE_DONE;
   const bool gers_ok = SaveGers(role);
+  const bool ger_crystals_ok = SaveGerCrystals(role);
   const bool formation_ok = SaveFormation(role);
   const bool mirage_ok = SaveMirageTeam(role);
   const bool items_ok = SaveItems(role);
@@ -3478,7 +3562,7 @@ bool Repository::SaveRole(Role& role) {
   const bool legacy_sign_ok = SaveLegacySign(role);
   const bool task_ok = SaveTaskClaims(role);
   const bool daily_counters_ok = SaveDailyCounters(role);
-  if (!row_ok || !gers_ok || !formation_ok || !mirage_ok || !items_ok || !medals_ok ||
+  if (!row_ok || !gers_ok || !ger_crystals_ok || !formation_ok || !mirage_ok || !items_ok || !medals_ok ||
       !medal_states_ok || !medal_tasks_ok || !talents_ok || !trainer_ok ||
       !trainer_prof_ok || !equips_ok || !item_levels_ok || !item_enchants_ok ||
       !item_up_stars_ok || !item_ranks_ok || !item_legends_ok ||
@@ -3497,6 +3581,7 @@ bool Repository::SaveRole(Role& role) {
   }
   if (!Exec("COMMIT")) return false;
   role.dungeon_clears_dirty = false;
+  role.ger_crystals_dirty = false;
   role.formation_dirty = false;
   role.mirage_team_dirty = false;
   role.equips_dirty = false;

@@ -38,6 +38,10 @@ struct GerProto {
   // `general.islight` = 1 for the 闪光 variant (22010 for 2010 etc.). The
   // pokedex counts those separately (ger_handbook_task type 9).
   bool is_light = false;
+  // `general/supergeneral.IsPhy`: GerTemplete::getIsphysics. sc_crystal_info
+  // sends 1 + is_physics as the GerData::setIsPhysics flag (1 false, 2 true),
+  // and crystal slot 5 is type 6 when physical else type 12.
+  bool is_physics = false;
   // `general.enchantType` 1..8, the 系别 the 闪光能力 page groups spirits by (see
   // HandbookFlashRowProto). 0 for rows that are not usable spirits (trainers).
   uint8_t enchant_type = 0;
@@ -127,6 +131,24 @@ struct GerRankGodCostProto {
 struct GerRankCostProto {
   uint32_t coin = 0;
   uint32_t item_cost = 0;
+};
+
+// One row of `xml/crystal` (`<crystal type="1..12" rank="1..7" .../>`).
+// Crystals are per-spirit progression entries sent by cs_crystal_info
+// (0x533a) and advanced by cs_crystal_uplevel/uprank (0x5335/0x5337).
+// ExpSum/max_level feed getCurrentRankPerLevelUpExp; RankCost is the number of
+// item 32024 needed to advance from this rank; unlock_* picks which crystal
+// slots are visible for the spirit.
+struct GerCrystalProto {
+  uint8_t type = 0;
+  uint8_t rank = 0;
+  uint16_t max_level = 0;
+  uint16_t unlock_role_level = 0;
+  uint16_t unlock_ger_rank = 0;
+  uint16_t unlock_pink_rank = 0;
+  uint16_t unlock_ger_awake = 0;
+  uint64_t exp_sum = 0;
+  uint32_t rank_cost = 0;
 };
 
 // One `<reward>` under `xml/superger_rank`'s `<gerrank gerid="..." rank="...">`.
@@ -1255,6 +1277,12 @@ class Catalog {
       uint8_t star, uint8_t quality) const;
   [[nodiscard]] const GerSuperRankCostProto* FindSuperGerRankCost(
       uint16_t ger_type_id, uint8_t quality) const;
+  [[nodiscard]] const GerCrystalProto* FindGerCrystal(uint8_t type,
+                                                       uint8_t rank) const;
+  // PM_CrystalManager::getCurrentRankPerLevelUpExp: the gold/level-exp step at
+  // `level` for a crystal type/rank, floored to 1000 like the client.
+  [[nodiscard]] uint64_t GerCrystalLevelUpExp(uint8_t type, uint8_t rank,
+                                               uint16_t level) const;
   // `xml/ger_evolution/evolution_more`: whether the type belongs to a branch
   // rank-up tree (getRankUpTreeBase -> IsBranchRankUpGer), and the client's
   // IsRankUpTreeGer(family_type, quality, food_type) relation.
@@ -2433,6 +2461,7 @@ class Catalog {
   std::unordered_map<uint16_t, GerRankGodCostProto> ger_rank_god_costs_;
   std::unordered_map<uint16_t, GerRankCostProto> ger_rank_costs_;
   std::unordered_map<uint32_t, GerSuperRankCostProto> super_ger_rank_costs_;
+  std::unordered_map<uint16_t, GerCrystalProto> ger_crystals_;
   std::unordered_map<uint16_t, std::unordered_map<uint16_t, uint8_t>>
       super_ger_rank_trees_;
   std::unordered_map<uint16_t, uint16_t> super_ger_rank_bases_;

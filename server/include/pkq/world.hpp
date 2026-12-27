@@ -462,6 +462,23 @@ inline constexpr uint8_t kGer2ExchangeOk = 1;
 inline constexpr uint8_t kGer2ExchangeFailed = 2;
 inline constexpr uint32_t kGerExchangeSourceTypeId = 37350;
 
+// 水晶 (cs_crystal_info 0x533a -> 0x533b, cs_crystal_uplevel 0x5335 -> 0x5336,
+// cs_crystal_uprank 0x5337 -> 0x5338). Crystals are per-spirit entries from
+// xml/crystal; slot 5 is type 6 for physical spirits and type 12 otherwise.
+// info replies {u8 status, u64 gerUID, u8 physicsFlag, u16 count, rows}, where
+// a row is {u8 type, u8 rank, u16 level, u64 levelExp, u64 rankExp}. uplevel /
+// uprank requests are {u8 crystalType, u64 amount, u64 gerUID}: amount is gold
+// for level (1 gold = 1 level exp) or count of item 32024 for rank. Success
+// replies {u8 status, u8 selection, u64 gerUID, row}.
+inline constexpr uint16_t kCmdGerCrystalInfo = 0x533A;
+inline constexpr uint16_t kCmdGerCrystalUpLevel = 0x5335;
+inline constexpr uint16_t kCmdGerCrystalUpRank = 0x5337;
+inline constexpr uint8_t kGerCrystalOk = 1;
+inline constexpr uint8_t kGerCrystalFailed = 2;
+inline constexpr uint32_t kGerCrystalMaterialItemId = 32024;
+inline constexpr uint8_t kGerCrystalMaxRank = 7;
+inline constexpr uint8_t kGerCrystalSlotCount = 11;
+
 // 觉醒 (M46f phase 2): four client commands from TK_GerManager. Each reply is
 // {u8 status, ...} where status 1 means success.
 //   cs_awake_ger 0x5079 {u64 gerUID, u8 slot} -> sc_awake_ger 0x507A
@@ -3700,6 +3717,9 @@ class World {
   void OnGerBatchUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerPinkGerUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGer2Exchange(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerCrystalInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerCrystalUpLevel(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerCrystalUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialSelect(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialClear(SessionState* session, SerBuffer* in, SerBuffer* out);

@@ -46,6 +46,23 @@ struct ItemStack {
   uint32_t count = 0;
 };
 
+// Per-spirit crystal progression (cs_crystal_* 0x5335/0x5337/0x533a, table
+// `ger_crystal`, schema v76). A missing row is rank 1 / level 1 / 0 exp.
+struct GerCrystalState {
+  uint8_t rank = 1;
+  uint16_t level = 1;
+  uint64_t level_exp = 0;
+  uint64_t rank_exp = 0;
+
+  [[nodiscard]] bool IsDefault() const {
+    return rank == 1 && level == 1 && level_exp == 0 && rank_exp == 0;
+  }
+  bool operator==(const GerCrystalState& other) const {
+    return rank == other.rank && level == other.level &&
+           level_exp == other.level_exp && rank_exp == other.rank_exp;
+  }
+};
+
 // 奖章 (M46g, schema v55). Each owned medal is one instance (`id` is the wire
 // uid) of an item id 43001..43030 in one of the three handbook kinds (0 normal,
 // 1 alpha, 2 shadow). `slot` is the 0..7 wear slot while `ger_id != 0`; an
@@ -476,6 +493,10 @@ struct Role {
   // table `item_alpha_soul`, schema v75). Soul 0 is implicit and has no row.
   std::map<uint32_t, uint16_t> item_alpha_souls;
   bool item_alpha_souls_dirty = false;
+  // (ger_id, crystal_type) -> crystal progression (schema v76, table
+  // `ger_crystal`). Missing entries are the rank-1/level-1 default.
+  std::map<std::pair<int64_t, uint8_t>, GerCrystalState> ger_crystals;
+  bool ger_crystals_dirty = false;
   // dungeon_id -> best clear. Kept out of highest_stage because the star rating
   // has to survive a worse replay: only an improvement overwrites the row.
   std::unordered_map<uint32_t, DungeonClear> dungeon_clears;
@@ -986,6 +1007,23 @@ struct Role {
     if (it != item_alpha_souls.end() && it->second == soul_id) return;
     item_alpha_souls[item_id] = soul_id;
     item_alpha_souls_dirty = true;
+  }
+  [[nodiscard]] GerCrystalState GerCrystal(int64_t ger_id,
+                                           uint8_t crystal_type) const {
+    const auto it = ger_crystals.find({ger_id, crystal_type});
+    return it == ger_crystals.end() ? GerCrystalState{} : it->second;
+  }
+  void SetGerCrystal(int64_t ger_id, uint8_t crystal_type,
+                     const GerCrystalState& state) {
+    const auto key = std::make_pair(ger_id, crystal_type);
+    if (state.IsDefault()) {
+      if (ger_crystals.erase(key) != 0) ger_crystals_dirty = true;
+      return;
+    }
+    const auto it = ger_crystals.find(key);
+    if (it != ger_crystals.end() && it->second == state) return;
+    ger_crystals[key] = state;
+    ger_crystals_dirty = true;
   }
   // Equipment enchant state (M41, table `item_enchant`). Missing rows mean
   // type 0 / level 0 (not enchanted).

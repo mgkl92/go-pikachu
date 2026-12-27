@@ -298,6 +298,7 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     proto.rank_god1 = static_cast<uint16_t>(ToU32(row.Get("rankgod1")));
     proto.rank_saint1 = static_cast<uint16_t>(ToU32(row.Get("ranksaint1")));
     proto.is_light = ToU32(row.Get("islight")) != 0;
+    proto.is_physics = ToU32(row.Get("IsPhy")) != 0;
     proto.enchant_type = static_cast<uint8_t>(ToU32(row.Get("enchantType")));
     proto.attack = ToU32(row.Get("gerAttack"));
     proto.hp = ToU32(row.Get("gerHpMax"));
@@ -385,6 +386,7 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
         proto.sub_star = static_cast<uint8_t>(ToU32(value));
       }
       proto.is_light = ToU32(row.Get("islight")) != 0;
+      proto.is_physics = ToU32(row.Get("IsPhy")) != 0;
       proto.enchant_type = static_cast<uint8_t>(ToU32(row.Get("enchantType")));
       proto.attack = ToU32(row.Get("gerAttack"));
       proto.hp = ToU32(row.Get("gerHpMax"));
@@ -447,6 +449,7 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
           static_cast<uint8_t>(ToU32(row.Get("bornMedalSlot")));
       if (const std::string* name = row.Get("gername")) proto.name = *name;
       proto.star = static_cast<uint8_t>(ToU32(row.Get("gestar")));
+      proto.is_physics = ToU32(row.Get("IsPhy")) != 0;
       proto.enchant_type = static_cast<uint8_t>(ToU32(row.Get("enchantType")));
       proto.attack = ToU32(row.Get("gerAttack"));
       proto.hp = ToU32(row.Get("gerHpMax"));
@@ -3986,6 +3989,45 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // 水晶 (xml/crystal): 12 crystal types x 7 ranks. `type/rank` index the
+  // per-spirit crystal state; `lmax`/ExpSum/RankCost drive level/rank formulas;
+  // `roleLevle` and the gerRank/pinkrank/gerAwake columns gate which slots are
+  // visible for a spirit. Type 6 (physical) and 12 (non-physical) share slot 5.
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/crystal");
+    for (const XmlRow& row : ParseXmlRows(text, "crystal")) {
+      const uint32_t type = ToU32(row.Get("type"));
+      const uint32_t rank = ToU32(row.Get("rank"));
+      const uint32_t max_level = ToU32(row.Get("lmax"));
+      if (type < 1 || type > 12 || rank < 1 || rank > 7 ||
+          max_level == 0) {
+        continue;
+      }
+      GerCrystalProto proto;
+      proto.type = static_cast<uint8_t>(type);
+      proto.rank = static_cast<uint8_t>(rank);
+      proto.max_level =
+          static_cast<uint16_t>(max_level > 0xFFFF ? 0xFFFF : max_level);
+      const uint32_t role_level = ToU32(row.Get("roleLevle"));
+      proto.unlock_role_level =
+          static_cast<uint16_t>(role_level > 0xFFFF ? 0xFFFF : role_level);
+      const uint32_t ger_rank = ToU32(row.Get("gerRank"));
+      proto.unlock_ger_rank =
+          static_cast<uint16_t>(ger_rank > 0xFFFF ? 0xFFFF : ger_rank);
+      const uint32_t pink_rank = ToU32(row.Get("pinkrank"));
+      proto.unlock_pink_rank =
+          static_cast<uint16_t>(pink_rank > 0xFFFF ? 0xFFFF : pink_rank);
+      const uint32_t ger_awake = ToU32(row.Get("gerAwake"));
+      proto.unlock_ger_awake =
+          static_cast<uint16_t>(ger_awake > 0xFFFF ? 0xFFFF : ger_awake);
+      if (const std::string* exp_sum = row.Get("ExpSum")) {
+        proto.exp_sum = std::strtoull(exp_sum->c_str(), nullptr, 10);
+      }
+      proto.rank_cost = ToU32(row.Get("RankCost"));
+      ger_crystals_[static_cast<uint16_t>((type << 8) | rank)] = proto;
+    }
+  }
+
   for (const StageProto& stage : stages_) {
     for (uint32_t reward_id : stage.reward_ids) {
       if (chapter_rewards_.find(reward_id) != chapter_rewards_.end()) ++box_count;
@@ -4086,6 +4128,8 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               "%zu branch tree bases / %zu branch targets\n",
               super_ger_rank_costs_.size(), super_ger_rank_trees_.size(),
               super_ger_rank_bases_.size());
+  std::printf("[catalog] %zu crystal rows (xml/crystal)\n",
+              ger_crystals_.size());
   std::printf("[catalog] %zu trainer specialization skill rows, %zu character rows\n",
               trainer_special_skills_.size(), trainer_special_characters_.size());
   return !gers_.empty();
@@ -4142,6 +4186,34 @@ const GerSuperRankCostProto* Catalog::FindSuperGerRankCost(
     return nullptr;
   }
   return &it->second;
+}
+
+const GerCrystalProto* Catalog::FindGerCrystal(uint8_t type,
+                                                 uint8_t rank) const {
+  if (type < 1 || type > 12 || rank < 1 || rank > 7) return nullptr;
+  const auto it = ger_crystals_.find(
+      static_cast<uint16_t>((static_cast<uint16_t>(type) << 8) | rank));
+  return it == ger_crystals_.end() ? nullptr : &it->second;
+}
+
+uint64_t Catalog::GerCrystalLevelUpExp(uint8_t type, uint8_t rank,
+                                       uint16_t level) const {
+  const GerCrystalProto* proto = FindGerCrystal(type, rank);
+  if (proto == nullptr || proto->max_level == 0 || proto->exp_sum == 0) {
+    return 0;
+  }
+  // PM_CrystalManager::getCurrentRankPerLevelUpExp:
+  //   d = level*20/maxLevel + 5
+  //   floor((d*d*(ExpSum/maxLevel)/250)/1000)*1000
+  const double d = static_cast<double>(level) * 20.0 /
+                       static_cast<double>(proto->max_level) +
+                   5.0;
+  const double raw = ((d * d *
+                       (static_cast<double>(proto->exp_sum) /
+                        static_cast<double>(proto->max_level))) /
+                      250.0) /
+                     1000.0;
+  return static_cast<uint64_t>(static_cast<int64_t>(raw)) * 1000ULL;
 }
 
 bool Catalog::IsSuperGerRankBranchType(uint16_t ger_type_id) const {

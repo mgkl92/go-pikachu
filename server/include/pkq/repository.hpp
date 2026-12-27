@@ -234,6 +234,9 @@ class Repository {
   // Alpha equipment souls (schema v75): one row per souled Type 125..130 item
   // in `item_alpha_soul`, rewritten inside SaveRole.
   bool SaveItemAlphaSouls(const Role& role);
+  // Per-spirit crystals (schema v76): one row per non-default crystal in
+  // `ger_crystal`, rewritten inside SaveRole.
+  bool SaveGerCrystals(const Role& role);
   // 布阵槽位 (schema v53): rewrites role_formation(role_id,pos,ger_id) when
   // formation_dirty is set; ValidateSave prunes stale spirits first.
   bool SaveFormation(Role& role);
@@ -308,6 +311,7 @@ class Repository {
   bool LoadItemAlphaDiamonds(Role* role);
   bool LoadItemAlphaRanks(Role* role);
   bool LoadItemAlphaSouls(Role* role);
+  bool LoadGerCrystals(Role* role);
   bool LoadFormation(Role* role);
   bool LoadDungeonClears(Role* role);
   bool LoadChapterRewards(Role* role);

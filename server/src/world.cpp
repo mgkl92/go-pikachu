@@ -2226,6 +2226,15 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGer2Exchange:
       OnGer2Exchange(session, in, out);
       break;
+    case kCmdGerCrystalInfo:
+      OnGerCrystalInfo(session, in, out);
+      break;
+    case kCmdGerCrystalUpLevel:
+      OnGerCrystalUpLevel(session, in, out);
+      break;
+    case kCmdGerCrystalUpRank:
+      OnGerCrystalUpRank(session, in, out);
+      break;
     case kCmdAwakeGer: OnAwakeGer(session, in, out); break;
     case kCmdAwakeRecastGer: OnAwakeRecastGer(session, in, out); break;
     case kCmdAwakeExchangeSkill: OnAwakeExchangeSkill(session, in, out); break;
@@ -4197,6 +4206,114 @@ Ger* FindGerById(Role* role, uint64_t uid) {
   return nullptr;
 }
 
+std::vector<uint8_t> ActiveCrystalTypes(const GerProto& proto) {
+  // The client's 11 crystal slots: type 1..5, slot 5 is type 6 for physical
+  // spirits or type 12 otherwise, then 7..11.
+  return {1, 2, 3, 4, 5, static_cast<uint8_t>(proto.is_physics ? 6 : 12),
+          7, 8, 9, 10, 11};
+}
+
+bool IsActiveCrystalType(const GerProto& proto, uint8_t type) {
+  const std::vector<uint8_t> types = ActiveCrystalTypes(proto);
+  return std::find(types.begin(), types.end(), type) != types.end();
+}
+
+uint8_t GerAwakeSkillCount(const Ger& ger) {
+  uint8_t count = 0;
+  for (uint16_t skill : ger.awake_skill_ids) {
+    if (skill != 0) ++count;
+  }
+  return count;
+}
+
+bool GerCrystalUnlocked(const Catalog& catalog, const Role& role,
+                        const Ger& ger, const GerProto& proto,
+                        uint8_t type) {
+  const GerCrystalProto* row = catalog.FindGerCrystal(type, 1);
+  if (row == nullptr) return false;
+  if (proto.star <= 6 || role.level < row->unlock_role_level) return false;
+  const uint16_t required_rank =
+      proto.sub_star == 0 ? row->unlock_ger_rank : row->unlock_pink_rank;
+  if (ger.star < required_rank) return false;
+  return GerAwakeSkillCount(ger) >= row->unlock_ger_awake;
+}
+
+bool GerCrystalRemainingLevelExp(const Catalog& catalog,
+                                 const GerCrystalProto& row,
+                                 const GerCrystalState& state,
+                                 uint64_t* remaining) {
+  if (remaining == nullptr || state.level < 1 ||
+      state.level > row.max_level) {
+    return false;
+  }
+  if (state.level == row.max_level) {
+    *remaining = 0;
+    return state.level_exp == 0;
+  }
+  const uint64_t need =
+      catalog.GerCrystalLevelUpExp(row.type, row.rank, state.level);
+  if (need == 0 || state.level_exp >= need) return false;
+  uint64_t total = need - state.level_exp;
+  for (uint32_t level = static_cast<uint32_t>(state.level) + 1;
+       level < row.max_level; ++level) {
+    const uint64_t step =
+        catalog.GerCrystalLevelUpExp(row.type, row.rank,
+                                     static_cast<uint16_t>(level));
+    if (step == 0 || total > UINT64_MAX - step) return false;
+    total += step;
+  }
+  *remaining = total;
+  return true;
+}
+
+bool GerCrystalRemainingRankExp(const Catalog& catalog, uint8_t type,
+                                const GerCrystalState& state,
+                                uint64_t* remaining) {
+  if (remaining == nullptr || state.rank < 1 ||
+      state.rank > kGerCrystalMaxRank) {
+    return false;
+  }
+  if (state.rank == kGerCrystalMaxRank) {
+    *remaining = 0;
+    return state.rank_exp == 0;
+  }
+  const GerCrystalProto* row = catalog.FindGerCrystal(type, state.rank);
+  if (row == nullptr || row->rank_cost == 0 ||
+      state.rank_exp >= row->rank_cost) {
+    return false;
+  }
+  uint64_t total = row->rank_cost - state.rank_exp;
+  for (uint8_t rank = static_cast<uint8_t>(state.rank + 1);
+       rank < kGerCrystalMaxRank; ++rank) {
+    row = catalog.FindGerCrystal(type, rank);
+    if (row == nullptr || row->rank_cost == 0 ||
+        total > UINT64_MAX - row->rank_cost) {
+      return false;
+    }
+    total += row->rank_cost;
+  }
+  *remaining = total;
+  return true;
+}
+
+void WriteGerCrystalRow(SerBuffer* out, uint8_t type,
+                        const GerCrystalState& state) {
+  out->WriteU8(type);
+  out->WriteU8(state.rank);
+  out->WriteU16(state.level);
+  out->WriteU64(state.level_exp);
+  out->WriteU64(state.rank_exp);
+}
+
+void WriteGerCrystalUpdate(SerBuffer* out, uint8_t selected_type,
+                           uint64_t ger_uid, uint8_t crystal_type,
+                           const GerCrystalState& state) {
+  out->WriteU8(kGerCrystalOk);
+  out->WriteU8(selected_type);
+  out->WriteU64(ger_uid);
+  WriteGerCrystalRow(out, crystal_type, state);
+}
+
 }  // namespace
 
 void World::OnGerEat(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -4749,6 +4866,192 @@ void World::OnGer2Exchange(SessionState* session, SerBuffer* in,
               static_cast<unsigned>(kGerExchangeSourceTypeId),
               static_cast<unsigned>(target_type),
               static_cast<unsigned>(role->gers[index].star));
+}
+
+void World::OnGerCrystalInfo(SessionState* session, SerBuffer* in,
+                             SerBuffer* out) {
+  // cs_crystal_info (0x533a) {u64 gerUID} -> sc_crystal_info (0x533b)
+  // {u8 status, u64 gerUID, u8 physicsFlag, u16 count, rows}; failure is
+  // {u8 status}. The client enters this panel at role level 200 on a template
+  // with gestar > 6, and displays the unlocked prefix of the 11 slots.
+  uint64_t ger_uid = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU64(&ger_uid) || role == nullptr || catalog_ == nullptr) {
+    out->WriteU8(kGerCrystalFailed);
+    return;
+  }
+  Ger* ger = FindGerById(role, ger_uid);
+  const GerProto* proto =
+      ger == nullptr ? nullptr : catalog_->FindAnyGer(ger->type_id);
+  if (ger == nullptr || proto == nullptr || role->level < 200 ||
+      proto->star <= 6) {
+    out->WriteU8(kGerCrystalFailed);
+    return;
+  }
+  std::vector<uint8_t> unlocked;
+  for (uint8_t type : ActiveCrystalTypes(*proto)) {
+    if (!GerCrystalUnlocked(*catalog_, *role, *ger, *proto, type)) break;
+    unlocked.push_back(type);
+  }
+  out->WriteU8(kGerCrystalOk);
+  out->WriteU64(ger_uid);
+  out->WriteU8(static_cast<uint8_t>(proto->is_physics ? 2 : 1));
+  out->WriteU16(static_cast<uint16_t>(unlocked.size()));
+  for (uint8_t type : unlocked) {
+    WriteGerCrystalRow(out, type, role->GerCrystal(ger->id, type));
+  }
+  std::printf("[world] crystal_info role=%lld uid=%llu rows=%zu physics=%u\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid), unlocked.size(),
+              static_cast<unsigned>(proto->is_physics ? 2 : 1));
+}
+
+void World::OnGerCrystalUpLevel(SessionState* session, SerBuffer* in,
+                                SerBuffer* out) {
+  // cs_crystal_uplevel (0x5335) {u8 type, u64 goldAmount, u64 gerUID} ->
+  // sc_crystal_uplevel (0x5336). One gold buys one level exp; the client caps
+  // the batch at the exp needed to reach the rank's max level.
+  uint8_t type = 0;
+  uint64_t amount = 0;
+  uint64_t ger_uid = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU8(&type) || !in->ReadU64(&amount) ||
+      !in->ReadU64(&ger_uid) || role == nullptr || catalog_ == nullptr ||
+      repository_ == nullptr || amount == 0) {
+    out->WriteU8(kGerCrystalFailed);
+    return;
+  }
+  Ger* ger = FindGerById(role, ger_uid);
+  const GerProto* proto =
+      ger == nullptr ? nullptr : catalog_->FindAnyGer(ger->type_id);
+  if (ger == nullptr || proto == nullptr ||
+      !IsActiveCrystalType(*proto, type) ||
+      !GerCrystalUnlocked(*catalog_, *role, *ger, *proto, type)) {
+    out->WriteU8(kGerCrystalFailed);
+    return;
+  }
+  const GerCrystalState state = role->GerCrystal(ger->id, type);
+  const GerCrystalProto* row = catalog_->FindGerCrystal(type, state.rank);
+  if (row == nullptr) {
+    out->WriteU8(kGerCrystalFailed);
+    return;
+  }
+  uint64_t remaining = 0;
+  if (!GerCrystalRemainingLevelExp(*catalog_, *row, state, &remaining) ||
+      amount > remaining || role->gold < 0 ||
+      static_cast<uint64_t>(role->gold) < amount) {
+    out->WriteU8(kGerCrystalFailed);
+    return;
+  }
+  GerCrystalState next = state;
+  next.level_exp += amount;
+  while (next.level < row->max_level) {
+    const uint64_t need =
+        catalog_->GerCrystalLevelUpExp(type, next.rank, next.level);
+    if (need == 0 || next.level_exp < need) break;
+    next.level_exp -= need;
+    next.level = static_cast<uint16_t>(next.level + 1);
+  }
+  if (next.level >= row->max_level) next.level_exp = 0;
+
+  const Role old_role = *role;
+  role->gold -= static_cast<int64_t>(amount);
+  role->SetGerCrystal(ger->id, type, next);
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    out->WriteU8(kGerCrystalFailed);
+    return;
+  }
+  PushCurrency(session);
+  WriteGerCrystalUpdate(out, type, ger_uid, type, next);
+  std::printf("[world] crystal_uplevel role=%lld uid=%llu type=%u gold=%llu "
+              "status=1 rank=%u level=%u level_exp=%llu\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid),
+              static_cast<unsigned>(type),
+              static_cast<unsigned long long>(amount),
+              static_cast<unsigned>(next.rank),
+              static_cast<unsigned>(next.level),
+              static_cast<unsigned long long>(next.level_exp));
+}
+
+void World::OnGerCrystalUpRank(SessionState* session, SerBuffer* in,
+                               SerBuffer* out) {
+  // cs_crystal_uprank (0x5337) {u8 type, u64 materialCount, u64 gerUID} ->
+  // sc_crystal_uprank (0x5338). One item 32024 buys one rank exp; each rank
+  // consumes the xml/crystal RankCost of the current rank.
+  uint8_t type = 0;
+  uint64_t amount = 0;
+  uint64_t ger_uid = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU8(&type) || !in->ReadU64(&amount) ||
+      !in->ReadU64(&ger_uid) || role == nullptr || catalog_ == nullptr ||
+      repository_ == nullptr || amount == 0 || amount > 0xFFFFFFFFULL) {
+    out->WriteU8(kGerCrystalFailed);
+    return;
+  }
+  Ger* ger = FindGerById(role, ger_uid);
+  const GerProto* proto =
+      ger == nullptr ? nullptr : catalog_->FindAnyGer(ger->type_id);
+  if (ger == nullptr || proto == nullptr ||
+      !IsActiveCrystalType(*proto, type) ||
+      !GerCrystalUnlocked(*catalog_, *role, *ger, *proto, type)) {
+    out->WriteU8(kGerCrystalFailed);
+    return;
+  }
+  const GerCrystalState state = role->GerCrystal(ger->id, type);
+  uint64_t remaining = 0;
+  const ItemStack* material = role->FindItem(kGerCrystalMaterialItemId);
+  const uint64_t have = material == nullptr ? 0 : material->count;
+  if (!GerCrystalRemainingRankExp(*catalog_, type, state, &remaining) ||
+      amount > remaining || have < amount) {
+    out->WriteU8(kGerCrystalFailed);
+    return;
+  }
+  GerCrystalState next = state;
+  next.rank_exp += amount;
+  while (next.rank < kGerCrystalMaxRank) {
+    const GerCrystalProto* row = catalog_->FindGerCrystal(type, next.rank);
+    if (row == nullptr || row->rank_cost == 0 ||
+        next.rank_exp < row->rank_cost) {
+      break;
+    }
+    next.rank_exp -= row->rank_cost;
+    next.rank = static_cast<uint8_t>(next.rank + 1);
+  }
+  if (next.rank >= kGerCrystalMaxRank) next.rank_exp = 0;
+  const GerCrystalProto* next_row = catalog_->FindGerCrystal(type, next.rank);
+  if (next_row == nullptr || next.level > next_row->max_level ||
+      next.level_exp >=
+          catalog_->GerCrystalLevelUpExp(type, next.rank, next.level)) {
+    out->WriteU8(kGerCrystalFailed);
+    return;
+  }
+
+  const Role old_role = *role;
+  if (!role->ConsumeItem(kGerCrystalMaterialItemId,
+                         static_cast<uint32_t>(amount))) {
+    *role = old_role;
+    out->WriteU8(kGerCrystalFailed);
+    return;
+  }
+  role->SetGerCrystal(ger->id, type, next);
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    out->WriteU8(kGerCrystalFailed);
+    return;
+  }
+  PushItemCounts(session, {kGerCrystalMaterialItemId});
+  WriteGerCrystalUpdate(out, type, ger_uid, type, next);
+  std::printf("[world] crystal_uprank role=%lld uid=%llu type=%u item=%llu "
+              "status=1 rank=%u level=%u rank_exp=%llu\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid),
+              static_cast<unsigned>(type),
+              static_cast<unsigned long long>(amount),
+              static_cast<unsigned>(next.rank),
+              static_cast<unsigned>(next.level),
+              static_cast<unsigned long long>(next.rank_exp));
 }
 
 void World::OnGerSecondTransmigration(SessionState* session, SerBuffer* in,

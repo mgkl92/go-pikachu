@@ -641,6 +641,12 @@ int SelfTest() {
          "cs_pinkger_up_rank 0x35e9 answers 0x35ea");
   expect(pkq::ResponseCommandFor(0x47E7) == 0x47E8,
          "cs_ger2_exchange 0x47e7 answers 0x47e8");
+  expect(pkq::ResponseCommandFor(0x533A) == 0x533B,
+         "cs_crystal_info reply is 0x533B");
+  expect(pkq::ResponseCommandFor(0x5335) == 0x5336,
+         "cs_crystal_uplevel reply is 0x5336");
+  expect(pkq::ResponseCommandFor(0x5337) == 0x5338,
+         "cs_crystal_uprank reply is 0x5338");
   expect(pkq::ResponseCommandFor(0x4011) == 0x4012,
          "cs_maintask_info reply is 0x4012");
   expect(pkq::ResponseCommandFor(0x4013) == 0x4014,

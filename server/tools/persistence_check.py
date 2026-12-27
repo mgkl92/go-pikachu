@@ -562,7 +562,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 75
+SCHEMA_VERSION = 76
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -628,6 +628,12 @@ CMD_GER_PINKGER_UP_RANK = 0x35E9
 SC_GER_PINKGER_UP_RANK = 0x35EA
 CMD_GER2_EXCHANGE = 0x47E7
 SC_GER2_EXCHANGE = 0x47E8
+CMD_GER_CRYSTAL_INFO = 0x533A
+SC_GER_CRYSTAL_INFO = 0x533B
+CMD_GER_CRYSTAL_UPLEVEL = 0x5335
+SC_GER_CRYSTAL_UPLEVEL = 0x5336
+CMD_GER_CRYSTAL_UPRANK = 0x5337
+SC_GER_CRYSTAL_UPRANK = 0x5338
 # 资质: upgrade 0x2900 -> 0x2901, preview 0x2902 -> 0x2903.
 CMD_ROLE_CAN_TRANSMIGRATION = 0x27B7
 CMD_ROLE_DO_TRANSMIGRATION = 0x27B5
@@ -18601,6 +18607,293 @@ def main() -> int:
             f"gold={ae127_reload_gold} after={ae127_reload_states_after} "
             f"db={ae127_reload_db} v={ae127_reload_version}")
         ae127.close()
+
+        print("\nPhase 128: 水晶 (0x533A/0x5335/0x5337 -> 0x533B/0x5336/0x5338, schema v76)")
+        ae128_acct = "ae128_" + str(args.port)
+        ae128 = login(args.port, ae128_acct)
+        role_id = role_snapshot(ae128)["uid"]
+        ae128.close()
+
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET level=200, gold=10000000 WHERE id=?",
+                    (role_id,))
+        con.execute(
+            "UPDATE ger SET level=1, exp=0, star=1, awake_skills='' "
+            "WHERE role_id=? AND type_id=5020", (role_id,))
+
+        def ae128_add_ger(ger_type, star, awake):
+            cur = con.execute(
+                "INSERT INTO ger(role_id, type_id, star, level, exp, "
+                "awake_skills) VALUES(?,?,?,?,?,?)",
+                (role_id, ger_type, star, 1, 0, awake))
+            return cur.lastrowid
+
+        ae128_high = ae128_add_ger(7020, 20, "3101,3301,3102,3302,3103")
+        ae128_locked = ae128_add_ger(7030, 1, "")
+        ae128_phys = ae128_add_ger(7010, 20, "3101,3301,3102,3302,3103")
+        con.execute(
+            "INSERT INTO item(role_id,item_id,count) VALUES(?1,32024,50000) "
+            "ON CONFLICT(role_id,item_id) DO UPDATE SET count=50000",
+            (role_id,))
+        con.commit()
+        con.close()
+
+        server.start()
+        ae128 = login(args.port, ae128_acct)
+        drain_pushes(ae128)
+
+        def ae128_info(cli, uid):
+            reply = cli.call(CMD_GER_CRYSTAL_INFO, struct.pack(">Q", uid))
+            r = Reader(reply.payload)
+            status = r.u8()
+            if status != 1:
+                return (reply.cmd, status, None, None, [], r.pos == len(r.data))
+            uid_echo = r.u64()
+            physics = r.u8()
+            count = r.u16()
+            rows = [(r.u8(), r.u8(), r.u16(), r.u64(), r.u64())
+                    for _ in range(count)]
+            return (reply.cmd, status, uid_echo, physics, rows,
+                    r.pos == len(r.data))
+
+        def ae128_op(cli, cmd, ctype, amount, uid):
+            reply = cli.call(cmd, struct.pack(">BQQ", ctype, amount, uid))
+            r = Reader(reply.payload)
+            status = r.u8()
+            if status != 1:
+                return (reply.cmd, status, None, None, None,
+                        r.pos == len(r.data))
+            selected = r.u8()
+            uid_echo = r.u64()
+            row = (r.u8(), r.u8(), r.u16(), r.u64(), r.u64())
+            return (reply.cmd, status, selected, uid_echo, row,
+                    r.pos == len(r.data))
+
+        ae128_defaults = [(t, 1, 1, 0, 0)
+                          for t in (1, 2, 3, 4, 5, 12, 7, 8, 9, 10, 11)]
+        ae128_info_high = ae128_info(ae128, ae128_high)
+        ae128_info_locked = ae128_info(ae128, ae128_locked)
+        ae128_info_phys = ae128_info(ae128, ae128_phys)
+        drain_pushes(ae128)
+        ae128_info_ok = (
+            ae128_info_high
+            == (SC_GER_CRYSTAL_INFO, 1, ae128_high, 1, ae128_defaults, True)
+            and ae128_info_locked
+            == (SC_GER_CRYSTAL_INFO, 1, ae128_locked, 1,
+                [(1, 1, 1, 0, 0)], True)
+            and ae128_info_phys
+            == (SC_GER_CRYSTAL_INFO, 1, ae128_phys, 2,
+                [(t, 1, 1, 0, 0)
+                 for t in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)], True)
+        )
+        failures += not step(
+            "0x533b reports the unlocked prefix from star/awake/role-level "
+            "gates, 11 slots with type 6/12 physics slot and all-zero state",
+            ae128_info_ok,
+            f"high={ae128_info_high} locked={ae128_info_locked} "
+            f"phys={ae128_info_phys}")
+
+        ae128_bad = [
+            ae128_op(ae128, CMD_GER_CRYSTAL_UPLEVEL, 6, 12000, ae128_high),
+            ae128_op(ae128, CMD_GER_CRYSTAL_UPLEVEL, 2, 14000, ae128_locked),
+            ae128_op(ae128, CMD_GER_CRYSTAL_UPLEVEL, 1, 0, ae128_high),
+            ae128_op(ae128, CMD_GER_CRYSTAL_UPLEVEL, 1, 10000001, ae128_high),
+            ae128_op(ae128, CMD_GER_CRYSTAL_UPRANK, 1, 50001, ae128_high),
+            ae128_op(ae128, CMD_GER_CRYSTAL_UPRANK, 1, 0, ae128_high),
+            ae128_op(ae128, CMD_GER_CRYSTAL_UPRANK, 2, 100, ae128_locked),
+            ae128_info(ae128, 9999),
+            ae128_op(ae128, CMD_GER_CRYSTAL_UPLEVEL, 1, 12000, 9999),
+        ]
+        drain_pushes(ae128)
+        ae128_bad_gold = read_gold(ae128)
+        drain_pushes(ae128)
+        ae128_bad_update = item_counts(ae128)
+        ae128_bad_delete = item_deletes(ae128)
+        drain_pushes(ae128)
+        con = sqlite3.connect(args.db)
+        ae128_bad_db = con.execute(
+            "SELECT COUNT(*) FROM ger_crystal WHERE role_id=?",
+            (role_id,)).fetchone()[0]
+        con.close()
+        ae128_bad_ok = (
+            ae128_bad[:7] == [(SC_GER_CRYSTAL_UPLEVEL, 2, None, None, None,
+                               True)] * 4
+            + [(SC_GER_CRYSTAL_UPRANK, 2, None, None, None, True)] * 3
+            and ae128_bad[7] == (SC_GER_CRYSTAL_INFO, 2, None, None, [], True)
+            and ae128_bad[8] == (SC_GER_CRYSTAL_UPLEVEL, 2, None, None, None,
+                                 True)
+            and ae128_bad_gold == 10000000
+            and ae128_bad_update == {}
+            and ae128_bad_delete == []
+            and ae128_bad_db == 0
+        )
+        failures += not step(
+            "crystal uplevel/uprank reject inactive/locked slots, zero or "
+            "over-budget amounts, missing gold/material and unknown uids "
+            "without state or push changes",
+            ae128_bad_ok,
+            f"bad={ae128_bad} gold={ae128_bad_gold} "
+            f"upd={ae128_bad_update} del={ae128_bad_delete} db={ae128_bad_db}")
+
+        ae128_partial_level = ae128_op(
+            ae128, CMD_GER_CRYSTAL_UPLEVEL, 2, 5000, ae128_high)
+        ae128_partial_level_upd = item_counts(ae128)
+        ae128_partial_level_del = item_deletes(ae128)
+        drain_pushes(ae128)
+        ae128_partial_level_gold = read_gold(ae128)
+        drain_pushes(ae128)
+        con = sqlite3.connect(args.db)
+        ae128_partial_level_db = con.execute(
+            "SELECT crystal_type,crystal_rank,crystal_level,level_exp,rank_exp "
+            "FROM ger_crystal WHERE role_id=? AND ger_id=? AND crystal_type=2",
+            (role_id, ae128_high)).fetchone()
+        con.close()
+        ae128_partial_level_ok = (
+            ae128_partial_level
+            == (SC_GER_CRYSTAL_UPLEVEL, 1, 2, ae128_high,
+                (2, 1, 1, 5000, 0), True)
+            and ae128_partial_level_upd == {}
+            and ae128_partial_level_del == []
+            and ae128_partial_level_gold == 9995000
+            and ae128_partial_level_db == (2, 1, 1, 5000, 0)
+        )
+        failures += not step(
+            "0x5336 buys 5000 level exp for type 2 with gold, keeps level 1, "
+            "persists the partial exp row and pushes the gold change",
+            ae128_partial_level_ok,
+            f"reply={ae128_partial_level} upd={ae128_partial_level_upd} "
+            f"del={ae128_partial_level_del} gold={ae128_partial_level_gold} "
+            f"db={ae128_partial_level_db}")
+
+        ae128_partial_rank = ae128_op(
+            ae128, CMD_GER_CRYSTAL_UPRANK, 2, 50, ae128_high)
+        ae128_partial_rank_upd = item_counts(ae128)
+        ae128_partial_rank_del = item_deletes(ae128)
+        drain_pushes(ae128)
+        ae128_partial_rank_gold = read_gold(ae128)
+        drain_pushes(ae128)
+        con = sqlite3.connect(args.db)
+        ae128_partial_rank_db = con.execute(
+            "SELECT crystal_type,crystal_rank,crystal_level,level_exp,rank_exp "
+            "FROM ger_crystal WHERE role_id=? AND ger_id=? AND crystal_type=2",
+            (role_id, ae128_high)).fetchone()
+        con.close()
+        ae128_partial_rank_ok = (
+            ae128_partial_rank
+            == (SC_GER_CRYSTAL_UPRANK, 1, 2, ae128_high,
+                (2, 1, 1, 5000, 50), True)
+            and ae128_partial_rank_upd == {32024: (0x2976, 49950)}
+            and ae128_partial_rank_del == []
+            and ae128_partial_rank_gold == 9995000
+            and ae128_partial_rank_db == (2, 1, 1, 5000, 50)
+        )
+        failures += not step(
+            "0x5338 spends 50 of item 32024 for type 2 rank exp, keeps rank 1 "
+            "and level exp, persists partial rank exp and pushes the stack",
+            ae128_partial_rank_ok,
+            f"reply={ae128_partial_rank} upd={ae128_partial_rank_upd} "
+            f"del={ae128_partial_rank_del} gold={ae128_partial_rank_gold} "
+            f"db={ae128_partial_rank_db}")
+
+        ae128_seq = [
+            ae128_op(ae128, CMD_GER_CRYSTAL_UPLEVEL, 1, 12000, ae128_high),
+            ae128_op(ae128, CMD_GER_CRYSTAL_UPLEVEL, 1, 10000, ae128_high),
+            ae128_op(ae128, CMD_GER_CRYSTAL_UPRANK, 1, 100, ae128_high),
+            ae128_op(ae128, CMD_GER_CRYSTAL_UPRANK, 1, 300, ae128_high),
+            ae128_op(ae128, CMD_GER_CRYSTAL_UPRANK, 1, 30500, ae128_high),
+        ]
+        ae128_seq_upd = item_counts(ae128)
+        ae128_seq_del = item_deletes(ae128)
+        drain_pushes(ae128)
+        ae128_seq_gold = read_gold(ae128)
+        drain_pushes(ae128)
+        con = sqlite3.connect(args.db)
+        ae128_seq_db = con.execute(
+            "SELECT crystal_type,crystal_rank,crystal_level,level_exp,rank_exp "
+            "FROM ger_crystal WHERE role_id=? AND ger_id=? AND crystal_type=1",
+            (role_id, ae128_high)).fetchone()
+        con.close()
+        ae128_seq_ok = (
+            ae128_seq == [
+                (SC_GER_CRYSTAL_UPLEVEL, 1, 1, ae128_high,
+                 (1, 1, 2, 0, 0), True),
+                (SC_GER_CRYSTAL_UPLEVEL, 1, 1, ae128_high,
+                 (1, 1, 2, 10000, 0), True),
+                (SC_GER_CRYSTAL_UPRANK, 1, 1, ae128_high,
+                 (1, 2, 2, 10000, 0), True),
+                (SC_GER_CRYSTAL_UPRANK, 1, 1, ae128_high,
+                 (1, 3, 2, 10000, 0), True),
+                (SC_GER_CRYSTAL_UPRANK, 1, 1, ae128_high,
+                 (1, 7, 2, 10000, 0), True),
+            ]
+            and ae128_seq_upd == {32024: (0x2976, 19050)}
+            and ae128_seq_del == []
+            and ae128_seq_gold == 9973000
+            and ae128_seq_db == (1, 7, 2, 10000, 0)
+        )
+        failures += not step(
+            "0x5336/0x5338 level type 1 to 2 with partial exp then spend "
+            "100+300+30500 item 32024 to reach rank 7 while preserving level "
+            "exp, persisting rank 7 and pushing item/gold totals",
+            ae128_seq_ok,
+            f"seq={ae128_seq} upd={ae128_seq_upd} del={ae128_seq_del} "
+            f"gold={ae128_seq_gold} db={ae128_seq_db}")
+
+        ae128.close()
+        server.kill()
+        server.start()
+        ae128 = login(args.port, ae128_acct)
+        ae128_reload_info = ae128_info(ae128, ae128_high)
+        drain_pushes(ae128)
+        ae128_reload_replay_rank = ae128_op(
+            ae128, CMD_GER_CRYSTAL_UPRANK, 1, 100, ae128_high)
+        ae128_reload_replay_level = ae128_op(
+            ae128, CMD_GER_CRYSTAL_UPLEVEL, 1, 10000001, ae128_high)
+        drain_pushes(ae128)
+        ae128_reload_gold = read_gold(ae128)
+        drain_pushes(ae128)
+        ae128_reload_upd = item_counts(ae128)
+        ae128_reload_del = item_deletes(ae128)
+        drain_pushes(ae128)
+        con = sqlite3.connect(args.db)
+        ae128_reload_db = con.execute(
+            "SELECT ger_id,crystal_type,crystal_rank,crystal_level,level_exp,"
+            "rank_exp FROM ger_crystal WHERE role_id=? ORDER BY ger_id,"
+            "crystal_type", (role_id,)).fetchall()
+        ae128_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        ae128_reload_expected = [
+            (ae128_high, 1, 7, 2, 10000, 0),
+            (ae128_high, 2, 1, 1, 5000, 50),
+        ]
+        ae128_reload_ok = (
+            ae128_reload_info
+            == (SC_GER_CRYSTAL_INFO, 1, ae128_high, 1,
+                [(1, 7, 2, 10000, 0), (2, 1, 1, 5000, 50)]
+                + [(t, 1, 1, 0, 0)
+                   for t in (3, 4, 5, 12, 7, 8, 9, 10, 11)], True)
+            and ae128_reload_replay_rank
+            == (SC_GER_CRYSTAL_UPRANK, 2, None, None, None, True)
+            and ae128_reload_replay_level
+            == (SC_GER_CRYSTAL_UPLEVEL, 2, None, None, None, True)
+            and ae128_reload_gold == 9973000
+            and ae128_reload_upd == {}
+            and ae128_reload_del == []
+            and ae128_reload_db == ae128_reload_expected
+            and ae128_reload_version == SCHEMA_VERSION
+        )
+        failures += not step(
+            "SIGKILL reload retains partial level/rank exp and rank-7 type 1 "
+            "state, and replays at capped rank or over budget reject without "
+            "gold/item/state changes",
+            ae128_reload_ok,
+            f"info={ae128_reload_info} replays={ae128_reload_replay_rank}/"
+            f"{ae128_reload_replay_level} gold={ae128_reload_gold} "
+            f"upd={ae128_reload_upd} del={ae128_reload_del} "
+            f"db={ae128_reload_db} v={ae128_reload_version}")
+        ae128.close()
 
     finally:
         server.stop()
