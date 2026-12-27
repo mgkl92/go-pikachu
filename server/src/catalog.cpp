@@ -1407,6 +1407,75 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // 闪光升阶 cost (xml/superger_rank): each <gerrank gerid="..." rank="...">
+  // carries rewardtype 1 (coin 20007 / item stacks) and rewardtype 2 (same-tree
+  // super spirit food, with the sheet's `rank` attr as the quality floor).
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/superger_rank");
+    size_t ger_pos = 0;
+    while ((ger_pos = text.find("<gerrank", ger_pos)) != std::string::npos) {
+      const size_t after = ger_pos + 8;
+      if (after < text.size() && text[after] != ' ' && text[after] != '\t' &&
+          text[after] != '\r' && text[after] != '\n' && text[after] != '>' &&
+          text[after] != '/') {
+        ger_pos = after;
+        continue;
+      }
+      const size_t open_end = text.find('>', ger_pos);
+      if (open_end == std::string::npos) break;
+      size_t close = text.find("</gerrank>", open_end + 1);
+      if (close == std::string::npos) close = text.size();
+      const std::string_view block(text.data() + ger_pos, close - ger_pos);
+      ger_pos = close == text.size() ? close : close + 10;
+      const std::vector<XmlRow> rows = ParseXmlRows(block, "gerrank");
+      if (rows.empty()) continue;
+      const uint32_t ger_id = ToU32(rows.front().Get("gerid"));
+      const uint32_t quality = ToU32(rows.front().Get("rank"));
+      if (ger_id == 0 || ger_id > 0xFFFF || quality > 0xFF) continue;
+      GerSuperRankCostProto cost;
+      for (const XmlRow& reward : ParseXmlRows(block, "reward")) {
+        const uint32_t type = ToU32(reward.Get("rewardtype"));
+        const uint32_t value = ToU32(reward.Get("rewardvalue"));
+        const uint32_t number = ToU32(reward.Get("rewardnum"));
+        const uint32_t limit = ToU32(reward.Get("rank"));
+        if ((type != 1 && type != 2) || value == 0 || value > 0xFFFF ||
+            number == 0) {
+          continue;
+        }
+        cost.rewards.push_back(GerSuperRankRewardProto{
+            static_cast<uint8_t>(type), static_cast<uint16_t>(value), number,
+            static_cast<uint16_t>(limit > 0xFFFF ? 0xFFFF : limit)});
+      }
+      if (!cost.rewards.empty()) {
+        super_ger_rank_costs_[
+            static_cast<uint32_t>((ger_id << 8) | quality)] = std::move(cost);
+      }
+    }
+  }
+
+  // 闪光转分支 tree (xml/ger_evolution/evolution_more):
+  // gerTypeID1 is the rank-up tree base, gerTypeID2 a branch target, and rank
+  // the minimum current quality accepted by IsRankUpTreeGer for that target.
+  {
+    const TsvTable table = ParseTsv(
+        ReadFile(decoded_dir + "/xml/ger_evolution/evolution_more"));
+    for (const std::vector<std::string>& row : table.rows) {
+      if (row.size() < 4) continue;
+      const uint32_t base = ToU32(&row[1]);
+      const uint32_t branch = ToU32(&row[2]);
+      const uint32_t rank = ToU32(&row[3]);
+      if (base == 0 || base > 0xFFFF || branch == 0 || branch > 0xFFFF ||
+          rank > 0xFF) {
+        continue;
+      }
+      super_ger_rank_trees_[static_cast<uint16_t>(base)]
+                           [static_cast<uint16_t>(branch)] =
+          static_cast<uint8_t>(rank);
+      super_ger_rank_bases_[static_cast<uint16_t>(branch)] =
+          static_cast<uint16_t>(base);
+    }
+  }
+
   for (const StageProto& stage : stages_) {
     const std::string text =
         ReadFile(decoded_dir + "/xml/chapter/chapter_" + std::to_string(stage.id));
@@ -4013,6 +4082,10 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               ger_rank_god_costs_.size());
   std::printf("[catalog] %zu 升星 cost rows (xml/ger_rank)\n",
               ger_rank_costs_.size());
+  std::printf("[catalog] %zu 闪光升阶 cost rows (xml/superger_rank), "
+              "%zu branch tree bases / %zu branch targets\n",
+              super_ger_rank_costs_.size(), super_ger_rank_trees_.size(),
+              super_ger_rank_bases_.size());
   std::printf("[catalog] %zu trainer specialization skill rows, %zu character rows\n",
               trainer_special_skills_.size(), trainer_special_characters_.size());
   return !gers_.empty();
@@ -4058,6 +4131,36 @@ const GerRankCostProto* Catalog::FindGerRankCost(uint8_t star,
   if (it == ger_rank_costs_.end()) return nullptr;
   if (it->second.coin == 0 && it->second.item_cost == 0) return nullptr;
   return &it->second;
+}
+
+const GerSuperRankCostProto* Catalog::FindSuperGerRankCost(
+    uint16_t ger_type_id, uint8_t quality) const {
+  if (ger_type_id == 0) return nullptr;
+  const auto it = super_ger_rank_costs_.find(
+      (static_cast<uint32_t>(ger_type_id) << 8) | quality);
+  if (it == super_ger_rank_costs_.end() || it->second.rewards.empty()) {
+    return nullptr;
+  }
+  return &it->second;
+}
+
+bool Catalog::IsSuperGerRankBranchType(uint16_t ger_type_id) const {
+  if (ger_type_id == 0) return false;
+  uint16_t base = ger_type_id;
+  const auto base_it = super_ger_rank_bases_.find(ger_type_id);
+  if (base_it != super_ger_rank_bases_.end()) base = base_it->second;
+  return super_ger_rank_trees_.count(base) != 0;
+}
+
+bool Catalog::IsSuperGerRankTreeFood(uint16_t family_type, uint8_t quality,
+                                     uint16_t food_type) const {
+  if (family_type == 0 || food_type == 0) return false;
+  if (food_type == family_type) return true;
+  const auto base_it = super_ger_rank_trees_.find(family_type);
+  if (base_it == super_ger_rank_trees_.end()) return false;
+  const auto branch_it = base_it->second.find(food_type);
+  if (branch_it == base_it->second.end()) return false;
+  return quality <= branch_it->second;
 }
 
 const SkillProto* Catalog::FindSkill(uint16_t id) const {

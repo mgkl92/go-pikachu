@@ -2,8 +2,8 @@
 
 > 目标：在进入服务器/客户端代码整理前，把“主流程可进入的养成 + 核心战斗 + 经济闭环”
 > 全部做成真实协议、真实状态与持久化断言；其它活动/跨服/排行长尾只登记，不阻塞冻结。
-> 基线（当前）：schema **v75**，`vertical_slice` **542 PASS**，`persistence_check` **474 PASS**,
-> `stub_report --no-log` **352 implemented / 904 stubs**。
+> 基线（当前）：schema **v75**，`vertical_slice` **543 PASS**，`persistence_check` **480 PASS**,
+> `stub_report --no-log` **353 implemented / 903 stubs**。
 >
 > 说明：`callers` 来自 `reverse/code/readable/<owner>/<name>.c` 的静态调用数量，
 > 只表示客户端调用点数量，不代表入口一定可达；逐条开工仍需按既有流程做反编译与入口确认。
@@ -44,15 +44,14 @@
 估算：A1-core 约 20–25 条有效命令，**7–10 个切片 / 5–8 人日**；
 若 Alpha 装备全量纳入同一阶段，再增加 **4–6 个切片 / 4–6 人日**。
 
-## 2. A2：精灵与角色养成收尾（34 条剩余桩）
+## 2. A2：精灵与角色养成收尾（33 条剩余桩）
 
 范围：`TK_GerManager`、`PM_RaiseManager`、`PM_BroodManager`、
 `PM_BalanceTrainerManager`、`PM_NewTeamManager`；`role_misc`
 （标题/皮肤等，按主流程入口取舍）。
 
 优先组：
-1. **精灵阶位链**：`0x35e9 cs_pinkger_up_rank`、
-   `0x35fd cs_pinkger_branch_up_rank`、`0x47e7 cs_ger2_exchange`。
+1. **精灵阶位链**：`0x35fd cs_pinkger_branch_up_rank`、`0x47e7 cs_ger2_exchange`。
 2. **水晶/魂装**：`0x5335/0x5337/0x533a cs_crystal_*`、`0x60ed soulEquip_extra_z_attr`。
 3. **培养 `petRaise` 15 条**：`0x571d..0x5747`，需要先确认 `xml/pet/*` 配表、
    状态与排名/冒险奖励是否属于核心闭环；这是 A2 最大单块。
@@ -79,7 +78,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 同 gestar 非闪光/神格/幻影 `sub_star=0`、品质 0、`level<=1`、非自身/重复/主阵，
 按所跨品质累加 `coin` 与 `itemcost` 扣 `role.gold`+20071 星之砂，快照回滚保存失败，
 成功目标 `star` 更新、删材料行并推货币/道具数量/逐只 `0x28be`/战力任务；
-见 `M18_GROWTH.md` §4.6）。
+见 `M18_GROWTH.md` §4.6）；切片 4 `0x35e9 cs_pinkger_up_rank`（`0x35e9 → 0x35ea`，无 schema 改动；解析 `xml/superger_rank` 的 270 条非空 `<gerrank gerid rank>` 行到 `GerSuperRankCostProto{rewards}`，并按 `(gerid<<8)|rank` 查询 `rewardtype 1` 金币 20007/道具栈与 `rewardtype 2` 同树闪光本体需求；解析 TSV `xml/ger_evolution/evolution_more` 两行到分支树阈值。请求 `{u64 gerUID,u16 foodCount,foodCount×u64 foodUID}`，成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 2}`；校验目标为 `sub_star!=0` 闪光精灵且有成本行、食物数等于 rewardtype 2 总数且不超过 64，食物非 0/自身/重复/主阵/幻影且 `level<601`、逐槽 `food->star >= reward.rank`、非分支树需同 `type_id` 而分支树按 `evolution_more` 同树阈值判定；金币与道具栈足够后消耗、目标 `star+1`、删食物行并整份 `Role` 快照回滚，成功推货币、消耗道具数、逐只 `0x28be` 与战力任务；见 `M18_GROWTH.md` §4.7）。
 
 | cmd | 命令 | owner | callers |
 |---|---|---|---:|
@@ -89,7 +88,6 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | `0x28c6` | `cs_ger_change_tag` | `PM_NewTeamManager` | 2 |
 | `0x28cf` | `cs_ger_saved_tag` | `PM_NewTeamManager` | 4 |
 | `0x28f6` | `cs_ger_set_body` | `TK_GerManager` | 0 |
-| `0x35e9` | `cs_pinkger_up_rank` | `TK_GerManager` | 1 |
 | `0x35fd` | `cs_pinkger_branch_up_rank` | `TK_GerManager` | 1 |
 | `0x41a1` | `cs_trainerRear_brief` | `PM_BroodManager` | 1 |
 | `0x41a6` | `cs_trainerRear_insert` | `PM_BroodManager` | 2 |

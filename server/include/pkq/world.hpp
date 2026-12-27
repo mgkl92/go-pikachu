@@ -442,6 +442,16 @@ inline constexpr uint8_t kGerBatchUpRankOk = 1;
 inline constexpr uint8_t kGerBatchUpRankFailed = 2;
 inline constexpr uint32_t kGerRankSandItemId = 20071;
 
+// cs_pinkger_up_rank (0x35e9) is the 闪光升阶 button for supergeneral spirits
+// (xml/supergeneral `super_star` != 0). TK_GerManager::cs_pinkger_up_rank
+// writes {u64 gerUID, u16 foodCount, foodCount x u64 foodUID}; the selected
+// row of `xml/superger_rank` by (target type, current quality) charges coin
+// 20007, item stacks, and matching super-spirit food. sc_pinkger_up_rank
+// (0x35ea) is {u8 status, u64 gerUID} on status 1 and {u8 status} otherwise.
+inline constexpr uint16_t kCmdGerPinkGerUpRank = 0x35E9;
+inline constexpr uint8_t kGerPinkGerUpRankOk = 1;
+inline constexpr uint8_t kGerPinkGerUpRankFailed = 2;
+
 // 觉醒 (M46f phase 2): four client commands from TK_GerManager. Each reply is
 // {u8 status, ...} where status 1 means success.
 //   cs_awake_ger 0x5079 {u64 gerUID, u8 slot} -> sc_awake_ger 0x507A
@@ -3678,6 +3688,7 @@ class World {
   void OnGerSecondTransmigration(SessionState* session, SerBuffer* in,
                                  SerBuffer* out);
   void OnGerBatchUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerPinkGerUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialSelect(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialClear(SessionState* session, SerBuffer* in, SerBuffer* out);

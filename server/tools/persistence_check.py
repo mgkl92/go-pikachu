@@ -624,6 +624,8 @@ CMD_GER_SECOND_TRANSMIGRATION = 0x28FC
 SC_GER_SECOND_TRANSMIGRATION = 0x28FD
 CMD_GER_BATCH_UPRANK = 0x28FA
 SC_GER_BATCH_UPRANK = 0x28FB
+CMD_GER_PINKGER_UP_RANK = 0x35E9
+SC_GER_PINKGER_UP_RANK = 0x35EA
 # 资质: upgrade 0x2900 -> 0x2901, preview 0x2902 -> 0x2903.
 CMD_ROLE_CAN_TRANSMIGRATION = 0x27B7
 CMD_ROLE_DO_TRANSMIGRATION = 0x27B5
@@ -17991,6 +17993,359 @@ def main() -> int:
             f"gold_db={ae125_final_db_gold} items={ae125_final_db_items} "
             f"v={ae125_final_version}")
         ae125.close()
+
+        # Phase 126: 闪光升阶 cs_pinkger_up_rank (0x35e9 -> 0x35ea). A
+        # supergeneral target consumes the xml/superger_rank row selected by
+        # (type, quality): coin 20007, item stacks and matching super-spirit
+        # food under the evolution_more branch-tree rule. Rejects and malformed
+        # payloads spend nothing; success and SIGKILL replay persist at v75.
+        print("\nPhase 126: super spirit rank-up (0x35E9 -> 0x35EA, schema v75)")
+        ae126_acct = "ae126_" + str(args.port)
+        ae126 = login(args.port, ae126_acct)
+        role_id = role_snapshot(ae126)["uid"]
+        ae126.close()
+
+        server.stop()
+        con = sqlite3.connect(args.db)
+        starter_uid = con.execute(
+            "SELECT id FROM ger WHERE role_id=? ORDER BY id LIMIT 1",
+            (role_id,)).fetchone()[0]
+        con.execute("UPDATE role SET gold=? WHERE id=?",
+                    (30_000_000, role_id))
+
+        def ae126_add(ger_type, star, level=1):
+            cur = con.execute(
+                "INSERT INTO ger(role_id, type_id, star, level, exp) "
+                "VALUES(?,?,?,?,0)",
+                (role_id, ger_type, star, level))
+            return cur.lastrowid
+
+        target_a = ae126_add(37010, 3)
+        target_b = ae126_add(37010, 6)
+        target_c = ae126_add(37230, 6)
+        f_a = ae126_add(37010, 0)
+        f_b1 = ae126_add(37010, 0)
+        f_b2 = ae126_add(37010, 0)
+        f_wrong = ae126_add(37030, 0)
+        f_high = ae126_add(37010, 0, 601)
+        f_tree_a = ae126_add(37230, 2)
+        f_tree_b = ae126_add(37250, 5)
+        f_tree_wrong = ae126_add(37010, 0)
+        dummy = ae126_add(38010, 0)
+        con.execute(
+            "INSERT INTO item(role_id, item_id, count) VALUES(?,?,?) "
+            "ON CONFLICT(role_id, item_id) DO UPDATE SET count=excluded.count",
+            (role_id, 32106, 2000))
+        con.commit()
+        con.close()
+
+        server.start()
+        ae126 = login(args.port, ae126_acct)
+        drain_pushes(ae126)
+
+        def ae126_send(cli, target, foods):
+            payload = struct.pack(">QH", target, len(foods)) + b"".join(
+                struct.pack(">Q", uid) for uid in foods)
+            reply = cli.call(CMD_GER_PINKGER_UP_RANK, payload)
+            r = Reader(reply.payload)
+            status = r.u8()
+            uid = r.u64() if status == 1 else None
+            return reply.cmd, status, uid, r.pos == len(r.data)
+
+        def ae126_deletes(cli):
+            cli.call(CMD_VERSION)
+            out = []
+            for push in cli.pushes:
+                if push.cmd != 0x28BE:
+                    continue
+                r = Reader(push.payload)
+                for _ in range(r.u16()):
+                    out.append(r.u64())
+                assert r.pos == len(r.data)
+            return out
+
+        def ae126_stars(cli):
+            return {g["ger_id"]: g["star"] for g in ger_records(cli)}
+
+        bad_cases = [
+            (target_a, []),
+            (target_a, [f_wrong]),
+            (target_a, [f_high]),
+            (target_a, [target_a]),
+            (target_a, [9999]),
+            (target_b, [f_b1, f_b1]),
+            (target_c, [f_tree_a, f_tree_wrong]),
+            (9999, []),
+            (starter_uid, []),
+            (dummy, []),
+        ]
+        ae126_rejects = [ae126_send(ae126, t, foods)
+                         for t, foods in bad_cases]
+        ae126_raw_rejects = []
+        for payload in (
+            b"",
+            struct.pack(">Q", target_a),
+            struct.pack(">QH", target_a, 1),
+            struct.pack(">QH", target_a, 65),
+        ):
+            reply = ae126.call(CMD_GER_PINKGER_UP_RANK, payload)
+            r = Reader(reply.payload)
+            ae126_raw_rejects.append(
+                (reply.cmd, r.u8(), r.pos == len(r.data)))
+        ae126_rej_upd = item_counts(ae126)
+        ae126_rej_del_item = item_deletes(ae126)
+        ae126_rej_del_ger = ae126_deletes(ae126)
+        ae126_rej_gold = read_gold(ae126)
+        ae126_rej_stars = ae126_stars(ae126)
+        ae126_rej_ids = [g["ger_id"] for g in ger_records(ae126)]
+        drain_pushes(ae126)
+        ae126_rej_ok = (
+            ae126_rejects == [(SC_GER_PINKGER_UP_RANK, 2, None, True)] * len(bad_cases)
+            and ae126_raw_rejects == [(SC_GER_PINKGER_UP_RANK, 2, True)] * 4
+            and ae126_rej_upd == {}
+            and ae126_rej_del_item == []
+            and ae126_rej_del_ger == []
+            and ae126_rej_gold == 30_000_000
+            and ae126_rej_stars[target_a] == 3
+            and ae126_rej_stars[target_b] == 6
+            and ae126_rej_stars[target_c] == 6
+            and all(uid in ae126_rej_ids
+                    for uid in (f_a, f_b1, f_b2, f_wrong, f_high,
+                                f_tree_a, f_tree_b, f_tree_wrong))
+        )
+        failures += not step(
+            "0x35e9/0x35ea rejects non-super targets, wrong/self/duplicate/"
+            "level-601 food, missing items and malformed payloads without spend",
+            ae126_rej_ok,
+            f"cases={ae126_rejects[:3]} raw={ae126_raw_rejects} "
+            f"upd={ae126_rej_upd} del={ae126_rej_del_item}/"
+            f"{ae126_rej_del_ger} gold={ae126_rej_gold} "
+            f"stars={ae126_rej_stars}")
+
+        ae126_ok_a = ae126_send(ae126, target_a, [f_a])
+        ae126_upd_a = item_counts(ae126)
+        ae126_del_item_a = item_deletes(ae126)
+        ae126_del_ger_a = ae126_deletes(ae126)
+        ae126_gold_a = read_gold(ae126)
+        ae126_recs_a = ae126_stars(ae126)
+        drain_pushes(ae126)
+        con = sqlite3.connect(args.db)
+        ae126_db_stars_a = dict(con.execute(
+            "SELECT id, star FROM ger WHERE role_id=?", (role_id,)).fetchall())
+        ae126_db_gold_a = con.execute(
+            "SELECT gold FROM role WHERE id=?", (role_id,)).fetchone()[0]
+        ae126_db_item_a = con.execute(
+            "SELECT count FROM item WHERE role_id=? AND item_id=32106",
+            (role_id,)).fetchone()[0]
+        ae126_db_version_a = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        ae126_a_ok = (
+            ae126_ok_a == (SC_GER_PINKGER_UP_RANK, 1, target_a, True)
+            and ae126_upd_a == {32106: (0x2976, 200)}
+            and ae126_del_item_a == []
+            and ae126_del_ger_a == [f_a]
+            and ae126_gold_a == 5_000_000
+            and ae126_recs_a[target_a] == 4
+            and f_a not in ae126_recs_a
+            and ae126_db_stars_a[target_a] == 4
+            and f_a not in ae126_db_stars_a
+            and ae126_db_gold_a == 5_000_000
+            and ae126_db_item_a == 200
+            and ae126_db_version_a == SCHEMA_VERSION
+        )
+        failures += not step(
+            "0x35ea success q3->q4 consumes 25000000 gold, 1800x32106 and one "
+            "37010 body, persisting v75",
+            ae126_a_ok,
+            f"reply={ae126_ok_a} upd={ae126_upd_a} "
+            f"del={ae126_del_item_a}/{ae126_del_ger_a} "
+            f"gold={ae126_gold_a} stars={ae126_recs_a} "
+            f"db={ae126_db_stars_a} gold_db={ae126_db_gold_a} "
+            f"item32106={ae126_db_item_a} v={ae126_db_version_a}")
+
+        ae126.close()
+        server.kill()
+        server.start()
+        ae126 = login(args.port, ae126_acct)
+        ae126_reload_gold_a = read_gold(ae126)
+        ae126_reload_stars_a = ae126_stars(ae126)
+        ae126_gold_gate = ae126_send(ae126, target_a, [f_b1])
+        ae126_gold_gate_upd = item_counts(ae126)
+        ae126_gold_gate_del_item = item_deletes(ae126)
+        ae126_gold_gate_del_ger = ae126_deletes(ae126)
+        ae126_gold_gate_gold = read_gold(ae126)
+        ae126_gold_gate_stars = ae126_stars(ae126)
+        ae126_gold_gate_ids = [g["ger_id"] for g in ger_records(ae126)]
+        drain_pushes(ae126)
+        ae126_reload_ok = (
+            ae126_reload_gold_a == 5_000_000
+            and ae126_reload_stars_a[target_a] == 4
+            and f_a not in ae126_reload_stars_a
+            and ae126_gold_gate == (SC_GER_PINKGER_UP_RANK, 2, None, True)
+            and ae126_gold_gate_upd == {}
+            and ae126_gold_gate_del_item == []
+            and ae126_gold_gate_del_ger == []
+            and ae126_gold_gate_gold == 5_000_000
+            and ae126_gold_gate_stars[target_a] == 4
+            and f_b1 in ae126_gold_gate_ids
+        )
+        failures += not step(
+            "SIGKILL reload retains q4, 5000000 gold and removed 37010 body; "
+            "a replay step lacking gold/32106 rejects without spend",
+            ae126_reload_ok,
+            f"gold={ae126_reload_gold_a} stars={ae126_reload_stars_a} "
+            f"gate={ae126_gold_gate} upd={ae126_gold_gate_upd} "
+            f"del={ae126_gold_gate_del_item}/{ae126_gold_gate_del_ger} "
+            f"gate_gold={ae126_gold_gate_gold} "
+            f"gate_stars={ae126_gold_gate_stars}")
+
+        # Top up gold and shrink 32106 to 100 so the target-A q4 step
+        # (30M + 2200 dust) fails on the item gate even with enough coin.
+        ae126.close()
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET gold=? WHERE id=?",
+                    (60_000_000, role_id))
+        con.execute("UPDATE item SET count=100 WHERE role_id=? AND item_id=32106",
+                    (role_id,))
+        con.commit()
+        con.close()
+        server.start()
+        ae126 = login(args.port, ae126_acct)
+        drain_pushes(ae126)
+
+        ae126_no_item = ae126_send(ae126, target_a, [f_b1])
+        ae126_no_item_upd = item_counts(ae126)
+        ae126_no_item_del_item = item_deletes(ae126)
+        ae126_no_item_del_ger = ae126_deletes(ae126)
+        ae126_no_item_gold = read_gold(ae126)
+        ae126_no_item_stars = ae126_stars(ae126)
+        ae126_no_item_ids = [g["ger_id"] for g in ger_records(ae126)]
+        drain_pushes(ae126)
+        ae126_item_gate = (
+            ae126_no_item == (SC_GER_PINKGER_UP_RANK, 2, None, True)
+            and ae126_no_item_upd == {}
+            and ae126_no_item_del_item == []
+            and ae126_no_item_del_ger == []
+            and ae126_no_item_gold == 60_000_000
+            and ae126_no_item_stars[target_a] == 4
+            and f_b1 in ae126_no_item_ids
+        )
+        failures += not step(
+            "0x35e9 rejects the q4->q5 step when 32106 is short even though "
+            "gold is sufficient, without spending or deleting food",
+            ae126_item_gate,
+            f"reply={ae126_no_item} upd={ae126_no_item_upd} "
+            f"del={ae126_no_item_del_item}/{ae126_no_item_del_ger} "
+            f"gold={ae126_no_item_gold} stars={ae126_no_item_stars}")
+
+        # Restore 32106 to 5000 and run the evolution_more branch tree: target
+        # 37230 q6 accepts both a 37230 q2 and a 37250 q5 body as food.
+        ae126.close()
+        server.stop()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE item SET count=5000 WHERE role_id=? AND item_id=32106",
+                    (role_id,))
+        con.commit()
+        con.close()
+        server.start()
+        ae126 = login(args.port, ae126_acct)
+        drain_pushes(ae126)
+
+        ae126_ok_c = ae126_send(ae126, target_c, [f_tree_a, f_tree_b])
+        ae126_upd_c = item_counts(ae126)
+        ae126_del_item_c = item_deletes(ae126)
+        ae126_del_ger_c = ae126_deletes(ae126)
+        ae126_gold_c = read_gold(ae126)
+        ae126_recs_c = ae126_stars(ae126)
+        drain_pushes(ae126)
+        con = sqlite3.connect(args.db)
+        ae126_db_stars_c = dict(con.execute(
+            "SELECT id, star FROM ger WHERE role_id=?", (role_id,)).fetchall())
+        ae126_db_gold_c = con.execute(
+            "SELECT gold FROM role WHERE id=?", (role_id,)).fetchone()[0]
+        ae126_db_item_c = con.execute(
+            "SELECT count FROM item WHERE role_id=? AND item_id=32106",
+            (role_id,)).fetchone()[0]
+        ae126_db_version_c = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        ae126_c_ok = (
+            ae126_ok_c == (SC_GER_PINKGER_UP_RANK, 1, target_c, True)
+            and ae126_upd_c == {32106: (0x2976, 1800)}
+            and ae126_del_item_c == []
+            and ae126_del_ger_c == [f_tree_a, f_tree_b]
+            and ae126_gold_c == 20_000_000
+            and ae126_recs_c[target_c] == 7
+            and ae126_recs_c[target_a] == 4
+            and f_tree_a not in ae126_recs_c
+            and f_tree_b not in ae126_recs_c
+            and ae126_db_stars_c[target_c] == 7
+            and ae126_db_stars_c[target_a] == 4
+            and f_tree_a not in ae126_db_stars_c
+            and f_tree_b not in ae126_db_stars_c
+            and ae126_db_gold_c == 20_000_000
+            and ae126_db_item_c == 1800
+            and ae126_db_version_c == SCHEMA_VERSION
+        )
+        failures += not step(
+            "0x35ea branch-tree food accepts 37230 q2 + 37250 q5 for target "
+            "37230 q6->q7, consuming 40000000 gold, 3200x32106 and both bodies",
+            ae126_c_ok,
+            f"reply={ae126_ok_c} upd={ae126_upd_c} "
+            f"del={ae126_del_item_c}/{ae126_del_ger_c} "
+            f"gold={ae126_gold_c} stars={ae126_recs_c} "
+            f"db={ae126_db_stars_c} gold_db={ae126_db_gold_c} "
+            f"item32106={ae126_db_item_c} v={ae126_db_version_c}")
+
+        ae126.close()
+        server.kill()
+        server.start()
+        ae126 = login(args.port, ae126_acct)
+        ae126_final_recs = ae126_stars(ae126)
+        drain_pushes(ae126)
+        ae126_replay_a = ae126_send(ae126, target_a, [f_a])
+        ae126_replay_c = ae126_send(ae126, target_c, [f_tree_a, f_tree_b])
+        ae126_replay_upd = item_counts(ae126)
+        ae126_replay_del_item = item_deletes(ae126)
+        ae126_replay_del_ger = ae126_deletes(ae126)
+        ae126_final_gold = read_gold(ae126)
+        drain_pushes(ae126)
+        con = sqlite3.connect(args.db)
+        ae126_final_db_stars = dict(con.execute(
+            "SELECT id, star FROM ger WHERE role_id=?", (role_id,)).fetchall())
+        ae126_final_db_gold = con.execute(
+            "SELECT gold FROM role WHERE id=?", (role_id,)).fetchone()[0]
+        ae126_final_db_item = con.execute(
+            "SELECT count FROM item WHERE role_id=? AND item_id=32106",
+            (role_id,)).fetchone()[0]
+        ae126_final_version = con.execute("PRAGMA user_version").fetchone()[0]
+        con.close()
+        ae126_final_ok = (
+            ae126_replay_a == (SC_GER_PINKGER_UP_RANK, 2, None, True)
+            and ae126_replay_c == (SC_GER_PINKGER_UP_RANK, 2, None, True)
+            and ae126_replay_upd == {}
+            and ae126_replay_del_item == []
+            and ae126_replay_del_ger == []
+            and ae126_final_gold == 20_000_000
+            and ae126_final_recs[target_a] == 4
+            and ae126_final_recs[target_c] == 7
+            and ae126_final_db_stars[target_a] == 4
+            and ae126_final_db_stars[target_c] == 7
+            and ae126_final_db_gold == 20_000_000
+            and ae126_final_db_item == 1800
+            and ae126_final_version == SCHEMA_VERSION
+        )
+        failures += not step(
+            "SIGKILL reload retains q4/q7, 20000000 gold and 1800x32106; "
+            "replays with deleted food reject without spend",
+            ae126_final_ok,
+            f"replay_a={ae126_replay_a} replay_c={ae126_replay_c} "
+            f"upd={ae126_replay_upd} del={ae126_replay_del_item}/"
+            f"{ae126_replay_del_ger} gold={ae126_final_gold} "
+            f"stars={ae126_final_recs} db={ae126_final_db_stars} "
+            f"gold_db={ae126_final_db_gold} item32106={ae126_final_db_item} "
+            f"v={ae126_final_version}")
+        ae126.close()
 
     finally:
         server.stop()

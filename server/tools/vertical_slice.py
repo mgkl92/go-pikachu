@@ -419,6 +419,8 @@ CMD_GER_SECOND_UP_RANK = 0x28F8
 CMD_GER_SECOND_TRANSMIGRATION = 0x28FC
 # 批量升星 (M18): 0x28FA -> 0x28FB {u8 status, [u64 gerUID] on status 1}.
 CMD_GER_BATCH_UPRANK = 0x28FA
+# 闪光升阶 (M18): 0x35E9 -> 0x35EA {u8 status, [u64 gerUID] on status 1}.
+CMD_GER_PINKGER_UP_RANK = 0x35E9
 # 资质确认 0x2900 -> 0x2901 {u8 status, [u64 uid, u8 lv, u64 exp]}
 CMD_GER_UP_INTELLIGENCE = 0x2900
 # 转生: conditions 0x27B7 -> 0x27B8 (7 x u32), confirm 0x27B5 -> 0x27B6 (u32).
@@ -8122,6 +8124,28 @@ def run(port: int, account: str) -> bool:
         "self-food and truncated payloads with status 2 and no tail",
         batch_bad == [(0x28FB, 2, True)] * 4,
         f"responses={batch_bad}")
+
+    # 26e. 闪光升阶 (M18): cs_pinkger_up_rank 0x35e9 -> 0x35ea
+    # {u8 status, [u64 gerUID] on success}. The starter is a normal spirit with
+    # no xml/superger_rank row, so the fresh-save slice exercises the reject
+    # branches; persistence_check.py phase 126 covers success and food gates.
+    pinkger_bad = []
+    for payload in (
+        struct.pack(">QH", ger_uid, 0),
+        struct.pack(">QH", 9999, 0),
+        struct.pack(">QH", ger_uid, 1) + struct.pack(">Q", ger_uid),
+        struct.pack(">QH", ger_uid, 65),
+        struct.pack(">Q", ger_uid),
+        b"",
+    ):
+        reply = client.call(CMD_GER_PINKGER_UP_RANK, payload)
+        rr = Reader(reply.payload)
+        pinkger_bad.append((reply.cmd, rr.u8(), rr.pos == len(rr.data)))
+    failures += not step(
+        "cs_pinkger_up_rank 0x35e9/0x35ea rejects non-super/unknown targets, "
+        "self-food and truncated or oversized payloads with status 2",
+        pinkger_bad == [(0x35EA, 2, True)] * 6,
+        f"responses={pinkger_bad}")
 
     # 27. 宝典 (M20, PM_GerHandBookManager). The window is client-side: its eight
     # tabs are built from xml/ger_handbook by initConfig @0x13cdf94, so 0x5AA3 only

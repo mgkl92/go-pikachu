@@ -129,6 +129,21 @@ struct GerRankCostProto {
   uint32_t item_cost = 0;
 };
 
+// One `<reward>` under `xml/superger_rank`'s `<gerrank gerid="..." rank="...">`.
+// reward_type 1 is currency/items (value_id 20007 = coin, other ids = item
+// stacks); reward_type 2 is the required count of matching super spirits with
+// quality >= limit (the sheet spells the threshold as `rank`).
+struct GerSuperRankRewardProto {
+  uint8_t reward_type = 0;
+  uint16_t value_id = 0;
+  uint32_t number = 0;
+  uint16_t limit = 0;
+};
+
+struct GerSuperRankCostProto {
+  std::vector<GerSuperRankRewardProto> rewards;
+};
+
 // One `<level>` row under `xml/item/AwakeConsume`'s `<IsMega value="N">`.
 struct AwakeLevelConsumeProto {
   uint8_t level = 0;
@@ -1238,6 +1253,15 @@ class Catalog {
       uint16_t rank_id) const;
   [[nodiscard]] const GerRankCostProto* FindGerRankCost(
       uint8_t star, uint8_t quality) const;
+  [[nodiscard]] const GerSuperRankCostProto* FindSuperGerRankCost(
+      uint16_t ger_type_id, uint8_t quality) const;
+  // `xml/ger_evolution/evolution_more`: whether the type belongs to a branch
+  // rank-up tree (getRankUpTreeBase -> IsBranchRankUpGer), and the client's
+  // IsRankUpTreeGer(family_type, quality, food_type) relation.
+  [[nodiscard]] bool IsSuperGerRankBranchType(uint16_t ger_type_id) const;
+  [[nodiscard]] bool IsSuperGerRankTreeFood(uint16_t family_type,
+                                             uint8_t quality,
+                                             uint16_t food_type) const;
   [[nodiscard]] const SkillProto* FindSkill(uint16_t id) const;
   [[nodiscard]] const std::unordered_map<uint16_t, SkillProto>& skills() const {
     return skills_;
@@ -2402,6 +2426,10 @@ class Catalog {
       ger_second_rank_costs_;
   std::unordered_map<uint16_t, GerRankGodCostProto> ger_rank_god_costs_;
   std::unordered_map<uint16_t, GerRankCostProto> ger_rank_costs_;
+  std::unordered_map<uint32_t, GerSuperRankCostProto> super_ger_rank_costs_;
+  std::unordered_map<uint16_t, std::unordered_map<uint16_t, uint8_t>>
+      super_ger_rank_trees_;
+  std::unordered_map<uint16_t, uint16_t> super_ger_rank_bases_;
   std::unordered_map<uint32_t, GerProto> super_gers_;
   std::unordered_map<uint32_t, GerProto> mirage_gers_;
   std::vector<CombineRecipeProto> combine_recipes_;

@@ -458,6 +458,45 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 
 ---
 
+---
+
+## 4.7 闪光升阶 `cs_pinkger_up_rank` 0x35E9 → 0x35EA（M54 A2 切片 4）
+
+- 请求：`TK_GerManager::cs_pinkger_up_rank` 写 `{u64 gerUID, u16 foodCount,
+  foodCount × u64 foodUID}`；应答 `sc_pinkger_up_rank 0x35EA` 成功
+  `{u8 status=1, u64 gerUID}`，失败仅 `{u8 status=2}`，无尾随字段。
+- 配表：Catalog 解析 `xml/superger_rank` 的 270 条非空
+  `<gerrank gerid="..." rank="...">` 行（每只闪光精灵 rank 0..15，rank 15 空行
+  跳过）到 `GerSuperRankCostProto{rewards}`，按 `(gerid<<8)|rank` 查询：
+  `rewardtype=1` 且 `rewardvalue=20007` 计入金币、其它 `rewardvalue` 计入所需
+  道具栈（如 32106）；`rewardtype=2` 计入所需同树闪光本体数量，其
+  `rank` 属性是本体最低品质阈值。另解析 TSV
+  `xml/ger_evolution/evolution_more`（`id gerTypeID1 gerTypeID2 rank`）的两行
+  `37230→37230 rank6` 与 `37230→37250 rank6` 到分支树表，供
+  `IsSuperGerRankBranchType`/`IsSuperGerRankTreeFood` 判定同树与目标品质上限。
+  `xml/supergeneral` 的 `super_star` 决定 `sub_star`（1 基础 / 2 进化 / 0 八星）。
+- 成功条件：目标是本人 `FindAnyGer` 的 `sub_star != 0` 闪光精灵且当前 `star`
+  在 `superger_rank` 有行；`foodCount <= 64` 且等于全部 `rewardtype=2` 的数量
+  之和；金币与所有 `rewardtype=1` 道具栈数量足够；食物非 0、非目标、不重复、
+  不在 `role.formation`、非幻影、`level < 601`；按顺序对应 `rewardtype=2` 槽位，
+  每只 `food->star >= reward.rank`；非分支树目标须 `food->type_id ==
+  target->type_id`，分支树目标按 `evolution_more` 同树规则（含反向）允许
+  `37230`/`37250` 等归属。目标自身是闪光模板合法。
+- 状态变更：扣 `role.gold`、消耗 `rewardtype=1` 道具栈、目标 `star += 1`、从
+  `role.gers` 删所有食物行；保存前整份 `Role` 快照回滚 `SaveRole` 失败。成功推
+  `PushCurrency`、`PushItemCounts(consumed_item_ids)`、逐只 `PushGerRemoved`
+  与 `PushAchievementChange(kTaskConditionFightPower)`。
+- 校验：`vertical_slice.py` 步骤 26e（6 条非法/畸形请求回 `{u8 2}`）、
+  `persistence_check.py` phase 126 六条（拒绝非闪光/错型/自身/重复/601 级/
+  缺材料与四类畸形包；37010 q3→q4 扣 25,000,000 金币 + 1800×32106 + 一只
+  37010 本体并落 v75；SIGKILL 保留与缺金缺料重放拒绝；32106 不足拒绝不扣；
+  分支树 37230 q6→q7 接受 37230 q2 + 37250 q5 两本体；最终 SIGKILL 保留）；
+  schema 仍 v75，无新表。
+- 仍待办：`0x35FD cs_pinkger_branch_up_rank`、`0x47E7 cs_ger2_exchange`，
+  以及 `ger_rank` 普通升阶链与水晶/魂装链的剩余命令。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。
@@ -478,8 +517,8 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
    同时 `GerData::copyData` 的 `speed(+0x180)` 字段改用 table 的 type 27（不再恒 0）。
    `vertical_slice` 的第 5 步改成读真实帧（校验 12=100 / 15=15 / 27=38、70/70 字节
    消费），第 12 步（升级药）改从 `cs_ger_info` 读升级前后等级/经验。
-7. **转生/阶位链**：二转升星、二转换体与批量升星已落地（§4.4/§4.5/§4.6）；
-   `0x35E9`/`0x35FD` 闪光升阶、`0x47E7` 换体与 `superger_rank` 神格链仍需逐个取证。
+7. **转生/阶位链**：二转升星、二转换体、批量升星与闪光升阶已落地
+   （§4.4–§4.7）；`0x35FD` 闪光分支升阶与 `0x47E7` 换体仍需逐个取证。
 
 ---
 

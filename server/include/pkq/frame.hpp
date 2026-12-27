@@ -170,6 +170,9 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     // 普通批量升星 (PM_NodeGerRankUpNewPanel): cs_ger_batch_uprank answers
     // with sc_ger_batch_uprank 0x28FB.
     case 0x28FA: return 0x28FB;  // cs_ger_batch_uprank -> sc_ger_batch_uprank
+    // 闪光升阶 (PM_NodeGerRankUpNewPanel): cs_pinkger_up_rank 0x35e9 answers
+    // with sc_pinkger_up_rank 0x35ea.
+    case 0x35E9: return 0x35EA;  // cs_pinkger_up_rank -> sc_pinkger_up_rank
     // 专属装备 (PM_ExcluEquipManager): flag 0x27a0 -> 0x27a1 and level-up
     // 0x2985 -> 0x2986 both keep request+1; listed explicitly so the client's
     // request/response pairs cannot drift.
