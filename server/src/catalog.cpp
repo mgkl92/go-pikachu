@@ -4028,6 +4028,35 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // 灵源装备词条书 (xml/soulequip_book): id/type/bookid TSV, 76 rows. Type
+  // 115..118 picks the 19 Type-119 books a soul-equipment item may roll.
+  {
+    const TsvTable table = ParseTsv(
+        ReadFile(decoded_dir + "/xml/soulequip_book"));
+    for (const std::vector<std::string>& row : table.rows) {
+      if (row.size() < 3 || row[0].empty() || row[1].empty() ||
+          row[2].empty() ||
+          !std::all_of(row[0].begin(), row[0].end(),
+                       [](unsigned char c) { return std::isdigit(c) != 0; })) {
+        continue;
+      }
+      SoulEquipBookProto proto;
+      proto.id = static_cast<uint32_t>(
+          std::strtoul(row[0].c_str(), nullptr, 10));
+      const uint32_t type = static_cast<uint32_t>(
+          std::strtoul(row[1].c_str(), nullptr, 10));
+      proto.book_id = static_cast<uint32_t>(
+          std::strtoul(row[2].c_str(), nullptr, 10));
+      if (proto.id == 0 || type == 0 || type > 0xFF ||
+          proto.book_id == 0) {
+        continue;
+      }
+      proto.type = static_cast<uint8_t>(type);
+      soul_equip_books_.push_back(proto);
+      soul_equip_books_by_type_[proto.type].push_back(proto.book_id);
+    }
+  }
+
   for (const StageProto& stage : stages_) {
     for (uint32_t reward_id : stage.reward_ids) {
       if (chapter_rewards_.find(reward_id) != chapter_rewards_.end()) ++box_count;
@@ -4130,6 +4159,9 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               super_ger_rank_bases_.size());
   std::printf("[catalog] %zu crystal rows (xml/crystal)\n",
               ger_crystals_.size());
+  std::printf("[catalog] %zu soul-equip book rows (xml/soulequip_book), "
+              "%zu equipment types\n",
+              soul_equip_books_.size(), soul_equip_books_by_type_.size());
   std::printf("[catalog] %zu trainer specialization skill rows, %zu character rows\n",
               trainer_special_skills_.size(), trainer_special_characters_.size());
   return !gers_.empty();

@@ -479,6 +479,19 @@ inline constexpr uint32_t kGerCrystalMaterialItemId = 32024;
 inline constexpr uint8_t kGerCrystalMaxRank = 7;
 inline constexpr uint8_t kGerCrystalSlotCount = 11;
 
+// 灵源装备额外 Z 属性 (TK_GerManager::cs_soulEquip_extra_z_attr 0x60ED ->
+// sc_soulEquip_extra_z_attr 0x60EE). Request {u64 targetID, u8 src}; reply
+// {u8 src, u64 targetID, u16 count, count x {u8 slot, u8 serverAttr, u32 value}}.
+// src == 1 targets the formation extra-attr map (every spirit or trainer 1000);
+// src == 2 targets the world-rank map. Every equipped Type 115..118 item on
+// trainer slots 111..114 contributes its six `item_soul_attr` word rows to each
+// spirit, summed by server attribute id.
+inline constexpr uint16_t kCmdSoulEquipExtraZAttr = 0x60ED;
+inline constexpr uint16_t kScSoulEquipExtraZAttr = 0x60EE;
+inline constexpr uint64_t kSoulEquipTrainerId = 1000;
+inline constexpr uint8_t kSoulEquipSlotMin = 111;
+inline constexpr uint8_t kSoulEquipSlotMax = 114;
+
 // 觉醒 (M46f phase 2): four client commands from TK_GerManager. Each reply is
 // {u8 status, ...} where status 1 means success.
 //   cs_awake_ger 0x5079 {u64 gerUID, u8 slot} -> sc_awake_ger 0x507A
@@ -3720,6 +3733,8 @@ class World {
   void OnGerCrystalInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerCrystalUpLevel(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerCrystalUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnSoulEquipExtraZAttr(SessionState* session, SerBuffer* in,
+                             SerBuffer* out);
   void OnTrSpecialInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialSelect(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnTrSpecialClear(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -4294,6 +4309,10 @@ class World {
   // xml/formation/formation_slot + formation_poor pools.
   std::vector<FormationEquipAttr> EffectiveFormationEquipAttrs(
       const Role* role, uint32_t item_id) const;
+  // Aggregate of every equipped Type 115..118 soul-equipment word row on the
+  // trainer's 111..114 slots, summed by server attribute id (slot field 0).
+  std::vector<ZEquipAttr> EffectiveSoulEquipExtraAttrs(
+      const Role& role) const;
   // Full bag payload: the u16 pair ItemManager::sc_item_bag reads followed by
   // the sc_item_new list (u16 count + one WriteItemRecord per item).
   void WriteItemBag(const Role& role, SerBuffer* out);

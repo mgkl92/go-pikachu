@@ -166,6 +166,18 @@ struct ZEquipAttr {
   uint32_t value = 0;
 };
 
+// 灵源装备词条属性 (M18 soul-equip family, table `item_soul_attr`, schema v77).
+// `slot` is the 1..6 affix slot on the Type 115..118 equipment item, `type`
+// is the server attribute id (converted by TK_ZItemAttribute::Read) and
+// `value` is the stored value. All equipped soul-equipment word rows apply to
+// every spirit through cs_soulEquip_extra_z_attr 0x60ED.
+inline constexpr uint8_t kSoulEquipAttrSlots = 6;
+struct SoulEquipAttr {
+  uint8_t slot = 0;
+  uint8_t type = 0;
+  uint32_t value = 0;
+};
+
 // Pending refine result for one crystal (table `item_z_refine`, schema v70).
 // `slot` is the old 1..4 attribute slot, `choices` are the rolled candidates.
 struct ZEquipPendingRefine {
@@ -493,6 +505,11 @@ struct Role {
   // table `item_alpha_soul`, schema v75). Soul 0 is implicit and has no row.
   std::map<uint32_t, uint16_t> item_alpha_souls;
   bool item_alpha_souls_dirty = false;
+  // item_id (Type 115..118 灵源装备) -> six word-affix slots (schema v77,
+  // table `item_soul_attr`). Empty slots have type 0 and no DB row.
+  std::map<uint32_t, std::array<SoulEquipAttr, kSoulEquipAttrSlots>>
+      item_soul_attrs;
+  bool item_soul_attrs_dirty = false;
   // (ger_id, crystal_type) -> crystal progression (schema v76, table
   // `ger_crystal`). Missing entries are the rank-1/level-1 default.
   std::map<std::pair<int64_t, uint8_t>, GerCrystalState> ger_crystals;
@@ -1152,6 +1169,68 @@ struct Role {
   void ClearItemZState(uint32_t item_id) {
     if (item_z_attrs.erase(item_id) != 0) item_z_attrs_dirty = true;
     if (item_z_refines.erase(item_id) != 0) item_z_refines_dirty = true;
+  }
+
+  // 灵源装备词条 slot accessors (table `item_soul_attr`, schema v77). Missing
+  // slots or an all-zero entry mean the item has no word on that slot.
+  [[nodiscard]] SoulEquipAttr ItemSoulAttr(uint32_t item_id,
+                                           uint8_t slot) const {
+    const auto it = item_soul_attrs.find(item_id);
+    if (it == item_soul_attrs.end() || slot < 1 ||
+        slot > kSoulEquipAttrSlots) {
+      return SoulEquipAttr{};
+    }
+    const SoulEquipAttr& attr = it->second[static_cast<size_t>(slot - 1)];
+    return attr.type == 0 ? SoulEquipAttr{} : attr;
+  }
+
+  [[nodiscard]] std::vector<SoulEquipAttr> ItemSoulAttrs(
+      uint32_t item_id) const {
+    std::vector<SoulEquipAttr> out;
+    const auto it = item_soul_attrs.find(item_id);
+    if (it == item_soul_attrs.end()) return out;
+    for (const SoulEquipAttr& attr : it->second) {
+      if (attr.slot >= 1 && attr.slot <= kSoulEquipAttrSlots &&
+          attr.type != 0 && attr.value != 0) {
+        out.push_back(attr);
+      }
+    }
+    return out;
+  }
+
+  void SetItemSoulAttr(uint32_t item_id, uint8_t slot, uint8_t type,
+                       uint32_t value) {
+    if (item_id == 0 || slot < 1 || slot > kSoulEquipAttrSlots) return;
+    auto it = item_soul_attrs.find(item_id);
+    if (type == 0 || value == 0) {
+      if (it == item_soul_attrs.end()) return;
+      SoulEquipAttr& attr = it->second[static_cast<size_t>(slot - 1)];
+      if (attr.type == 0 && attr.value == 0) return;
+      attr = SoulEquipAttr{};
+      bool any = false;
+      for (const SoulEquipAttr& slot_attr : it->second) {
+        if (slot_attr.type != 0 && slot_attr.value != 0) {
+          any = true;
+          break;
+        }
+      }
+      if (!any) item_soul_attrs.erase(it);
+      item_soul_attrs_dirty = true;
+      return;
+    }
+    if (it == item_soul_attrs.end()) {
+      it = item_soul_attrs.emplace(item_id, std::array<SoulEquipAttr,
+                                                  kSoulEquipAttrSlots>{})
+               .first;
+    }
+    SoulEquipAttr& attr = it->second[static_cast<size_t>(slot - 1)];
+    if (attr.slot == slot && attr.type == type && attr.value == value) return;
+    attr = SoulEquipAttr{slot, type, value};
+    item_soul_attrs_dirty = true;
+  }
+
+  void ClearItemSoulAttrs(uint32_t item_id) {
+    if (item_soul_attrs.erase(item_id) != 0) item_soul_attrs_dirty = true;
   }
 
   [[nodiscard]] const ZEquipPendingRefine* ZPendingRefine(

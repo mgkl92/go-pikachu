@@ -647,6 +647,8 @@ int SelfTest() {
          "cs_crystal_uplevel reply is 0x5336");
   expect(pkq::ResponseCommandFor(0x5337) == 0x5338,
          "cs_crystal_uprank reply is 0x5338");
+  expect(pkq::ResponseCommandFor(0x60ED) == 0x60EE,
+         "cs_soulEquip_extra_z_attr reply is 0x60EE");
   expect(pkq::ResponseCommandFor(0x4011) == 0x4012,
          "cs_maintask_info reply is 0x4012");
   expect(pkq::ResponseCommandFor(0x4013) == 0x4014,

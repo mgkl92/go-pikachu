@@ -562,7 +562,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 76
+SCHEMA_VERSION = 77
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -634,6 +634,8 @@ CMD_GER_CRYSTAL_UPLEVEL = 0x5335
 SC_GER_CRYSTAL_UPLEVEL = 0x5336
 CMD_GER_CRYSTAL_UPRANK = 0x5337
 SC_GER_CRYSTAL_UPRANK = 0x5338
+CMD_SOUL_EQUIP_EXTRA_Z_ATTR = 0x60ED
+SC_SOUL_EQUIP_EXTRA_Z_ATTR = 0x60EE
 # 资质: upgrade 0x2900 -> 0x2901, preview 0x2902 -> 0x2903.
 CMD_ROLE_CAN_TRANSMIGRATION = 0x27B7
 CMD_ROLE_DO_TRANSMIGRATION = 0x27B5
@@ -18894,6 +18896,280 @@ def main() -> int:
             f"upd={ae128_reload_upd} del={ae128_reload_del} "
             f"db={ae128_reload_db} v={ae128_reload_version}")
         ae128.close()
+
+        print("\nPhase 129: 灵源装备额外属性 (0x60ED -> 0x60EE, schema v77)")
+        ae129_acct = "ae129_" + str(args.port)
+        ae129 = login(args.port, ae129_acct)
+        ae129_role = role_snapshot(ae129)["uid"]
+        ae129.close()
+        server.stop()
+
+        con = sqlite3.connect(args.db)
+        ae129_version0 = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        ae129_tables0 = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name='item_soul_attr'")]
+        ae129_starter = con.execute(
+            "SELECT id FROM ger WHERE role_id=? ORDER BY id LIMIT 1",
+            (ae129_role,)).fetchone()[0]
+        for item_id in (7124, 7125, 7126, 7127):
+            con.execute(
+                "INSERT INTO item(role_id,item_id,count) VALUES(?,?,1) "
+                "ON CONFLICT(role_id,item_id) DO UPDATE SET count=1",
+                (ae129_role, item_id))
+        ae129_seed_attrs = [
+            (7124, 1, 2, 100), (7124, 2, 63, 50),
+            (7124, 3, 2, 25), (7124, 6, 3, 500),
+            (7125, 1, 2, 200), (7125, 2, 64, 30),
+            (7125, 5, 3, 100),
+            (7126, 1, 2, 999),
+            (7127, 1, 2, 777),
+        ]
+        con.executemany(
+            "INSERT INTO item_soul_attr(role_id,item_id,slot,"
+            "attr_type,attr_value) VALUES(?,?,?,?,?)",
+            [(ae129_role, item_id, slot, attr_type, value)
+             for item_id, slot, attr_type, value in ae129_seed_attrs])
+        con.executemany(
+            "INSERT INTO item_equip(role_id,item_id,ger_id,pos) "
+            "VALUES(?,?,1000,?)",
+            [(ae129_role, 7124, 111), (ae129_role, 7125, 112),
+             (ae129_role, 7127, 121)])
+        con.commit()
+        con.close()
+
+        server.start()
+        ae129 = login(args.port, ae129_acct)
+        drain_pushes(ae129)
+
+        def ae129_bag_attrs(cli):
+            reply = cli.call(CMD_ITEM_BAG)
+            r = Reader(reply.payload)
+            r.u16(); r.u16()
+            out = {}
+            for _ in range(r.u16()):
+                r.u64()
+                item_id = r.u16(); r.u16(); r.u8(); r.u32()
+                r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
+                attrs = [(r.u8(), r.u8(), r.u32())
+                         for _ in range(r.u16())]
+                for _ in range(r.u16()):
+                    r.u16(); r.u64()
+                r.u16(); r.u16(); r.u64()
+                out.setdefault(item_id, []).extend(attrs)
+            assert r.pos == len(r.data), "sc_item_bag trailing bytes"
+            return out
+
+        def ae129_equip_attrs(cli):
+            reply = cli.call(0x296C)
+            assert reply.cmd == 0x296D, hex(reply.cmd)
+            r = Reader(reply.payload)
+            out = {}
+            for _ in range(r.u16()):
+                r.u64()
+                item_id = r.u16(); r.u16(); r.u8()
+                ger_id = r.u64(); pos = r.u8()
+                r.u32(); r.u32(); r.u8(); r.u8(); r.u8(); r.u16()
+                attrs = [(r.u8(), r.u8(), r.u32())
+                         for _ in range(r.u16())]
+                r.u16(); r.u16(); r.u64()
+                out[item_id] = (ger_id, pos, attrs)
+            assert r.pos == len(r.data), "sc_item_equip trailing bytes"
+            return out
+
+        def ae129_extra(cli, target, src):
+            reply = cli.call(CMD_SOUL_EQUIP_EXTRA_Z_ATTR,
+                             struct.pack(">QB", target, src))
+            assert reply.cmd == SC_SOUL_EQUIP_EXTRA_Z_ATTR, hex(reply.cmd)
+            r = Reader(reply.payload)
+            src_echo = r.u8()
+            target_echo = r.u64()
+            rows = [(r.u8(), r.u8(), r.u32())
+                    for _ in range(r.u16())]
+            return (reply.cmd, src_echo, target_echo, rows,
+                    r.pos == len(r.data))
+
+        ae129_want_attrs = {
+            7124: [(1, 2, 100), (2, 63, 50), (3, 2, 25),
+                   (6, 3, 500)],
+            7125: [(1, 2, 200), (2, 64, 30), (5, 3, 100)],
+            7126: [(1, 2, 999)],
+            7127: [(1, 2, 777)],
+        }
+        ae129_bag = ae129_bag_attrs(ae129)
+        ae129_equips = ae129_equip_attrs(ae129)
+        failures += not step(
+            "schema v77 creates item_soul_attr and Type 115..118 item/equip "
+            "records carry their six-slot word rows",
+            ae129_version0 == SCHEMA_VERSION
+            and ae129_tables0 == ["item_soul_attr"]
+            and all(ae129_bag.get(item_id) == attrs
+                    for item_id, attrs in ae129_want_attrs.items())
+            and all(ae129_equips.get(item_id) == expected
+                    for item_id, expected in {
+                        7124: (1000, 111, ae129_want_attrs[7124]),
+                        7125: (1000, 112, ae129_want_attrs[7125]),
+                        7127: (1000, 121, ae129_want_attrs[7127]),
+                    }.items())
+            and 7126 not in ae129_equips,
+            f"version={ae129_version0} tables={ae129_tables0} "
+            f"bag={ {k: ae129_bag.get(k) for k in ae129_want_attrs} } "
+            f"equips={ae129_equips}")
+
+        ae129_want_extra = [
+            (0, 2, 325), (0, 3, 600), (0, 63, 50), (0, 64, 30)
+        ]
+        ae129_ger_extra = ae129_extra(
+            ae129, ae129_starter, 1)
+        ae129_trainer_extra = ae129_extra(ae129, 1000, 1)
+        ae129_world_extra = ae129_extra(ae129, ae129_starter, 2)
+        ae129_gold0 = read_gold(ae129)
+        ae129_bad_extra = [
+            ae129_extra(ae129, 9999, 1),
+            ae129_extra(ae129, ae129_starter, 3),
+        ]
+        ae129_malformed = []
+        for payload in (b"", struct.pack(">Q", ae129_starter)):
+            reply = ae129.call(CMD_SOUL_EQUIP_EXTRA_Z_ATTR, payload)
+            r = Reader(reply.payload)
+            ae129_malformed.append((
+                reply.cmd, r.u8(), r.u64(), r.u16(),
+                r.pos == len(r.data)))
+        drain_pushes(ae129)
+        ae129_push_counts = item_counts(ae129)
+        ae129_push_deletes = item_deletes(ae129)
+        ae129_gold1 = read_gold(ae129)
+        con = sqlite3.connect(args.db)
+        ae129_db1 = con.execute(
+            "SELECT item_id,slot,attr_type,attr_value FROM item_soul_attr "
+            "WHERE role_id=? ORDER BY item_id,slot", (ae129_role,)).fetchall()
+        con.close()
+        failures += not step(
+            "0x60EE sums the equipped 111/112 soul-equip words by server attr "
+            "(2=325, 3=600, 63=50, 64=30), excludes bag/121 items and echoes "
+            "unknown/invalid/malformed requests without push or DB changes",
+            ae129_ger_extra
+            == (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 1, ae129_starter,
+                ae129_want_extra, True)
+            and ae129_trainer_extra
+            == (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 1, 1000,
+                ae129_want_extra, True)
+            and ae129_world_extra
+            == (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 2, ae129_starter,
+                ae129_want_extra, True)
+            and ae129_bad_extra == [
+                (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 1, 9999, [], True),
+                (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 3, ae129_starter, [], True),
+            ]
+            and ae129_malformed == [
+                (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 0, 0, 0, True),
+                (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 0, 0, 0, True),
+            ]
+            and ae129_gold0 == ae129_gold1
+            and ae129_push_counts == {}
+            and ae129_push_deletes == []
+            and ae129_db1 == sorted(
+                (item_id, slot, attr_type, value)
+                for item_id, slot, attr_type, value in ae129_seed_attrs),
+            f"ger={ae129_ger_extra} trainer={ae129_trainer_extra} "
+            f"world={ae129_world_extra} bad={ae129_bad_extra} "
+            f"malformed={ae129_malformed} gold={ae129_gold0}->{ae129_gold1} "
+            f"counts={ae129_push_counts} dels={ae129_push_deletes} "
+            f"db={ae129_db1}")
+
+        ae129.close()
+        server.kill()
+        server.start()
+        ae129_reload = login(args.port, ae129_acct)
+        drain_pushes(ae129_reload)
+        ae129_reload_extra = ae129_extra(
+            ae129_reload, ae129_starter, 1)
+        ae129_reload_trainer = ae129_extra(ae129_reload, 1000, 1)
+        ae129_reload_world = ae129_extra(
+            ae129_reload, ae129_starter, 2)
+        ae129_reload_bag = ae129_bag_attrs(ae129_reload)
+        ae129_reload_equips = ae129_equip_attrs(ae129_reload)
+        drain_pushes(ae129_reload)
+        con = sqlite3.connect(args.db)
+        ae129_reload_db = con.execute(
+            "SELECT item_id,slot,attr_type,attr_value FROM item_soul_attr "
+            "WHERE role_id=? ORDER BY item_id,slot", (ae129_role,)).fetchall()
+        ae129_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "SIGKILL reload keeps the 0x60EE aggregate, bag/equip word rows "
+            "and item_soul_attr rows on schema v77",
+            ae129_reload_extra
+            == (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 1, ae129_starter,
+                ae129_want_extra, True)
+            and ae129_reload_trainer
+            == (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 1, 1000,
+                ae129_want_extra, True)
+            and ae129_reload_world
+            == (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 2, ae129_starter,
+                ae129_want_extra, True)
+            and all(ae129_reload_bag.get(item_id) == attrs
+                    for item_id, attrs in ae129_want_attrs.items())
+            and ae129_reload_equips == ae129_equips
+            and ae129_reload_db == ae129_db1
+            and ae129_reload_version == SCHEMA_VERSION,
+            f"ger={ae129_reload_extra} trainer={ae129_reload_trainer} "
+            f"world={ae129_reload_world} equips={ae129_reload_equips} "
+            f"db={ae129_reload_db} v={ae129_reload_version}")
+        ae129_reload.close()
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE item_soul_attr")
+        con.execute("PRAGMA user_version=76")
+        con.commit()
+        con.close()
+        server.start()
+        ae129_mig = login(args.port, ae129_acct)
+        drain_pushes(ae129_mig)
+        ae129_mig_extra = ae129_extra(ae129_mig, ae129_starter, 1)
+        ae129_mig_bag = ae129_bag_attrs(ae129_mig)
+        drain_pushes(ae129_mig)
+        con = sqlite3.connect(args.db)
+        ae129_mig_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name='item_soul_attr'")]
+        ae129_mig_count = con.execute(
+            "SELECT COUNT(*) FROM item_soul_attr").fetchone()[0]
+        ae129_mig_items = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? "
+            "AND item_id IN (7124,7125,7126,7127) ORDER BY item_id",
+            (ae129_role,)).fetchall()
+        ae129_mig_equips = con.execute(
+            "SELECT item_id,ger_id,pos FROM item_equip WHERE role_id=? "
+            "AND item_id IN (7124,7125,7126,7127) ORDER BY item_id",
+            (ae129_role,)).fetchall()
+        ae129_mig_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "a v76 database without item_soul_attr migrates to schema v77 "
+            "with an empty soul table while keeping items/equips and showing "
+            "zero extra attrs",
+            ae129_mig_version == SCHEMA_VERSION
+            and ae129_mig_tables == ["item_soul_attr"]
+            and ae129_mig_count == 0
+            and ae129_mig_items == [(7124, 1), (7125, 1), (7126, 1),
+                                    (7127, 1)]
+            and ae129_mig_equips == [(7124, 1000, 111),
+                                     (7125, 1000, 112),
+                                     (7127, 1000, 121)]
+            and ae129_mig_extra
+            == (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 1, ae129_starter, [], True)
+            and all(ae129_mig_bag.get(item_id) == []
+                    for item_id in (7124, 7125, 7126, 7127)),
+            f"version={ae129_mig_version} tables={ae129_mig_tables} "
+            f"count={ae129_mig_count} items={ae129_mig_items} "
+            f"equips={ae129_mig_equips} extra={ae129_mig_extra} "
+            f"bag={ {k: ae129_mig_bag.get(k) for k in ae129_want_attrs} }")
+        ae129_mig.close()
 
     finally:
         server.stop()

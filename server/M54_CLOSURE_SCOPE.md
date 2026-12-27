@@ -2,8 +2,8 @@
 
 > 目标：在进入服务器/客户端代码整理前，把“主流程可进入的养成 + 核心战斗 + 经济闭环”
 > 全部做成真实协议、真实状态与持久化断言；其它活动/跨服/排行长尾只登记，不阻塞冻结。
-> 基线（当前）：schema **v76**，`vertical_slice` **545 PASS**，`persistence_check` **490 PASS**,
-> `stub_report --no-log` **357 implemented / 899 stubs**。
+> 基线（当前）：schema **v77**，`vertical_slice` **546 PASS**，`persistence_check` **494 PASS**,
+> `stub_report --no-log` **358 implemented / 898 stubs**。
 >
 > 说明：`callers` 来自 `reverse/code/readable/<owner>/<name>.c` 的静态调用数量，
 > 只表示客户端调用点数量，不代表入口一定可达；逐条开工仍需按既有流程做反编译与入口确认。
@@ -44,7 +44,7 @@
 估算：A1-core 约 20–25 条有效命令，**7–10 个切片 / 5–8 人日**；
 若 Alpha 装备全量纳入同一阶段，再增加 **4–6 个切片 / 4–6 人日**。
 
-## 2. A2：精灵与角色养成收尾（29 条剩余桩）
+## 2. A2：精灵与角色养成收尾（28 条剩余桩）
 
 范围：`TK_GerManager`、`PM_RaiseManager`、`PM_BroodManager`、
 `PM_BalanceTrainerManager`、`PM_NewTeamManager`；`role_misc`
@@ -52,7 +52,9 @@
 
 优先组：
 1. **精灵阶位链**：`0x35fd cs_pinkger_branch_up_rank`。
-2. **魂装**：`0x60ed soulEquip_extra_z_attr`（水晶 `0x5335/0x5337/0x533a` 已落地）。
+2. **魂装**：`0x60ed soulEquip_extra_z_attr` 已落地（切片 7）；`Proto_soulEquip`
+   的融合/洗练/重铸/萃取等 `0x60e1/0x60e3/0x60e5/0x60e7/0x60e9/0x60eb/0x60ef`
+   仍待确认成本/词条书消耗规则后逐个取证。
 3. **培养 `petRaise` 15 条**：`0x571d..0x5747`，需要先确认 `xml/pet/*` 配表、
    状态与排名/冒险奖励是否属于核心闭环；这是 A2 最大单块。
 4. **训练师培育/平衡训练师**：`PM_BroodManager`、`PM_BalanceTrainerManager`。
@@ -78,7 +80,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 同 gestar 非闪光/神格/幻影 `sub_star=0`、品质 0、`level<=1`、非自身/重复/主阵，
 按所跨品质累加 `coin` 与 `itemcost` 扣 `role.gold`+20071 星之砂，快照回滚保存失败，
 成功目标 `star` 更新、删材料行并推货币/道具数量/逐只 `0x28be`/战力任务；
-见 `M18_GROWTH.md` §4.6）；切片 4 `0x35e9 cs_pinkger_up_rank`（`0x35e9 → 0x35ea`，无 schema 改动；解析 `xml/superger_rank` 的 270 条非空 `<gerrank gerid rank>` 行到 `GerSuperRankCostProto{rewards}`，并按 `(gerid<<8)|rank` 查询 `rewardtype 1` 金币 20007/道具栈与 `rewardtype 2` 同树闪光本体需求；解析 TSV `xml/ger_evolution/evolution_more` 两行到分支树阈值。请求 `{u64 gerUID,u16 foodCount,foodCount×u64 foodUID}`，成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 2}`；校验目标为 `sub_star!=0` 闪光精灵且有成本行、食物数等于 rewardtype 2 总数且不超过 64，食物非 0/自身/重复/主阵/幻影且 `level<601`、逐槽 `food->star >= reward.rank`、非分支树需同 `type_id` 而分支树按 `evolution_more` 同树阈值判定；金币与道具栈足够后消耗、目标 `star+1`、删食物行并整份 `Role` 快照回滚，成功推货币、消耗道具数、逐只 `0x28be` 与战力任务；见 `M18_GROWTH.md` §4.7）；切片 5 `0x47e7 cs_ger2_exchange`（`0x47e7 → 0x47e8`，无 schema 改动；新增 `Catalog::IsSuperGerExchangeTarget` 校验目标为 `supergeneral.super_star==1` 且非 37350，基础目标恒可、分支目标按 `evolution_more` 对源当前品质设阈值；请求 `{u64 gerUID,u32 targetType}`、成功仅 `{u8 1}` 失败仅 `{u8 2}`，源须本人主表 37350 且不在主阵/家园怪物/家园环绕物，原地改型保留星/级/经验并推 `0x28EA` 刷新；见 `M18_GROWTH.md` §4.8）；切片 6 `0x533a/0x5335/0x5337 cs_crystal_*`（`0x533a → 0x533b`、`0x5335 → 0x5336`、`0x5337 → 0x5338`，schema v76 新增幂等 `ger_crystal(role_id,ger_id,crystal_type,crystal_rank,crystal_level,level_exp,rank_exp)` 表并按 `GerCrystalState` 默认 rank1/level1 无行；解析 `xml/crystal` 12 类型×7 rank 到 `GerCrystalProto` 与 `GerProto.is_physics`，info 校验 `star>6` 且 `level>=200` 并按 11 槽前缀回 `{status,gerUID,physicsFlag,count,rows}`；uplevel 以金币购买 levelExp、公式按 `ExpSum/lmax` 计算并封顶；uprank 以物品 32024 按 `RankCost` 购买 rankExp 升至 7；三条整份 `Role` 快照回滚，成功持久化并推送货币/道具计数；见 `M18_GROWTH.md` §4.9）。
+见 `M18_GROWTH.md` §4.6）；切片 4 `0x35e9 cs_pinkger_up_rank`（`0x35e9 → 0x35ea`，无 schema 改动；解析 `xml/superger_rank` 的 270 条非空 `<gerrank gerid rank>` 行到 `GerSuperRankCostProto{rewards}`，并按 `(gerid<<8)|rank` 查询 `rewardtype 1` 金币 20007/道具栈与 `rewardtype 2` 同树闪光本体需求；解析 TSV `xml/ger_evolution/evolution_more` 两行到分支树阈值。请求 `{u64 gerUID,u16 foodCount,foodCount×u64 foodUID}`，成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 2}`；校验目标为 `sub_star!=0` 闪光精灵且有成本行、食物数等于 rewardtype 2 总数且不超过 64，食物非 0/自身/重复/主阵/幻影且 `level<601`、逐槽 `food->star >= reward.rank`、非分支树需同 `type_id` 而分支树按 `evolution_more` 同树阈值判定；金币与道具栈足够后消耗、目标 `star+1`、删食物行并整份 `Role` 快照回滚，成功推货币、消耗道具数、逐只 `0x28be` 与战力任务；见 `M18_GROWTH.md` §4.7）；切片 5 `0x47e7 cs_ger2_exchange`（`0x47e7 → 0x47e8`，无 schema 改动；新增 `Catalog::IsSuperGerExchangeTarget` 校验目标为 `supergeneral.super_star==1` 且非 37350，基础目标恒可、分支目标按 `evolution_more` 对源当前品质设阈值；请求 `{u64 gerUID,u32 targetType}`、成功仅 `{u8 1}` 失败仅 `{u8 2}`，源须本人主表 37350 且不在主阵/家园怪物/家园环绕物，原地改型保留星/级/经验并推 `0x28EA` 刷新；见 `M18_GROWTH.md` §4.8）；切片 6 `0x533a/0x5335/0x5337 cs_crystal_*`（`0x533a → 0x533b`、`0x5335 → 0x5336`、`0x5337 → 0x5338`，schema v76 新增幂等 `ger_crystal(role_id,ger_id,crystal_type,crystal_rank,crystal_level,level_exp,rank_exp)` 表并按 `GerCrystalState` 默认 rank1/level1 无行；解析 `xml/crystal` 12 类型×7 rank 到 `GerCrystalProto` 与 `GerProto.is_physics`，info 校验 `star>6` 且 `level>=200` 并按 11 槽前缀回 `{status,gerUID,physicsFlag,count,rows}`；uplevel 以金币购买 levelExp、公式按 `ExpSum/lmax` 计算并封顶；uprank 以物品 32024 按 `RankCost` 购买 rankExp 升至 7；三条整份 `Role` 快照回滚，成功持久化并推送货币/道具计数；见 `M18_GROWTH.md` §4.9）；切片 7 `0x60ed cs_soulEquip_extra_z_attr`（`0x60ed → 0x60ee`，schema v77 新增幂等 `item_soul_attr(role_id,item_id,slot,attr_type,attr_value)` 表并按六槽数组持久化 Type 115..118 灵源装备词条；解析 `xml/soulequip_book` 确认四类灵源装备及其 19 本词条书许可；请求 `{u64 targetID,u8 src}`、应答 `{u8 src,u64 targetID,u16 count,count×{u8 slot,u8 serverAttr,u32 value}}`，`src=1` 校验本人精灵或训练师 1000，`src=2` 走世界排行来源，聚合训练师 111..114 槽已装灵源装备词条并按服务端属性 id 求和，背包/非灵源槽不计入；未知/非法回显空行，畸形包回 `{0,0,0}`，只读不推库；见 `M18_GROWTH.md` §4.10）。
 
 | cmd | 命令 | owner | callers |
 |---|---|---|---:|
@@ -110,7 +112,6 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | `0x5743` | `cs_petRaise_end_reward` | `PM_RaiseManager` | 1 |
 | `0x5745` | `cs_petRaise_unlock_scene` | `PM_RaiseManager` | 1 |
 | `0x5747` | `cs_petRaise_replace` | `PM_RaiseManager` | 2 |
-| `0x60ed` | `cs_soulEquip_extra_z_attr` | `TK_GerManager` | 3 |
 
 估算：核心 27 条左右，**12–16 个切片 / 8–12 人日**；
 若 `petRaise` 与 Alpha 装备都按完整活动系统验收，额外 **1–2 周**。

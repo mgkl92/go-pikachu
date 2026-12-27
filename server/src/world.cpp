@@ -2235,6 +2235,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGerCrystalUpRank:
       OnGerCrystalUpRank(session, in, out);
       break;
+    case kCmdSoulEquipExtraZAttr:
+      OnSoulEquipExtraZAttr(session, in, out);
+      break;
     case kCmdAwakeGer: OnAwakeGer(session, in, out); break;
     case kCmdAwakeRecastGer: OnAwakeRecastGer(session, in, out); break;
     case kCmdAwakeExchangeSkill: OnAwakeExchangeSkill(session, in, out); break;
@@ -3162,6 +3165,9 @@ void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level
                          item_proto->type == kZEquipCrystalItemType;
   const bool formation_equip =
       item_proto != nullptr && item_proto->type == kFormationEquipItemType;
+  const bool soul_equip =
+      item_proto != nullptr && catalog_ != nullptr &&
+      catalog_->IsSoulEquipItemType(item_proto->type);
   if (z_crystal) {
     const auto attrs = EffectiveZEquipAttrs(role, stack.item_id);
     out->WriteU16(static_cast<uint16_t>(attrs.size()));  // 11 attribute count
@@ -3174,6 +3180,16 @@ void World::WriteItemRecord(uint64_t uid, const ItemStack& stack, uint16_t level
     const auto attrs = EffectiveFormationEquipAttrs(role, stack.item_id);
     out->WriteU16(static_cast<uint16_t>(attrs.size()));  // 11 attribute count
     for (const FormationEquipAttr& attr : attrs) {
+      out->WriteU8(attr.slot);
+      out->WriteU8(attr.type);
+      out->WriteU32(attr.value);
+    }
+  } else if (soul_equip) {
+    const std::vector<SoulEquipAttr> attrs =
+        role == nullptr ? std::vector<SoulEquipAttr>{}
+                        : role->ItemSoulAttrs(stack.item_id);
+    out->WriteU16(static_cast<uint16_t>(attrs.size()));  // 11 attribute count
+    for (const SoulEquipAttr& attr : attrs) {
       out->WriteU8(attr.slot);
       out->WriteU8(attr.type);
       out->WriteU32(attr.value);
@@ -3692,6 +3708,9 @@ void World::WriteEquipRecord(const Role& role, uint64_t item_uid,
                          item_proto->type == kZEquipCrystalItemType;
   const bool formation_equip =
       item_proto != nullptr && item_proto->type == kFormationEquipItemType;
+  const bool soul_equip =
+      item_proto != nullptr && catalog_ != nullptr &&
+      catalog_->IsSoulEquipItemType(item_proto->type);
   if (z_crystal) {
     const auto attrs = EffectiveZEquipAttrs(&role, item_id);
     out->WriteU16(static_cast<uint16_t>(attrs.size()));  // 12 attribute count
@@ -3704,6 +3723,14 @@ void World::WriteEquipRecord(const Role& role, uint64_t item_uid,
     const auto attrs = EffectiveFormationEquipAttrs(&role, item_id);
     out->WriteU16(static_cast<uint16_t>(attrs.size()));  // 12 attribute count
     for (const FormationEquipAttr& attr : attrs) {
+      out->WriteU8(attr.slot);
+      out->WriteU8(attr.type);
+      out->WriteU32(attr.value);
+    }
+  } else if (soul_equip) {
+    const std::vector<SoulEquipAttr> attrs = role.ItemSoulAttrs(item_id);
+    out->WriteU16(static_cast<uint16_t>(attrs.size()));  // 12 attribute count
+    for (const SoulEquipAttr& attr : attrs) {
       out->WriteU8(attr.slot);
       out->WriteU8(attr.type);
       out->WriteU32(attr.value);
@@ -5052,6 +5079,77 @@ void World::OnGerCrystalUpRank(SessionState* session, SerBuffer* in,
               static_cast<unsigned>(next.rank),
               static_cast<unsigned>(next.level),
               static_cast<unsigned long long>(next.rank_exp));
+}
+
+std::vector<ZEquipAttr> World::EffectiveSoulEquipExtraAttrs(
+    const Role& role) const {
+  std::map<uint8_t, uint64_t> totals;
+  if (catalog_ == nullptr) return {};
+  for (uint8_t pos = kSoulEquipSlotMin; pos <= kSoulEquipSlotMax; ++pos) {
+    for (const auto& [item_id, rec] : role.equips) {
+      if (rec.ger_id != kSoulEquipTrainerId || rec.pos != pos) continue;
+      const ItemProto* proto = catalog_->FindItem(item_id);
+      if (proto == nullptr || !catalog_->IsSoulEquipItemType(proto->type)) {
+        continue;
+      }
+      for (const SoulEquipAttr& attr : role.ItemSoulAttrs(item_id)) {
+        if (attr.type == 0 || attr.value == 0) continue;
+        uint64_t& total = totals[attr.type];
+        total += attr.value;
+        if (total > 0xFFFFFFFFULL) total = 0xFFFFFFFFULL;
+      }
+    }
+  }
+  std::vector<ZEquipAttr> attrs;
+  attrs.reserve(totals.size());
+  for (const auto& [type, total] : totals) {
+    if (total == 0) continue;
+    attrs.push_back(ZEquipAttr{0, type, static_cast<uint32_t>(total)});
+  }
+  return attrs;
+}
+
+void World::OnSoulEquipExtraZAttr(SessionState* session, SerBuffer* in,
+                                  SerBuffer* out) {
+  // cs_soulEquip_extra_z_attr (0x60ed) {u64 targetID, u8 src} ->
+  // sc_soulEquip_extra_z_attr (0x60ee) {u8 src, u64 targetID, u16 count,
+  // count x TK_ZItemAttribute::Read rows}. TK_ZItemAttribute::Read reads a
+  // u8 slotIndex, u8 serverAttr (converted client-side) and u32 value.
+  uint64_t target_id = 0;
+  uint8_t src = 0;
+  Role* role = RoleOf(session);
+  if (!in->ReadU64(&target_id) || !in->ReadU8(&src)) {
+    out->WriteU8(0);
+    out->WriteU64(0);
+    out->WriteU16(0);
+    return;
+  }
+  std::vector<ZEquipAttr> attrs;
+  bool target_known = false;
+  if (role != nullptr && catalog_ != nullptr && (src == 1 || src == 2)) {
+    if (src == 2) {
+      target_known = true;
+    } else if (target_id == kSoulEquipTrainerId) {
+      target_known = true;
+    } else if (target_id <= 0x7FFFFFFFFFFFFFFFULL) {
+      target_known = FindGerById(role, target_id) != nullptr;
+    }
+    if (target_known) attrs = EffectiveSoulEquipExtraAttrs(*role);
+  }
+  out->WriteU8(src);
+  out->WriteU64(target_id);
+  out->WriteU16(static_cast<uint16_t>(attrs.size()));
+  for (const ZEquipAttr& attr : attrs) {
+    out->WriteU8(attr.slot);
+    out->WriteU8(attr.type);
+    out->WriteU32(attr.value);
+  }
+  std::printf("[world] soulEquip_extra_z_attr role=%lld src=%u target=%llu "
+              "known=%d rows=%zu\n",
+              role == nullptr ? 0LL : static_cast<long long>(role->id),
+              static_cast<unsigned>(src),
+              static_cast<unsigned long long>(target_id),
+              target_known ? 1 : 0, attrs.size());
 }
 
 void World::OnGerSecondTransmigration(SessionState* session, SerBuffer* in,

@@ -126,6 +126,9 @@ bool Role::ConsumeItem(uint32_t item_id, uint32_t count) {
     if (item_alpha_souls.erase(item_id) != 0) {
       item_alpha_souls_dirty = true;
     }
+    if (item_soul_attrs.erase(item_id) != 0) {
+      item_soul_attrs_dirty = true;
+    }
     bool alpha_diamonds_changed =
         item_alpha_diamonds.erase(item_id) != 0;
     for (auto it = item_alpha_diamonds.begin();

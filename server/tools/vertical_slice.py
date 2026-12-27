@@ -431,6 +431,10 @@ CMD_GER_CRYSTAL_UPLEVEL = 0x5335
 SC_GER_CRYSTAL_UPLEVEL = 0x5336
 CMD_GER_CRYSTAL_UPRANK = 0x5337
 SC_GER_CRYSTAL_UPRANK = 0x5338
+# 灵源装备额外属性 (M18): 0x60ED -> 0x60EE {u8 src, u64 id, u16 count,
+# count x {u8 slot, u8 serverAttr, u32 value}}.
+CMD_SOUL_EQUIP_EXTRA_Z_ATTR = 0x60ED
+SC_SOUL_EQUIP_EXTRA_Z_ATTR = 0x60EE
 # 资质确认 0x2900 -> 0x2901 {u8 status, [u64 uid, u8 lv, u64 exp]}
 CMD_GER_UP_INTELLIGENCE = 0x2900
 # 转生: conditions 0x27B7 -> 0x27B8 (7 x u32), confirm 0x27B5 -> 0x27B6 (u32).
@@ -8208,6 +8212,46 @@ def run(port: int, account: str) -> bool:
         + [(SC_GER_CRYSTAL_UPLEVEL, 2, True)] * 6
         + [(SC_GER_CRYSTAL_UPRANK, 2, True)] * 6,
         f"responses={crystal_bad}")
+
+    # 26h. 灵源装备额外属性 (M18): cs_soulEquip_extra_z_attr 0x60ed ->
+    # sc_soulEquip_extra_z_attr 0x60ee {u8 src, u64 targetID, u16 count,
+    # count x {u8 slot, u8 serverAttr, u32 value}}. The fresh role owns no
+    # soul equipment, so every valid source answers an empty row list; rejected
+    # or unknown targets are still echoed and malformed requests degrade to a
+    # zero header. persistence_check.py phase 129 seeds Type 115..118 items and
+    # their item_soul_attr rows to verify aggregation and SIGKILL persistence.
+    def soul_extra(payload: bytes):
+        reply = client.call(CMD_SOUL_EQUIP_EXTRA_Z_ATTR, payload)
+        rr = Reader(reply.payload)
+        src_echo = rr.u8()
+        target_echo = rr.u64()
+        rows = [(rr.u8(), rr.u8(), rr.u32()) for _ in range(rr.u16())]
+        return (reply.cmd, src_echo, target_echo, rows,
+                rr.pos == len(rr.data))
+
+    soul_extra_bad = [
+        soul_extra(struct.pack(">QB", ger_uid, 1)),
+        soul_extra(struct.pack(">QB", 1000, 1)),
+        soul_extra(struct.pack(">QB", 9999, 1)),
+        soul_extra(struct.pack(">QB", ger_uid, 2)),
+        soul_extra(struct.pack(">QB", ger_uid, 3)),
+        soul_extra(b""),
+        soul_extra(struct.pack(">Q", ger_uid)),
+    ]
+    failures += not step(
+        "cs_soulEquip_extra_z_attr 0x60ed/0x60ee echoes src/target with zero "
+        "rows for every fresh source, rejects unknown or invalid src and "
+        "degrades truncated payloads to {0,0,0}",
+        soul_extra_bad == [
+            (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 1, ger_uid, [], True),
+            (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 1, 1000, [], True),
+            (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 1, 9999, [], True),
+            (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 2, ger_uid, [], True),
+            (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 3, ger_uid, [], True),
+            (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 0, 0, [], True),
+            (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 0, 0, [], True),
+        ],
+        f"responses={soul_extra_bad}")
 
     # 27. 宝典 (M20, PM_GerHandBookManager). The window is client-side: its eight
     # tabs are built from xml/ger_handbook by initConfig @0x13cdf94, so 0x5AA3 only

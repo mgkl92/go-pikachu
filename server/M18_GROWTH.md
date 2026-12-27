@@ -491,8 +491,10 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   37010 本体并落 v75；SIGKILL 保留与缺金缺料重放拒绝；32106 不足拒绝不扣；
   分支树 37230 q6→q7 接受 37230 q2 + 37250 q5 两本体；最终 SIGKILL 保留）；
   schema 仍 v75，无新表。
-- 已由后续切片完成：`0x47E7 cs_ger2_exchange`（§4.8）；仍待办：
-  `0x35FD cs_pinkger_branch_up_rank`、`ger_rank` 普通升阶链与水晶/魂装链的剩余命令。
+- 已由后续切片完成：`0x47E7 cs_ger2_exchange`（§4.8）、水晶链（§4.9）与灵源装备额外属性
+  `0x60ED cs_soulEquip_extra_z_attr`（§4.10）；仍待办：
+  `0x35FD cs_pinkger_branch_up_rank`、`ger_rank` 普通升阶链与 `Proto_soulEquip`
+  融合/洗练/重铸/萃取链的剩余命令。
 
 ---
 
@@ -555,6 +557,38 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 
 ---
 
+## 4.10 灵源装备额外属性 `cs_soulEquip_extra_z_attr` 0x60ED → 0x60EE（M54 A2 切片 7）
+
+- 协议：`TK_GerManager::cs_soulEquip_extra_z_attr` 写 `{u64 targetID, u8 src}`；
+  应答 `sc_soulEquip_extra_z_attr 0x60EE` 为
+  `{u8 src, u64 targetID, u16 count, count×{u8 slot, u8 serverAttr, u32 value}}`。
+  `TK_ZItemAttribute::Read` 先读 slot 再读 serverAttr（客户端 `serverAttrToClientAttr`
+  转成显示属性）和 u32 值；`src == 1` 用阵型/养成消耗的 `getGerExtraAttr` 表，
+  `src == 2` 用世界排行匹配的 `getWorldRankGerExtraAttr` 表。
+- 配表：`xml/soulequip_book` 为 76 行 `id/type/bookid` TSV，Type 115/116/117/118
+  （灵源火炮/腰带/戒指/项链）各允许 19 本 Type-119 词条书；Catalog 保留
+  `soul_equip_books_` / `soul_equip_books_by_type_` 并暴露 `IsSoulEquipItemType`。
+- 状态与聚合：`Role::item_soul_attrs` 每件 Type 115..118 物品存 1..6 槽
+  `SoulEquipAttr{slot,type,value}`（服务端属性 id）；`WriteItemRecord` /
+  `WriteEquipRecord` 把非空词条按 `{slot,type,value}` 写入属性数组。
+  `EffectiveSoulEquipExtraAttrs` 只遍历训练师 `1000` 的 111..114 槽装备，
+  取其中灵源装备词条按属性 id 求和（饱和到 u32），输出 `slot=0`、按属性升序。
+  背包/其它位置/非灵源装备不计入；没有已装词条时 `count=0`。
+- 请求校验：`src=1` 接受训练师 `1000` 或本人精灵 uid；`src=2` 接受任意目标并
+  回同一聚合；`src` 非 1/2 或未知 uid 回显 `{src,targetID,count=0}`。截断/空包
+  降级为 `{0,0,0}`。处理器只读，不改角色/推送/写库。
+- 持久化：schema v77 新增 `item_soul_attr(role_id,item_id,slot,attr_type,
+  attr_value)`，PK `(role_id,item_id,slot)`，`SaveItemSoulAttrs` 在 `SaveRole`
+  事务内全表重写，`LoadItemSoulAttrs` 读回并清理非法/无主行，`ConsumeItem` 归零
+  时清词条；v76→v77 幂等建表。
+- 校验：`vertical_slice.py` 步骤 26h（7 条请求：本人精灵/训练师/未知 uid/src2/
+  非法 src/空包/截断，校验回显和零行）；`persistence_check.py` phase 129 四条
+  （schema v77 建表与背包/装备词条输出；111/112 已装词条聚合排除背包/121 槽、
+  未知/非法/畸形无状态推送和 DB 改动；SIGKILL 保留聚合与词条；v76 回拨迁移
+  重建空表且物品/装备保留）。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。
@@ -575,8 +609,9 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
    同时 `GerData::copyData` 的 `speed(+0x180)` 字段改用 table 的 type 27（不再恒 0）。
    `vertical_slice` 的第 5 步改成读真实帧（校验 12=100 / 15=15 / 27=38、70/70 字节
    消费），第 12 步（升级药）改从 `cs_ger_info` 读升级前后等级/经验。
-7. **转生/阶位链**：二转升星、二转换体、批量升星、闪光升阶、小百变怪换体与水晶链已落地
-   （§4.4–§4.9）；`0x35FD` 闪光分支升阶与魂装链仍需逐个取证。
+7. **转生/阶位链**：二转升星、二转换体、批量升星、闪光升阶、小百变怪换体、水晶链
+   与灵源装备额外属性已落地（§4.4–§4.10）；`0x35FD` 闪光分支升阶与
+   `Proto_soulEquip` 融合/洗练/重铸/萃取链仍需逐个取证。
 
 ---
 

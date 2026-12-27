@@ -234,6 +234,9 @@ class Repository {
   // Alpha equipment souls (schema v75): one row per souled Type 125..130 item
   // in `item_alpha_soul`, rewritten inside SaveRole.
   bool SaveItemAlphaSouls(const Role& role);
+  // 灵源装备词条 (schema v77): one row per filled slot in `item_soul_attr`,
+  // rewritten inside SaveRole.
+  bool SaveItemSoulAttrs(const Role& role);
   // Per-spirit crystals (schema v76): one row per non-default crystal in
   // `ger_crystal`, rewritten inside SaveRole.
   bool SaveGerCrystals(const Role& role);
@@ -311,6 +314,7 @@ class Repository {
   bool LoadItemAlphaDiamonds(Role* role);
   bool LoadItemAlphaRanks(Role* role);
   bool LoadItemAlphaSouls(Role* role);
+  bool LoadItemSoulAttrs(Role* role);
   bool LoadGerCrystals(Role* role);
   bool LoadFormation(Role* role);
   bool LoadDungeonClears(Role* role);

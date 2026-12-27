@@ -151,6 +151,14 @@ struct GerCrystalProto {
   uint32_t rank_cost = 0;
 };
 
+// One row of `xml/soulequip_book`: a soul-equipment item type (115..118) may
+// roll only the 19 Type-119 affix books listed for it (columns id/type/bookid).
+struct SoulEquipBookProto {
+  uint32_t id = 0;
+  uint8_t type = 0;
+  uint32_t book_id = 0;
+};
+
 // One `<reward>` under `xml/superger_rank`'s `<gerrank gerid="..." rank="...">`.
 // reward_type 1 is currency/items (value_id 20007 = coin, other ids = item
 // stacks); reward_type 2 is the required count of matching super spirits with
@@ -1279,6 +1287,20 @@ class Catalog {
       uint16_t ger_type_id, uint8_t quality) const;
   [[nodiscard]] const GerCrystalProto* FindGerCrystal(uint8_t type,
                                                        uint8_t rank) const;
+  // `xml/soulequip_book`: the allowed Type-119 affix books for one soul
+  // equipment type (115 火炮 / 116 腰带 / 117 戒指 / 118 项链).
+  [[nodiscard]] bool IsSoulEquipItemType(uint8_t type) const {
+    const auto it = soul_equip_books_by_type_.find(type);
+    return it != soul_equip_books_by_type_.end() && !it->second.empty();
+  }
+  [[nodiscard]] const std::vector<uint32_t>& SoulEquipBookIds(uint8_t type) const {
+    static const std::vector<uint32_t> kEmpty;
+    const auto it = soul_equip_books_by_type_.find(type);
+    return it == soul_equip_books_by_type_.end() ? kEmpty : it->second;
+  }
+  [[nodiscard]] size_t soul_equip_book_count() const {
+    return soul_equip_books_.size();
+  }
   // PM_CrystalManager::getCurrentRankPerLevelUpExp: the gold/level-exp step at
   // `level` for a crystal type/rank, floored to 1000 like the client.
   [[nodiscard]] uint64_t GerCrystalLevelUpExp(uint8_t type, uint8_t rank,
@@ -2462,6 +2484,9 @@ class Catalog {
   std::unordered_map<uint16_t, GerRankCostProto> ger_rank_costs_;
   std::unordered_map<uint32_t, GerSuperRankCostProto> super_ger_rank_costs_;
   std::unordered_map<uint16_t, GerCrystalProto> ger_crystals_;
+  std::vector<SoulEquipBookProto> soul_equip_books_;
+  std::unordered_map<uint8_t, std::vector<uint32_t>>
+      soul_equip_books_by_type_;
   std::unordered_map<uint16_t, std::unordered_map<uint16_t, uint8_t>>
       super_ger_rank_trees_;
   std::unordered_map<uint16_t, uint16_t> super_ger_rank_bases_;

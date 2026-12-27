@@ -10214,7 +10214,7 @@ commands:
     owner: TK_GerManager
     cmd: 0x60ed
     request_params: ['unsigned long', 'unsigned char']
-    response_fields: ['ReadUINT8', 'ReadUINT64', 'ReadUINT16']
+    response_fields: ['ReadUINT8', 'ReadUINT64', 'ReadUINT16', 'ReadUINT8', 'ReadUINT8', 'ReadUINT32']
 
 
 

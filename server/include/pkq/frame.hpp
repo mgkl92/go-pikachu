@@ -181,6 +181,9 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x533A: return 0x533B;  // cs_crystal_info -> sc_crystal_info
     case 0x5335: return 0x5336;  // cs_crystal_uplevel -> sc_crystal_uplevel
     case 0x5337: return 0x5338;  // cs_crystal_uprank -> sc_crystal_uprank
+    // 灵源装备额外属性 (TK_GerManager): cs_soulEquip_extra_z_attr 0x60ed ->
+    // sc_soulEquip_extra_z_attr 0x60ee.
+    case 0x60ED: return 0x60EE;  // cs_soulEquip_extra_z_attr -> sc_soulEquip_extra_z_attr
     // 专属装备 (PM_ExcluEquipManager): flag 0x27a0 -> 0x27a1 and level-up
     // 0x2985 -> 0x2986 both keep request+1; listed explicitly so the client's
     // request/response pairs cannot drift.
