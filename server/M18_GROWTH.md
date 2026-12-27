@@ -880,6 +880,61 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   三表迁移重建空表并重置 info，共 **521 PASS**）；`stub_report --no-log` 当前
   **380 implemented / 876 stubs**。
 
+## 4.16 队伍标签/图标（M54 A2 切片 13）
+
+- 客户端入口：`PM_NewTeamManager::onServerMsgRecv` 处理五组通用 `request+1` 应答：
+  `0x28c0 cs_ger_set_icon → 0x28c1`、`0x28c2 cs_ger_buy_tag → 0x28c3`、
+  `0x28c4 cs_ger_set_tag → 0x28c5`、`0x28c6 cs_ger_change_tag → 0x28c7`、
+  `0x28cf cs_ger_saved_tag → 0x28d0`；`PM_NodeNewTeamChooseIcon` 的
+  `onOKClicked` 在 `chosenTagIndex < getMaxTag()` 时发 `buy`，否则保存当前编队后
+  发 `set_tag`；`sc_ger_pos_list` 读完后会立刻用当前 tag 发 `cs_ger_saved_tag`。
+- 线序（`reverse/code/readable/PM_NewTeamManager/*.c` 与 ELF 反汇编确认，
+  `protocol.yaml` 对 `0x28c4` 的单字节描述有误）：
+  - `0x28c0 cs_ger_set_icon`：请求 `{u16 n, n×{u8 tag,u8 icon}}`；应答为空
+    （客户端 `sc_ger_set_icon` 读完 8 字节即返回 1，不改其它状态），覆盖服务端
+    tag→icon 映射；拒绝 `n>40`、tag≥10、重复 tag、尾随字节。
+  - `0x28c2 cs_ger_buy_tag`：请求 `{u8 tag}`；应答 `{u8 status}`（1 成功 /
+    2 钻石不足 / 3 非法）。只接受 `tag == team_tag_max` 且 `<10`，扣 100 钻石
+    （本地闭环常量 `kTeamTagBuyDiamondCost = 100`，本机无成本/阶梯配表，沿用
+    `M53_HOMEBOSS` 先例并在 `world.hpp` 注明），成功后递增 `team_tag_max`，
+    记 `kDailySpendDiamond` 并 pre-push 货币 `0x277F/0x277D` 与消费任务帧。
+  - `0x28c4 cs_ger_set_tag`：**上传整份编队快照**，请求
+    `{u8 tag, u16 mainN, mainN×{u8 pos,u64 gerUID,u16 itemCount,
+    itemCount×{u8 pos,u64 itemUID}}, u16 lieuN, 同形, u8 formationType}`；
+    应答 `{u8 status}`（1 成功 / 2 失败）。校验 tag<10、精灵归属与主阵 pos
+    1..8 / 副官 pos 1..128 唯一、条目 uid 属于背包道具或奖章、尾随字节。
+  - `0x28c6 cs_ger_change_tag`：请求 `{u8 tag}`；应答 `{u8 status} + 上阵行 +
+    副官行 + u8 formation_type`（客户端直接复用 `sc_ger_pos_list_readList` 与
+    `sc_ger_lieu_pos_list_readList` 解析同一缓冲）。要求 tag<10、tag<max 且该
+    tag 已保存；成功后重置 `formation`（保留 `kTrainerEquipGerId` 训练师装备）、
+    清空全部 medal 的 `ger_id/slot`，把快照里的 item uid 作为
+    `EquipRecord{item_id, ger_id, pos}` 穿回、奖章 uid 找到对应奖章并设
+    `slot = clamp(pos-1,0,7)`；失败回滚整份 `Role` 快照。
+  - `0x28cf cs_ger_saved_tag`：请求 `{u8 tag}`；应答 `{u16 mainN, mainN×{u8 pos,
+    u64 gerUID,u16 itemCount, itemCount×{u8 pos,u64 itemUID}, u16 diamondCount,
+    diamondCount×{u8 pos,u64 itemUID}}, u16 lieuN, 同形（客户端只读 u16 0 的
+    副官钻石计数）, u8 formationType}`；未保存/空快照回 `u16 0`。
+  - `WriteGerPosListPayload` 尾部追加 `u8 now_tag,u8 max_tag,u16 iconCount +
+    {u8 tag,u8 icon}×n`，与客户端 `sc_ger_pos_list` 尾部读取顺序一致。
+- 状态与持久化（schema v81）：`domain.hpp` 新增 `kTeamTagSlotCount = 10`、
+  `TeamTagItem/TeamTagMember/TeamTagSnapshot`，`Role` 增
+  `team_tag_snapshots[10]`、`team_tag_icons[10]`、`team_tag_now/team_tag_max`、
+  `team_tags_dirty`；`repository.cpp` 升 `kSchemaVersion = 81`，v80→v81 迁移建
+  四张幂等表 `role_team_tag_state(role_id,now_tag,max_tag)`、
+  `role_team_tag(role_id,tag,icon_id,saved,formation_type)`、
+  `role_team_tag_member(role_id,tag,kind,pos,ger_uid)`、
+  `role_team_tag_entry(role_id,tag,kind,member_pos,entry_kind,ord,entry_pos,entry_uid)`；
+  `LoadTeamTags` 校验范围/重复并置 `team_tags_dirty = !clean`，
+  `SaveTeamTags` 在 `SaveRole` 同事务 DELETE+INSERT 四表，失败并入 OR 链回滚。
+- 验证：`vertical_slice.py` 新增 1 条 5 步（畸形/未解锁/钻石不足不落状态；买
+  tag 扣 100 钻并推 `0x277F/0x277D`、图标表覆盖与重复拒绝；`set_tag` 存快照后
+  `saved_tag` 回放主/副官/道具/奖章与阵型、坏道具不破坏 tag0；`change_tag`
+  换上阵与装备并回显、切回恢复、锁定/尾随拒绝；买满 10 槽后归零再买回 2，
+  共 **555 PASS**）；`persistence_check.py` 新增 phase 134 三条（会话行为并
+  直查 SQLite 四表行与 `PRAGMA user_version=81`；SIGKILL 重载并 `change_tag`
+  回放后二次 SIGKILL 保留；回拨 v80 删四表迁移重建空表并重置状态，共
+  **524 PASS**）；`stub_report --no-log` 当前 **385 implemented / 871 stubs**。
+
 ---
 
 ## 5. 缺口（下一刀）

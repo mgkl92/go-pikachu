@@ -85,13 +85,17 @@
 | `role_pet_raise` (v80) | `role_id` PK, `end_time`, `adv_total`, `evolved_count` (已进化次数), `current_scene`, `current_pet` | M54 A2 切片 12 `cs_petRaise_get_pet 0x5723` / `free 0x5725` / `feed 0x5727` / `upgrade 0x572B` / `adventure 0x573A` / `adventure_award 0x573C` / `end_reward 0x5743` / `unlock_scene 0x5745` / `replace 0x5747` 后改 `Role::pet_raise_*` 并 `pet_raise_dirty=true`，`SavePetRaise` 在 `SaveRole` 同事务三表 DELETE+INSERT；`LoadPetRaise` 校验 satiety≤200、重复 uid、重复 `(scene_id,scene_slot)` 并补 `EnsurePetRaiseDefaults()`，按是否清理标脏；`0x571D/0x5722` 读回；v79→v80 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 133 / v79→v80 fixture |
 | `role_pet_raise_scene` (v80) | `role_id`, `scene_id` (1..4), `unlocked`, `status`, `adv_status`, `adv_map`, `adv_pet`, `adv_end`, `adv_cost`, `adv_free`；PK `(role_id,scene_id)` | M54 A2 切片 12 场景四行（场地 1 默认解锁，状态默认 1）；冒险按 `map_id*3600` 秒写入 `adv_end/adv_cost/adv_map/adv_pet`（`adv_status` 1 空闲/2 冒险中），`unlock_scene 0x5745` 按 `pet_ger_unlock_ground` 进化门槛置 `unlocked=1`，`end_reward 0x5743` 清空场景精灵并重置场地；与 `role_pet_raise` 同事务保存 | 阶段 133 / v79→v80 fixture |
 | `role_pet_raise_pet` (v80) | `role_id`, `pet_uid` (u16 递增), `ger_id`, `level` (1..100), `growth`, `satiety` (0..200), `satiety_end`, `feed_count`, `quality` (1..5), `obtained_at`, `attr1..attr5`, `scene_id`, `scene_slot`；PK `(role_id,pet_uid)` | M54 A2 切片 12 每场 4 槽、总计上限 80；`get_pet 0x5723` 从 32132/32133 蛋或空手领 1 只基础形态并递增 uid；`feed 0x5727` 写成长/等级/饱食度/喂养次数/五属性；`upgrade 0x572B` 换 `ger_id`/品质并加五属性；`free 0x5725` 删除；冒险与终局奖励读取/清空；与 `role_pet_raise` 同事务保存 | 阶段 133 / v79→v80 fixture |
+| `role_team_tag_state` (v81) | `role_id` PK, `now_tag` (0..9), `max_tag` (0..10，可购买上限) | M54 A2 切片 13 `cs_ger_change_tag 0x28C6` 成功后写 `Role::team_tag_now`、`cs_ger_buy_tag 0x28C2` 成功后递增 `Role::team_tag_max`（扣 100 钻石，本地闭环常量）并置 `team_tags_dirty` + `SaveTeamTags`；`LoadTeamTags` 校验范围并标脏；`0x28AC sc_ger_pos_list` 尾部输出 `now_tag/max_tag` | 阶段 134 / v80→v81 fixture |
+| `role_team_tag` (v81) | `role_id`, `tag` (0..9), `icon_id` (u8), `saved` (0/1), `formation_type`；PK `(role_id,tag)` | M54 A2 切片 13 `cs_ger_set_icon 0x28C0` 覆盖 tag→icon（`0x28AC` 尾部输出图标行）、`cs_ger_set_tag 0x28C4` 写整份快照并置 `saved=1`/`formation_type`；与 `role_team_tag_member/entry` 同事务 DELETE+INSERT | 阶段 134 / v80→v81 fixture |
+| `role_team_tag_member` (v81) | `role_id`, `tag`, `kind` (0 主阵 / 1 副官), `pos` (主 1..8 / 副 1..128), `ger_uid`；PK `(role_id,tag,kind,pos)` | M54 A2 切片 13 `cs_ger_set_tag 0x28C4` 记录快照成员；`cs_ger_saved_tag 0x28CF` 回放成员列表（副官钻石计数输出 u16 0）；`cs_ger_change_tag 0x28C6` 依此重置并穿回编队装备 | 阶段 134 / v80→v81 fixture |
+| `role_team_tag_entry` (v81) | `role_id`, `tag`, `kind`, `member_pos`, `entry_kind` (0 精灵道具 / 1 副官奖章或道具), `ord`, `entry_pos`, `entry_uid`；PK `(role_id,tag,kind,member_pos,entry_kind,ord)` | M54 A2 切片 13 `cs_ger_set_tag 0x28C4` 存每个成员的道具/奖章条目（uid 校验存在性），`saved_tag 0x28CF` 回放，`change_tag 0x28C6` 把道具 uid 作为 `EquipRecord` 穿回或把奖章 uid 设 `slot=clamp(pos-1,0,7)`；失败整份 `Role` 快照回滚 | 阶段 134 / v80→v81 fixture |
 | `role`.**daily_reward_claimed_day / daily_reward_generic_id / daily_reward_title_mask** (v69) | 上次 type2 领取的本地 YYYYMMDD、上次领取的 `reward_daily` 行号（0/1..90，30→31、90→31 循环）与 `reward_title` 0..9 领取位图；默认 0 | M41 切片 24 `cs_daily_draw 0x2AFD`（type 1 title / type 2 daily）成功后置字段 + `daily_reward_dirty` 并 `SaveRole`；`LoadRoleBy*` 读回；`cs_daily_get_list 0x2AF9` 只读推导下一条/已领；v68→v69 条件 ADD COLUMN（检查 `PRAGMA table_info(role)`，兼容 v36 回拨 fixture） | 阶段 110 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（至 phase 133，**521 条断言**，含
+验收脚本：`python3 tools/persistence_check.py`（至 phase 134，**524 条断言**，含
 v60→v61 `role_homeboss`、v61→v62 `item_level`、v62→v63 `item_enchant`、
 v63→v64 `item_up_star`、v64→v65 `item_rank`、v65→v66 `item_legend`、
-v66→v67 `item_exp`、v67→v68 `item_rank_over_tim`、v68→v69 `role.daily_reward_*`、v69→v70 `item_z_attr`/`item_z_refine`、v70→v71 `item_formation_attr`/`item_formation_refine`、v71→v72 `ger.enormous_*`、v72→v73 `item_alpha_diamond`、v73→v74 `item_alpha_rank`、v74→v75 `item_alpha_soul`、v75→v76 `ger_crystal`、v76→v77 `item_soul_attr`、v77→v78 `role_brood`、v78→v79 `role_balance_trainer`、v79→v80 `role_pet_raise*` 迁移，M41 单次/一键/精灵一键/
+v66→v67 `item_exp`、v67→v68 `item_rank_over_tim`、v68→v69 `role.daily_reward_*`、v69→v70 `item_z_attr`/`item_z_refine`、v70→v71 `item_formation_attr`/`item_formation_refine`、v71→v72 `ger.enormous_*`、v72→v73 `item_alpha_diamond`、v73→v74 `item_alpha_rank`、v74→v75 `item_alpha_soul`、v75→v76 `ger_crystal`、v76→v77 `item_soul_attr`、v77→v78 `role_brood`、v78→v79 `role_balance_trainer`、v79→v80 `role_pet_raise*`、v80→v81 `role_team_tag*` 迁移，M41 单次/一键/精灵一键/
 装备附魔/粉色升星/装备升品/传奇锻造/完美精炼/传奇锻造进阶/神赐锻造/符文精炼升品/
 符文传奇锻造/粉色装备升品与 SIGKILL；phase 96 断言
 costtype 1/2/5 材料组扣除、legend 1..5 与 SIGKILL；phase 97 断言
@@ -229,6 +233,13 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > 解锁与两宠/冒险保留、DB meta `(4,1,2)` 且场地行 `(1,1,1),(2,1,1),(3,0,1),(4,0,1)`；
 > 回拨 v79 删三表迁移重建空表、info 回 `state1/scene0/evolved0` 且角色保留；断言共
 > **521 条**；schema v80。
+> M54 A2 切片 13 的 `0x28C0..0x28CF cs_ger_*` 5 条将 schema 升至 v81，新增幂等
+> `role_team_tag_state`/`role_team_tag`/`role_team_tag_member`/`role_team_tag_entry`
+> 四表，新增 phase 134 三条：新号走买 tag（扣 100 钻）→ set_icon → set_tag 快照
+> （主 2 副官 1、道具/奖章条目、formation_type），DB 核对四表行与
+> `PRAGMA user_version=81`；SIGKILL 重载后 `saved_tag`/`change_tag` 回放一致，
+> 再 SIGKILL 保留标记；回拨 v80 删四表迁移重建空表并重置 `now/max/icon`；断言共
+> **524 条**；schema v81。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

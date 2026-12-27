@@ -2277,6 +2277,11 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGerSell: OnGerSell(session, in, out); break;
     case kCmdGerMovePos: OnGerMovePos(session, in, out); break;
     case kCmdGerUnload: OnGerUnload(session, in, out); break;
+    case kCmdGerSetIcon: OnGerSetIcon(session, in, out); break;
+    case kCmdGerBuyTag: OnGerBuyTag(session, in, out); break;
+    case kCmdGerSetTag: OnGerSetTag(session, in, out); break;
+    case kCmdGerChangeTag: OnGerChangeTag(session, in, out); break;
+    case kCmdGerSavedTag: OnGerSavedTag(session, in, out); break;
     case kCmdGerDetail: OnGerDetail(session, in, out); break;
     case kCmdAlphaGerBagList: OnAlphaGerBagList(session, in, out); break;
     case kCmdAlphaGerAttr: OnAlphaGerAttr(session, in, out); break;
@@ -6721,22 +6726,20 @@ void WriteMirageTeamPayload(const Catalog* catalog, const Role& role,
   }
 }
 
-void World::WriteGerPosListPayload(const Role* role, SerBuffer* out) {
+void WriteTeamFieldedRows(const Role& role, SerBuffer* out) {
   std::vector<std::pair<uint8_t, const Ger*>> fielded;
-  if (role != nullptr) {
-    for (uint8_t pos = 1; pos <= Role::kFormationSlots; ++pos) {
-      const int64_t ger_id = role->FormationGerAt(pos);
-      if (ger_id == 0) continue;
-      const Ger* ger = role->FindGer(ger_id);
-      if (ger != nullptr) fielded.emplace_back(pos, ger);
-    }
+  for (uint8_t pos = 1; pos <= Role::kFormationSlots; ++pos) {
+    const int64_t ger_id = role.FormationGerAt(pos);
+    if (ger_id == 0) continue;
+    const Ger* ger = role.FindGer(ger_id);
+    if (ger != nullptr) fielded.emplace_back(pos, ger);
   }
   out->WriteU16(static_cast<uint16_t>(fielded.size()));
   for (const auto& [pos, ger] : fielded) {
     std::vector<uint32_t> fielded_equips;
-    for (const auto& [item_id, rec] : role->equips) {
+    for (const auto& [item_id, rec] : role.equips) {
       if (rec.ger_id == static_cast<uint64_t>(ger->id) &&
-          role->FindItem(item_id) != nullptr) {
+          role.FindItem(item_id) != nullptr) {
         fielded_equips.push_back(item_id);
       }
     }
@@ -6748,9 +6751,39 @@ void World::WriteGerPosListPayload(const Role* role, SerBuffer* out) {
     }
     out->WriteU16(0);  // per-slot extra attribute count
   }
-  out->WriteU8(0);   // saved tag
-  out->WriteU8(0);   // team flag
-  out->WriteU16(0);  // icon count
+}
+
+void WriteTeamTagItems(const std::vector<TeamTagItem>& entries,
+                       SerBuffer* out) {
+  out->WriteU16(static_cast<uint16_t>(entries.size()));
+  for (const TeamTagItem& entry : entries) {
+    out->WriteU8(entry.pos);
+    out->WriteU64(entry.uid);
+  }
+}
+
+void World::WriteGerPosListPayload(const Role* role, SerBuffer* out) {
+  if (role == nullptr) {
+    out->WriteU16(0);
+    out->WriteU8(0);
+    out->WriteU8(0);
+    out->WriteU16(0);
+    return;
+  }
+  WriteTeamFieldedRows(*role, out);
+  out->WriteU8(role->team_tag_now);
+  out->WriteU8(role->team_tag_max);
+  uint16_t icon_count = 0;
+  for (uint8_t icon : role->team_tag_icons) {
+    if (icon != 0) ++icon_count;
+  }
+  out->WriteU16(icon_count);
+  for (size_t tag = 0; tag < kTeamTagSlotCount; ++tag) {
+    const uint8_t icon = role->team_tag_icons[tag];
+    if (icon == 0) continue;
+    out->WriteU8(static_cast<uint8_t>(tag));
+    out->WriteU8(icon);
+  }
 }
 
 void World::PushGerPosList(SessionState* session, bool pre_push) {
@@ -7384,6 +7417,331 @@ void World::OnGerDetail(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU32(attr(0x23));                         // 无视法抗
   out->WriteU32(attr(0x31));                         // 物防
   out->WriteU32(attr(0x32));                         // 魔防
+}
+
+void World::OnGerSetIcon(SessionState* session, SerBuffer* in,
+                         SerBuffer* out) {
+  (void)out;
+  Role* role = RoleOf(session);
+  if (role == nullptr) return;
+  uint16_t count = 0;
+  std::array<uint8_t, kTeamTagSlotCount> icons{};
+  std::array<bool, kTeamTagSlotCount> seen{};
+  bool valid = in->ReadU16(&count) && count <= kTeamTagSlotCount * 4;
+  for (uint16_t i = 0; valid && i < count; ++i) {
+    uint8_t tag = 0;
+    uint8_t icon = 0;
+    if (!in->ReadU8(&tag) || !in->ReadU8(&icon) ||
+        tag >= kTeamTagSlotCount || seen[tag]) {
+      valid = false;
+      break;
+    }
+    seen[tag] = true;
+    icons[tag] = icon;
+  }
+  if (valid && !in->eof()) valid = false;
+  if (!valid) return;
+  const Role old_role = *role;
+  role->team_tag_icons = icons;
+  role->team_tags_dirty = true;
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    return;
+  }
+  std::printf("[world] ger set_icon role=%lld count=%u\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned>(count));
+}
+
+void World::OnGerBuyTag(SessionState* session, SerBuffer* in,
+                        SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint8_t tag = 0;
+  if (role == nullptr || !in->ReadU8(&tag) || !in->eof()) {
+    out->WriteU8(kTeamTagBuyInvalid);
+    return;
+  }
+  if (tag != role->team_tag_max ||
+      role->team_tag_max >= kTeamTagSlotCount) {
+    out->WriteU8(kTeamTagBuyInvalid);
+    return;
+  }
+  if (role->diamond < kTeamTagBuyDiamondCost) {
+    out->WriteU8(kTeamTagBuyNoDiamond);
+    return;
+  }
+  const Role old_role = *role;
+  const uint32_t today = LocalDay(std::time(nullptr));
+  role->diamond -= kTeamTagBuyDiamondCost;
+  role->team_tag_max = static_cast<uint8_t>(role->team_tag_max + 1);
+  role->team_tags_dirty = true;
+  role->AddDailyCounter(today, kDailySpendDiamond,
+                        static_cast<uint32_t>(kTeamTagBuyDiamondCost));
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    out->WriteU8(kTeamTagBuyInvalid);
+    return;
+  }
+  out->WriteU8(kTeamTagBuyOk);
+  PushCurrency(session);
+  PushTaskChange(session, {kTaskConditionSpendDiamond}, /*boxes=*/false);
+  std::printf("[world] ger buy_tag role=%lld tag=%u max_tag=%u cost=%lld "
+              "diamond=%lld\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(tag),
+              static_cast<unsigned>(role->team_tag_max),
+              static_cast<long long>(kTeamTagBuyDiamondCost),
+              static_cast<long long>(role->diamond));
+}
+
+void World::OnGerSetTag(SessionState* session, SerBuffer* in,
+                        SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint8_t tag = 0;
+  if (role == nullptr || !in->ReadU8(&tag) || tag >= kTeamTagSlotCount) {
+    out->WriteU8(kTeamTagSetFailed);
+    return;
+  }
+  auto known_ger = [&](uint64_t uid) {
+    return uid != 0 && uid <= static_cast<uint64_t>(INT64_MAX) &&
+           role->FindGer(static_cast<int64_t>(uid)) != nullptr;
+  };
+  auto known_item_or_medal = [&](uint64_t uid) {
+    if (uid == 0 || uid > static_cast<uint64_t>(INT64_MAX)) return false;
+    if (uid <= 0xFFFFFFFFULL &&
+        role->FindItem(static_cast<uint32_t>(uid)) != nullptr) {
+      return true;
+    }
+    return role->FindMedal(static_cast<int64_t>(uid)) != nullptr;
+  };
+  auto read_entries = [&](std::vector<TeamTagItem>* entries, size_t max_rows,
+                          bool require_known) {
+    uint16_t count = 0;
+    if (!in->ReadU16(&count) || count > max_rows) return false;
+    entries->clear();
+    entries->reserve(count);
+    for (uint16_t i = 0; i < count; ++i) {
+      uint8_t pos = 0;
+      uint64_t uid = 0;
+      if (!in->ReadU8(&pos) || !in->ReadU64(&uid) || uid == 0) return false;
+      if (require_known && !known_item_or_medal(uid)) return false;
+      entries->push_back(TeamTagItem{pos, uid});
+    }
+    return true;
+  };
+  TeamTagSnapshot snapshot;
+  snapshot.saved = true;
+  auto read_members = [&](std::vector<TeamTagMember>* members,
+                          size_t max_members, bool main_list) {
+    uint16_t count = 0;
+    if (!in->ReadU16(&count) || count > max_members) return false;
+    members->clear();
+    members->reserve(count);
+    std::array<bool, 256> seen_pos{};
+    std::vector<uint64_t> seen_uids;
+    for (uint16_t i = 0; i < count; ++i) {
+      TeamTagMember member;
+      if (!in->ReadU8(&member.pos) || !in->ReadU64(&member.ger_uid)) {
+        return false;
+      }
+      if (!known_ger(member.ger_uid)) return false;
+      if (main_list) {
+        if (member.pos < 1 || member.pos > Role::kFormationSlots) return false;
+      } else {
+        if (member.pos < 1 || member.pos > 128) return false;
+      }
+      if (seen_pos[member.pos]) return false;
+      for (uint64_t seen_uid : seen_uids) {
+        if (seen_uid == member.ger_uid) return false;
+      }
+      seen_pos[member.pos] = true;
+      seen_uids.push_back(member.ger_uid);
+      if (!read_entries(&member.items, kTeamTagMaxItemRows, main_list)) {
+        return false;
+      }
+      if (!read_entries(&member.diamonds, kTeamTagMaxDiamondRows, false)) {
+        return false;
+      }
+      members->push_back(std::move(member));
+    }
+    return true;
+  };
+  uint8_t formation_type = 0;
+  bool valid = read_members(&snapshot.members, kTeamTagMaxMainMembers, true) &&
+               read_members(&snapshot.lieutenants, kTeamTagMaxLieuMembers, false) &&
+               in->ReadU8(&formation_type) && in->eof();
+  if (!valid) {
+    out->WriteU8(kTeamTagSetFailed);
+    return;
+  }
+  snapshot.formation_type = formation_type;
+  const Role old_role = *role;
+  role->team_tag_snapshots[tag] = std::move(snapshot);
+  role->team_tags_dirty = true;
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    out->WriteU8(kTeamTagSetFailed);
+    return;
+  }
+  out->WriteU8(kTeamTagSetOk);
+  std::printf("[world] ger set_tag role=%lld tag=%u members=%zu lieux=%zu "
+              "formation=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(tag),
+              role->team_tag_snapshots[tag].members.size(),
+              role->team_tag_snapshots[tag].lieutenants.size(),
+              static_cast<unsigned>(formation_type));
+}
+
+void World::OnGerChangeTag(SessionState* session, SerBuffer* in,
+                           SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint8_t tag = 0;
+  if (role == nullptr || !in->ReadU8(&tag) || !in->eof()) {
+    out->WriteU8(kTeamTagChangeFailed);
+    return;
+  }
+  if (tag >= kTeamTagSlotCount || tag >= role->team_tag_max ||
+      !role->team_tag_snapshots[tag].saved) {
+    out->WriteU8(kTeamTagChangeFailed);
+    return;
+  }
+  const TeamTagSnapshot& snapshot = role->team_tag_snapshots[tag];
+  bool valid = true;
+  std::array<bool, Role::kFormationSlots + 1> seen_pos{};
+  std::vector<uint64_t> seen_uids;
+  for (const TeamTagMember& member : snapshot.members) {
+    if (member.pos < 1 || member.pos > Role::kFormationSlots ||
+        seen_pos[member.pos] || member.ger_uid == 0 ||
+        member.ger_uid > static_cast<uint64_t>(INT64_MAX) ||
+        role->FindGer(static_cast<int64_t>(member.ger_uid)) == nullptr) {
+      valid = false;
+      break;
+    }
+    for (uint64_t other : seen_uids) {
+      if (other == member.ger_uid) {
+        valid = false;
+        break;
+      }
+    }
+    if (!valid) break;
+    seen_pos[member.pos] = true;
+    seen_uids.push_back(member.ger_uid);
+    for (const TeamTagItem& entry : member.items) {
+      if (entry.uid == 0 || entry.uid > static_cast<uint64_t>(INT64_MAX)) {
+        valid = false;
+        break;
+      }
+      const bool has_item = entry.uid <= 0xFFFFFFFFULL &&
+                            role->FindItem(static_cast<uint32_t>(entry.uid)) != nullptr;
+      const bool has_medal = role->FindMedal(static_cast<int64_t>(entry.uid)) != nullptr;
+      if (!has_item && !has_medal) {
+        valid = false;
+        break;
+      }
+    }
+    if (!valid) break;
+  }
+  if (!valid) {
+    out->WriteU8(kTeamTagChangeFailed);
+    return;
+  }
+  const Role old_role = *role;
+  role->formation.fill(0);
+  for (auto it = role->equips.begin(); it != role->equips.end();) {
+    if (it->second.ger_id != kTrainerEquipGerId) {
+      it = role->equips.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  for (Medal& medal : role->medals) {
+    medal.ger_id = 0;
+    medal.slot = 0;
+  }
+  for (const TeamTagMember& member : snapshot.members) {
+    role->formation[member.pos - 1] = static_cast<int64_t>(member.ger_uid);
+    for (const TeamTagItem& entry : member.items) {
+      if (entry.uid <= 0xFFFFFFFFULL) {
+        if (ItemStack* item =
+                role->FindItem(static_cast<uint32_t>(entry.uid))) {
+          EquipRecord record;
+          record.item_id = item->item_id;
+          record.ger_id = member.ger_uid;
+          record.pos = entry.pos;
+          role->equips[item->item_id] = record;
+          continue;
+        }
+      }
+      if (Medal* medal = role->FindMedal(static_cast<int64_t>(entry.uid))) {
+        medal->ger_id = static_cast<int64_t>(member.ger_uid);
+        medal->slot = entry.pos == 0 ? 0
+                                     : static_cast<uint8_t>(
+                                           std::min<uint8_t>(entry.pos - 1, 7));
+      }
+    }
+  }
+  role->formation_dirty = true;
+  role->equips_dirty = true;
+  role->medals_dirty = true;
+  role->team_tag_now = tag;
+  role->team_tags_dirty = true;
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    out->WriteU8(kTeamTagChangeFailed);
+    return;
+  }
+  out->WriteU8(kTeamTagChangeOk);
+  WriteTeamFieldedRows(*role, out);
+  out->WriteU16(static_cast<uint16_t>(snapshot.lieutenants.size()));
+  for (const TeamTagMember& member : snapshot.lieutenants) {
+    out->WriteU64(member.ger_uid);
+    out->WriteU8(member.pos);
+    out->WriteU16(static_cast<uint16_t>(member.items.size()));
+    for (const TeamTagItem& entry : member.items) {
+      out->WriteU64(entry.uid);
+    }
+    out->WriteU16(0);
+  }
+  out->WriteU8(snapshot.formation_type);
+  std::printf("[world] ger change_tag role=%lld tag=%u members=%zu\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(tag),
+              snapshot.members.size());
+}
+
+void World::OnGerSavedTag(SessionState* session, SerBuffer* in,
+                          SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint8_t tag = 0;
+  if (role == nullptr || !in->ReadU8(&tag) || !in->eof() ||
+      tag >= kTeamTagSlotCount || tag >= role->team_tag_max ||
+      !role->team_tag_snapshots[tag].saved) {
+    out->WriteU16(0);
+    return;
+  }
+  const TeamTagSnapshot& snapshot = role->team_tag_snapshots[tag];
+  if (snapshot.members.empty()) {
+    out->WriteU16(0);
+    return;
+  }
+  out->WriteU16(static_cast<uint16_t>(snapshot.members.size()));
+  for (const TeamTagMember& member : snapshot.members) {
+    out->WriteU8(member.pos);
+    out->WriteU64(member.ger_uid);
+    WriteTeamTagItems(member.items, out);
+    WriteTeamTagItems(member.diamonds, out);
+  }
+  out->WriteU16(static_cast<uint16_t>(snapshot.lieutenants.size()));
+  for (const TeamTagMember& member : snapshot.lieutenants) {
+    out->WriteU8(member.pos);
+    out->WriteU64(member.ger_uid);
+    WriteTeamTagItems(member.items, out);
+    // PM_NewTeamManager::sc_ger_saved_tag reads only the u16 count for
+    // lieutenant diamonds and never consumes the rows.
+    out->WriteU16(0);
+  }
+  out->WriteU8(snapshot.formation_type);
+  std::printf("[world] ger saved_tag role=%lld tag=%u members=%zu lieux=%zu\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(tag),
+              snapshot.members.size(), snapshot.lieutenants.size());
 }
 
 void World::OnGerLieuPosList(SessionState* session, SerBuffer* in, SerBuffer* out) {

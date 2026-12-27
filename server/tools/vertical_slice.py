@@ -725,6 +725,16 @@ CMD_HOME_INFO = 0x5141
 SC_HOME_INFO = 0x5142
 SC_HOME_TASK_INFO = 0x514C
 SC_GER_POS_LIST = 0x28AC
+CMD_GER_SET_ICON = 0x28C0
+SC_GER_SET_ICON = 0x28C1
+CMD_GER_BUY_TAG = 0x28C2
+SC_GER_BUY_TAG = 0x28C3
+CMD_GER_SET_TAG = 0x28C4
+SC_GER_SET_TAG = 0x28C5
+CMD_GER_CHANGE_TAG = 0x28C6
+SC_GER_CHANGE_TAG = 0x28C7
+CMD_GER_SAVED_TAG = 0x28CF
+SC_GER_SAVED_TAG = 0x28D0
 CMD_HOME_BUILD = 0x5143
 CMD_HOME_UP_STAGE = 0x5145
 CMD_HOME_GET_FRIEND = 0x5149
@@ -2055,21 +2065,144 @@ def home_up_stage(client: "Client") -> int:
     return Reader(client.call(CMD_HOME_UP_STAGE).payload).u8()
 
 
-def ger_pos_entries(client: "Client") -> tuple[list[dict], bool]:
-    """Parse sc_ger_pos_list (0x28AC) into [{uid, pos, equips}]."""
-    r = Reader(client.call(CMD_GER_POS_LIST).payload)
+def ger_team_state(client: "Client") -> tuple[list[dict], int, int,
+                                               list[tuple[int, int]], bool]:
+    """Parse sc_ger_pos_list (0x28AC): rows + nowTag + maxTag + icons."""
+    reply = client.call(CMD_GER_POS_LIST)
+    assert reply.cmd == SC_GER_POS_LIST, hex(reply.cmd)
+    r = Reader(reply.payload)
     rows = []
     for _ in range(r.u16()):
         uid = r.u64()
         pos = r.u8()
         equips = [r.u64() for _ in range(r.u16())]
-        r.u16()  # per-slot extra attributes
-        rows.append({"uid": uid, "pos": pos, "equips": equips})
-    r.u8()  # saved tag
-    r.u8()  # team flag
+        extras = [(r.u8(), r.u16()) for _ in range(r.u16())]
+        rows.append({"uid": uid, "pos": pos, "equips": equips,
+                     "extras": extras})
+    now_tag = r.u8()
+    max_tag = r.u8()
+    icons = [(r.u8(), r.u8()) for _ in range(r.u16())]
+    return rows, now_tag, max_tag, icons, r.pos == len(r.data)
+
+
+def ger_pos_entries(client: "Client") -> tuple[list[dict], bool]:
+    """Parse sc_ger_pos_list (0x28AC) into [{uid, pos, equips}]."""
+    rows, _, _, _, done = ger_team_state(client)
+    return rows, done
+
+
+def ger_set_icon(client: "Client",
+                 icons: list[tuple[int, int]]) -> tuple[int, bool]:
+    """cs_ger_set_icon 0x28C0 -> 0x28C1 (empty reply)."""
+    body = struct.pack(">H", len(icons))
+    for tag, icon in icons:
+        body += struct.pack(">BB", tag, icon)
+    reply = client.call(CMD_GER_SET_ICON, body)
+    assert reply.cmd == SC_GER_SET_ICON, hex(reply.cmd)
+    return reply.cmd, reply.payload == b""
+
+
+def ger_buy_tag(client: "Client", tag: int) -> tuple[int, int, bool]:
+    """cs_ger_buy_tag 0x28C2 -> 0x28C3 {u8 status}."""
+    reply = client.call(CMD_GER_BUY_TAG, struct.pack(">B", tag))
+    assert reply.cmd == SC_GER_BUY_TAG, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    return reply.cmd, status, r.pos == len(r.data)
+
+
+def _ger_encode_save_members(members: list[dict]) -> bytes:
+    body = struct.pack(">H", len(members))
+    for member in members:
+        body += struct.pack(">BQ", member["pos"], member["uid"])
+        items = member.get("items", [])
+        body += struct.pack(">H", len(items))
+        for pos, uid in items:
+            body += struct.pack(">BQ", pos, uid)
+        diamonds = member.get("diamonds", [])
+        body += struct.pack(">H", len(diamonds))
+        for pos, uid in diamonds:
+            body += struct.pack(">BQ", pos, uid)
+    return body
+
+
+def ger_set_tag(client: "Client", tag: int, members: list[dict],
+                lieutenants: list[dict] | None = None,
+                formation_type: int = 0) -> tuple[int, int, bool]:
+    """cs_ger_set_tag 0x28C4 -> 0x28C5 {u8 status}."""
+    if lieutenants is None:
+        lieutenants = []
+    body = struct.pack(">B", tag)
+    body += _ger_encode_save_members(members)
+    body += _ger_encode_save_members(lieutenants)
+    body += struct.pack(">B", formation_type)
+    reply = client.call(CMD_GER_SET_TAG, body)
+    assert reply.cmd == SC_GER_SET_TAG, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    return reply.cmd, status, r.pos == len(r.data)
+
+
+def ger_saved_tag(client: "Client", tag: int) -> dict:
+    """cs_ger_saved_tag 0x28CF -> 0x28D0 snapshot or {u16 0}."""
+    reply = client.call(CMD_GER_SAVED_TAG, struct.pack(">B", tag))
+    assert reply.cmd == SC_GER_SAVED_TAG, hex(reply.cmd)
+    r = Reader(reply.payload)
+    count = r.u16()
+    if count == 0:
+        return {"present": False, "members": [], "lieutenants": [],
+                "formation_type": None, "consumed": r.pos == len(r.data)}
+    members = []
+    for _ in range(count):
+        pos = r.u8()
+        uid = r.u64()
+        items = [(r.u8(), r.u64()) for _ in range(r.u16())]
+        diamonds = [(r.u8(), r.u64()) for _ in range(r.u16())]
+        members.append({"pos": pos, "uid": uid, "items": items,
+                        "diamonds": diamonds})
+    lieutenants = []
     for _ in range(r.u16()):
-        r.u8(); r.u8()
-    return rows, r.pos == len(r.data)
+        pos = r.u8()
+        uid = r.u64()
+        items = [(r.u8(), r.u64()) for _ in range(r.u16())]
+        r.u16()  # sc_ger_saved_tag reads only the count, no lieutenant rows
+        lieutenants.append({"pos": pos, "uid": uid, "items": items})
+    formation_type = r.u8()
+    return {"present": True, "members": members,
+            "lieutenants": lieutenants, "formation_type": formation_type,
+            "consumed": r.pos == len(r.data)}
+
+
+def ger_change_tag(client: "Client", tag: int) -> dict:
+    """cs_ger_change_tag 0x28C6 -> 0x28C7 {u8 status, posList, lieuList, u8}."""
+    reply = client.call(CMD_GER_CHANGE_TAG, struct.pack(">B", tag))
+    assert reply.cmd == SC_GER_CHANGE_TAG, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    out = {"status": status, "rows": [], "lieutenants": [],
+           "formation_type": None, "consumed": r.pos == len(r.data)}
+    if status != 1:
+        return out
+    rows = []
+    for _ in range(r.u16()):
+        uid = r.u64()
+        pos = r.u8()
+        equips = [r.u64() for _ in range(r.u16())]
+        extras = [(r.u8(), r.u16()) for _ in range(r.u16())]
+        rows.append({"uid": uid, "pos": pos, "equips": equips,
+                     "extras": extras})
+    lieutenants = []
+    for _ in range(r.u16()):
+        uid = r.u64()
+        pos = r.u8()
+        equips = [r.u64() for _ in range(r.u16())]
+        extras = [(r.u8(), r.u16()) for _ in range(r.u16())]
+        lieutenants.append({"uid": uid, "pos": pos, "equips": equips,
+                            "extras": extras})
+    out.update({"rows": rows, "lieutenants": lieutenants,
+                "formation_type": r.u8(),
+                "consumed": r.pos == len(r.data)})
+    return out
 
 
 def refuse_live_port(*ports):
@@ -20029,6 +20162,264 @@ def run(port: int, account: str) -> bool:
         f"final={ae38_rows_final}/{ae38_rows_final_done} "
         f"bag={ {mid: ae38_bag_final.get(mid, 0) for mid, _ in ae38_materials} }")
     ae38.close()
+
+    # 28w\'\'. M54 A2 切片 13 — 队伍标签/图标 (0x28C0..0x28DA / schema v81).
+    # PM_NewTeamManager owns eight preset team slots (indices 0..9), a
+    # purchasable max-tag cap, an icon map and a full team snapshot per saved
+    # tag. cs_ger_set_icon replaces the map; cs_ger_buy_tag unlocks the next tag
+    # for 100 diamonds (local closed-loop cost; client text id 23000002 is not in
+    # the bundle); cs_ger_set_tag uploads a snapshot (u8 tag + main rows with
+    # equipment/medal + diamond lists + lieutenant rows + formation type);
+    # cs_ger_saved_tag returns it; cs_ger_change_tag applies it and replies with
+    # the refreshed pos/lieu lists.
+    tg = login_extra(account + "tg")
+    tg_rows0, tg_now0, tg_max0, tg_icons0, tg_state0_done = ger_team_state(tg)
+    tg_starter_uid = tg_rows0[0]["uid"]
+    tg_starter_pos = tg_rows0[0]["pos"]
+    tg_snap0 = role_snapshot(tg)
+    tg_bag0 = dict(bag_items(tg))
+    tg_saved_initial = ger_saved_tag(tg, 0)
+    tg_buy_short = ger_buy_tag(tg, 0)
+    tg_buy_wrong = ger_buy_tag(tg, 1)
+    tg_change_locked = ger_change_tag(tg, 0)
+    tg_icon_malformed_reply = tg.call(
+        CMD_GER_SET_ICON, struct.pack(">HBB", 2, 0, 1))
+    tg_icon_malformed_cmd = tg_icon_malformed_reply.cmd
+    tg_set_bad_unknown = ger_set_tag(tg, 0, [{"pos": 1, "uid": 999999}])
+    tg_set_bad_pos = ger_set_tag(
+        tg, 0, [{"pos": 9, "uid": tg_starter_uid}])
+    tg_set_bad_tag = ger_set_tag(tg, 10, [])
+    tg_set_bad_truncated = Reader(tg.call(CMD_GER_SET_TAG, b"\x00").payload).u8()
+    tg_after_refusals = ger_team_state(tg)
+    tg_saved_after_refusals = ger_saved_tag(tg, 0)
+    failures += not step(
+        "M54 cs_ger_saved_tag/0x28C0..0x28C6 refuse malformed requests, locked "
+        "tags and insufficient diamonds without touching team or wallet",
+        tg_state0_done and len(tg_rows0) == 1
+        and tg_now0 == 0 and tg_max0 == 0 and tg_icons0 == []
+        and tg_snap0["gold"] < 100
+        and tg_saved_initial["present"] is False
+        and tg_saved_initial["consumed"]
+        and tg_buy_short == (SC_GER_BUY_TAG, 2, True)
+        and tg_buy_wrong == (SC_GER_BUY_TAG, 3, True)
+        and tg_change_locked["status"] == 2 and tg_change_locked["consumed"]
+        and tg_icon_malformed_cmd == SC_GER_SET_ICON
+        and tg_icon_malformed_reply.payload == b""
+        and tg_set_bad_unknown[1] == 2 and tg_set_bad_unknown[2]
+        and tg_set_bad_pos[1] == 2 and tg_set_bad_pos[2]
+        and tg_set_bad_tag[1] == 2 and tg_set_bad_tag[2]
+        and tg_set_bad_truncated == 2
+        and tg_after_refusals == (tg_rows0, 0, 0, [], True)
+        and tg_saved_after_refusals["present"] is False
+        and role_snapshot(tg)["gold"] == tg_snap0["gold"]
+        and dict(bag_items(tg)) == tg_bag0,
+        f"state0={(tg_rows0, tg_now0, tg_max0, tg_icons0, tg_state0_done)} "
+        f"saved={tg_saved_initial} short={tg_buy_short} wrong={tg_buy_wrong} "
+        f"lock={tg_change_locked} icon_bad={tg_icon_malformed_cmd}/"
+        f"{tg_icon_malformed_reply.payload!r} "
+        f"set_bad=({tg_set_bad_unknown},{tg_set_bad_pos},{tg_set_bad_tag},"
+        f"{tg_set_bad_truncated}) after={tg_after_refusals} "
+        f"saved_after={tg_saved_after_refusals} "
+        f"gold={tg_snap0['gold']}->{role_snapshot(tg)['gold']}")
+
+    tg_diamond_draw = mail_draw(tg, mail_grant(
+        tg, MAIL_BOX, MAIL_TID, "tg diamonds", 20008, 500))
+    tg_item_draw = mail_draw(tg, mail_grant(
+        tg, MAIL_BOX, MAIL_TID, "tg item 10101", 10101, 1))
+    tg_ger2_draw = mail_draw(tg, mail_grant(
+        tg, MAIL_BOX, MAIL_TID, "tg ger 2010", 0, 0, 2010, 1))
+    tg_ger3_draw = mail_draw(tg, mail_grant(
+        tg, MAIL_BOX, MAIL_TID, "tg ger 2011", 0, 0, 2011, 1))
+    drain_pushes(tg)
+    tg_diamond0 = role_snapshot(tg)["gold"]
+    tg_buy0 = ger_buy_tag(tg, 0)
+    tg.call(CMD_VERSION)
+    tg_buy0_frames = list(tg.pushes)
+    tg.pushes.clear()
+    tg_buy0_gold = next(
+        (f for f in tg_buy0_frames if f.cmd == 0x277F), None)
+    tg_buy0_diamond_push = (
+        Reader(tg_buy0_gold.payload).u32()
+        if tg_buy0_gold is not None else None)
+    tg_buy1 = ger_buy_tag(tg, 1)
+    tg_diamond1 = role_snapshot(tg)["gold"]
+    tg_icon_set1 = ger_set_icon(tg, [(0, 5), (1, 3)])
+    tg_state_after_icons = ger_team_state(tg)
+    tg_icon_bad_dup = tg.call(
+        CMD_GER_SET_ICON, struct.pack(">HBBBB", 2, 0, 7, 0, 8))
+    tg_icon_bad_range = tg.call(
+        CMD_GER_SET_ICON, struct.pack(">HBB", 1, 10, 1))
+    tg_state_after_bad_icons = ger_team_state(tg)
+    tg_gers = all_ger_records(tg)
+    tg_other_uids = [row["ger_id"] for row in tg_gers
+                     if row["ger_id"] != tg_starter_uid]
+    tg_second_uid = tg_other_uids[0]
+    tg_third_uid = tg_other_uids[1]
+    tg_stand_reply = Reader(tg.call(
+        CMD_GER_STANDUP, struct.pack(">BQ", 2, tg_second_uid)).payload)
+    tg_stand_status = tg_stand_reply.u8()
+    tg_team_before_snap, tg_now_before_snap, tg_max_before_snap, _, _ = (
+        ger_team_state(tg))
+    failures += not step(
+        "M54 cs_ger_buy_tag charges 100 diamonds per unlocked tag and pushes "
+        "0x277F; cs_ger_set_icon replaces the tag->icon map and rejects "
+        "duplicate/out-of-range rows",
+        tg_diamond_draw == 1 and tg_item_draw == 1 and tg_ger2_draw == 1
+        and tg_ger3_draw == 1
+        and tg_diamond0 == 500
+        and tg_buy0 == (SC_GER_BUY_TAG, 1, True)
+        and tg_buy0_diamond_push == 400
+        and any(f.cmd == 0x277D for f in tg_buy0_frames)
+        and tg_buy1 == (SC_GER_BUY_TAG, 1, True)
+        and tg_diamond1 == 300
+        and tg_icon_set1 == (SC_GER_SET_ICON, True)
+        and tg_state_after_icons[1:] == (0, 2, [(0, 5), (1, 3)], True)
+        and tg_icon_bad_dup.cmd == SC_GER_SET_ICON
+        and tg_icon_bad_dup.payload == b""
+        and tg_icon_bad_range.cmd == SC_GER_SET_ICON
+        and tg_icon_bad_range.payload == b""
+        and tg_state_after_bad_icons == tg_state_after_icons
+        and tg_stand_status == 1
+        and len(tg_team_before_snap) == 2
+        and tg_max_before_snap == 2,
+        f"draws=({tg_diamond_draw},{tg_item_draw},{tg_ger2_draw},{tg_ger3_draw}) "
+        f"diamond0={tg_diamond0} buy0={tg_buy0} push={tg_buy0_diamond_push} "
+        f"frames={[hex(f.cmd) for f in tg_buy0_frames]} buy1={tg_buy1} "
+        f"diamond1={tg_diamond1} icon1={tg_icon_set1} "
+        f"state={tg_state_after_icons} bad_icon=({tg_icon_bad_dup.cmd},"
+        f"{tg_icon_bad_dup.payload!r},{tg_icon_bad_range.cmd},"
+        f"{tg_icon_bad_range.payload!r}) after_bad={tg_state_after_bad_icons} "
+        f"stand={tg_stand_status} team={tg_team_before_snap}")
+
+    tg_saved0_none = ger_saved_tag(tg, 0)
+    tg_saved1_none = ger_saved_tag(tg, 1)
+    tg_saved2_none = ger_saved_tag(tg, 2)
+    tg_members0 = [
+        {"pos": 1, "uid": tg_starter_uid,
+         "items": [(FORMATION_GEM_POS, FORMATION_GEM)],
+         "diamonds": [(0, 32101)]},
+        {"pos": 2, "uid": tg_second_uid,
+         "items": [(1, 10101)], "diamonds": []},
+    ]
+    tg_lieux0 = [
+        {"pos": 1, "uid": tg_third_uid, "items": [(2, FORMATION_GEM)],
+         "diamonds": []},
+    ]
+    tg_set0 = ger_set_tag(tg, 0, tg_members0, tg_lieux0, 2)
+    tg_saved0 = ger_saved_tag(tg, 0)
+    tg_members1 = [{"pos": 2, "uid": tg_starter_uid,
+                    "items": [], "diamonds": []}]
+    tg_set1 = ger_set_tag(tg, 1, tg_members1, [], 1)
+    tg_saved1 = ger_saved_tag(tg, 1)
+    tg_set_bad_item = ger_set_tag(
+        tg, 0, [{"pos": 1, "uid": tg_starter_uid,
+                 "items": [(1, 999999)]}])
+    tg_saved0_after_bad = ger_saved_tag(tg, 0)
+    failures += not step(
+        "M54 cs_ger_set_tag stores full snapshots per tag and "
+        "cs_ger_saved_tag 0x28D0 returns main/lieutenant rows, item + diamond "
+        "lists and formation type; invalid snapshots leave tag 0 intact",
+        tg_saved0_none["present"] is False and tg_saved0_none["consumed"]
+        and tg_saved1_none["present"] is False
+        and tg_saved2_none["present"] is False
+        and tg_set0 == (SC_GER_SET_TAG, 1, True)
+        and tg_saved0["present"] and tg_saved0["consumed"]
+        and tg_saved0["members"] == tg_members0
+        and tg_saved0["lieutenants"] == [
+            {"pos": 1, "uid": tg_third_uid,
+             "items": [(2, FORMATION_GEM)]}]
+        and tg_saved0["formation_type"] == 2
+        and tg_set1 == (SC_GER_SET_TAG, 1, True)
+        and tg_saved1["present"] and tg_saved1["consumed"]
+        and tg_saved1["members"] == tg_members1
+        and tg_saved1["lieutenants"] == []
+        and tg_saved1["formation_type"] == 1
+        and tg_set_bad_item[1] == 2 and tg_set_bad_item[2]
+        and tg_saved0_after_bad == tg_saved0,
+        f"none=({tg_saved0_none},{tg_saved1_none},{tg_saved2_none}) "
+        f"set0={tg_set0} saved0={tg_saved0} set1={tg_set1} "
+        f"saved1={tg_saved1} baditem={tg_set_bad_item} "
+        f"saved0_after={tg_saved0_after_bad}")
+
+    tg_equips_before_change = item_equips(tg)
+    tg_change1 = ger_change_tag(tg, 1)
+    tg_state_after_change1 = ger_team_state(tg)
+    tg_equips_after_change1 = item_equips(tg)
+    tg_bag_after_change1 = dict(bag_items(tg))
+    tg_change0 = ger_change_tag(tg, 0)
+    tg_state_after_change0 = ger_team_state(tg)
+    tg_equips_after_change0 = item_equips(tg)
+    tg_bag_after_change0 = dict(bag_items(tg))
+    tg_change_locked2 = ger_change_tag(tg, 2)
+    tg_change_trailing = Reader(tg.call(
+        CMD_GER_CHANGE_TAG, b"\x00\x00").payload).u8()
+    tg_state_after_refusals2 = ger_team_state(tg)
+    tg_equips_by_item = {row["item_id"]: row
+                         for row in tg_equips_after_change0}
+    failures += not step(
+        "M54 cs_ger_change_tag swaps fielded spirits and equipment from the "
+        "stored snapshot, echoes pos/lieu lists + formation type, restores the "
+        "original team on switching back and refuses locked/malformed tags",
+        any(row["item_id"] == FORMATION_GEM
+            for row in tg_equips_before_change)
+        and tg_change1["status"] == 1 and tg_change1["consumed"]
+        and tg_change1["formation_type"] == 1
+        and tg_change1["rows"] == [
+            {"uid": tg_starter_uid, "pos": 2, "equips": [], "extras": []}]
+        and tg_change1["lieutenants"] == []
+        and tg_state_after_change1[0] == [
+            {"uid": tg_starter_uid, "pos": 2, "equips": [], "extras": []}]
+        and tg_state_after_change1[1:] == (1, 2, [(0, 5), (1, 3)], True)
+        and tg_equips_after_change1 == []
+        and tg_bag_after_change1.get(FORMATION_GEM, 0)
+            == dict(bag_items(tg)).get(FORMATION_GEM, 0)
+        and tg_change0["status"] == 1 and tg_change0["consumed"]
+        and tg_change0["formation_type"] == 2
+        and tg_change0["rows"] == [
+            {"uid": tg_starter_uid, "pos": 1,
+             "equips": [FORMATION_GEM], "extras": []},
+            {"uid": tg_second_uid, "pos": 2, "equips": [10101],
+             "extras": []}]
+        and tg_change0["lieutenants"] == [
+            {"uid": tg_third_uid, "pos": 1, "equips": [FORMATION_GEM],
+             "extras": []}]
+        and tg_state_after_change0[1:] == (0, 2, [(0, 5), (1, 3)], True)
+        and len(tg_equips_after_change0) == 2
+        and tg_equips_by_item.get(FORMATION_GEM, {}).get("ger_id")
+            == tg_starter_uid
+        and tg_equips_by_item.get(FORMATION_GEM, {}).get("pos")
+            == FORMATION_GEM_POS
+        and tg_equips_by_item.get(10101, {}).get("ger_id") == tg_second_uid
+        and tg_equips_by_item.get(10101, {}).get("pos") == 1
+        and tg_change_locked2["status"] == 2
+        and tg_change_locked2["consumed"]
+        and tg_change_trailing == 2
+        and tg_state_after_refusals2 == tg_state_after_change0,
+        f"before={tg_equips_before_change} change1={tg_change1} "
+        f"state1={tg_state_after_change1} equips1={tg_equips_after_change1} "
+        f"change0={tg_change0} state0={tg_state_after_change0} "
+        f"equips0={tg_equips_after_change0} locked2={tg_change_locked2} "
+        f"trailing={tg_change_trailing} after={tg_state_after_refusals2}")
+
+    tg_buy2 = ger_buy_tag(tg, 2)
+    tg_buy3 = ger_buy_tag(tg, 3)
+    tg_buy4 = ger_buy_tag(tg, 4)
+    tg_buy5 = ger_buy_tag(tg, 5)
+    tg_state_final = ger_team_state(tg)
+    tg_snap_final = role_snapshot(tg)
+    failures += not step(
+        "M54 cs_ger_buy_tag walks the 10-slot cap down to 0 diamonds and "
+        "refuses the next tag with status 2 without changing saved team state",
+        tg_buy2 == (SC_GER_BUY_TAG, 1, True)
+        and tg_buy3 == (SC_GER_BUY_TAG, 1, True)
+        and tg_buy4 == (SC_GER_BUY_TAG, 1, True)
+        and tg_buy5 == (SC_GER_BUY_TAG, 2, True)
+        and tg_snap_final["gold"] == 0
+        and tg_state_final[1:] == (0, 5, [(0, 5), (1, 3)], True)
+        and tg_state_final[0] == tg_state_after_change0[0],
+        f"buys=({tg_buy2},{tg_buy3},{tg_buy4},{tg_buy5}) "
+        f"gold={tg_snap_final['gold']} state={tg_state_final}")
+    tg.close()
 
     viewer.close()
     client.close()

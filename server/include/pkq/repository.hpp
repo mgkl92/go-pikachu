@@ -208,6 +208,7 @@ class Repository {
   bool SaveBrood(const Role& role);          // rewrites role_brood (v78)
   bool SaveBalanceTrainer(const Role& role);  // rewrites role_balance_trainer (v79)
   bool SavePetRaise(const Role& role);        // rewrites role_pet_raise* (v80)
+  bool SaveTeamTags(const Role& role);        // rewrites role_team_tag* (v81)
   // 装备槽 (schema v52): rewrites item_equip when equips_dirty is set and
   // prunes rows whose item/ger vanished.
   bool SaveEquips(Role& role);
@@ -313,6 +314,7 @@ class Repository {
   bool LoadBrood(Role* role);
   bool LoadBalanceTrainer(Role* role);
   bool LoadPetRaise(Role* role);
+  bool LoadTeamTags(Role* role);
   bool LoadEquips(Role* role);
   bool LoadItemLevels(Role* role);
   bool LoadItemEnchants(Role* role);

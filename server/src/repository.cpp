@@ -72,7 +72,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 80;
+constexpr int kSchemaVersion = 81;
 
 namespace {
 
@@ -1755,6 +1755,51 @@ bool Repository::Migrate() {
     version = 80;
     if (!SetUserVersion(version)) return false;
   }
+  // v80 -> v81: 队伍标签/图标 (M54 A2 切片 13, PM_NewTeamManager
+  // 0x28C0..0x28CF). role_team_tag_state holds now_tag/max_tag,
+  // role_team_tag the per-tag icon + saved flag + formation type,
+  // role_team_tag_member each saved fielded/lieutenant row and
+  // role_team_tag_entry its ordered equipment/medal and diamond items.
+  if (version < 81) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_team_tag_state("
+              "role_id INTEGER PRIMARY KEY,"
+              "now_tag INTEGER NOT NULL DEFAULT 0,"
+              "max_tag INTEGER NOT NULL DEFAULT 0)")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_team_tag("
+              "role_id INTEGER NOT NULL,"
+              "tag INTEGER NOT NULL,"
+              "icon_id INTEGER NOT NULL DEFAULT 0,"
+              "saved INTEGER NOT NULL DEFAULT 0,"
+              "formation_type INTEGER NOT NULL DEFAULT 0,"
+              "PRIMARY KEY(role_id, tag))")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_team_tag_member("
+              "role_id INTEGER NOT NULL,"
+              "tag INTEGER NOT NULL,"
+              "kind INTEGER NOT NULL,"
+              "pos INTEGER NOT NULL,"
+              "ger_uid INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, tag, kind, pos))")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_team_tag_entry("
+              "role_id INTEGER NOT NULL,"
+              "tag INTEGER NOT NULL,"
+              "kind INTEGER NOT NULL,"
+              "member_pos INTEGER NOT NULL,"
+              "entry_kind INTEGER NOT NULL,"
+              "ord INTEGER NOT NULL,"
+              "entry_pos INTEGER NOT NULL,"
+              "entry_uid INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, tag, kind, member_pos, entry_kind, ord))")) {
+      return false;
+    }
+    version = 81;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1908,6 +1953,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadBrood(&role);
   LoadBalanceTrainer(&role);
   LoadPetRaise(&role);
+  LoadTeamTags(&role);
   LoadEquips(&role);
   LoadFormation(&role);
   LoadDungeonClears(&role);
@@ -2397,6 +2443,158 @@ bool Repository::LoadPetRaise(Role* role) {
   }
   role->EnsurePetRaiseDefaults();
   role->pet_raise_dirty = !clean;
+  return true;
+}
+
+bool Repository::LoadTeamTags(Role* role) {
+  for (TeamTagSnapshot& snapshot : role->team_tag_snapshots) {
+    snapshot = TeamTagSnapshot{};
+  }
+  role->team_tag_icons.fill(0);
+  role->team_tag_now = 0;
+  role->team_tag_max = 0;
+  bool clean = true;
+  {
+    Statement stmt(db_,
+                   "SELECT now_tag,max_tag FROM role_team_tag_state "
+                   "WHERE role_id=?1");
+    stmt.BindInt64(1, role->id);
+    if (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      const int64_t now = sqlite3_column_int64(stmt.stmt, 0);
+      const int64_t max = sqlite3_column_int64(stmt.stmt, 1);
+      const bool valid = now >= 0 && now < static_cast<int64_t>(kTeamTagSlotCount) &&
+                         max >= 0 && max <= static_cast<int64_t>(kTeamTagSlotCount) &&
+                         ((max == 0 && now == 0) || (max > 0 && now < max));
+      if (valid) {
+        role->team_tag_now = static_cast<uint8_t>(now);
+        role->team_tag_max = static_cast<uint8_t>(max);
+      } else {
+        clean = false;
+      }
+    }
+  }
+  std::array<bool, kTeamTagSlotCount> tag_seen{};
+  {
+    Statement stmt(db_,
+                   "SELECT tag,icon_id,saved,formation_type FROM role_team_tag "
+                   "WHERE role_id=?1 ORDER BY tag");
+    stmt.BindInt64(1, role->id);
+    while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      const int64_t tag = sqlite3_column_int64(stmt.stmt, 0);
+      const int64_t icon = sqlite3_column_int64(stmt.stmt, 1);
+      const int64_t saved = sqlite3_column_int64(stmt.stmt, 2);
+      const int64_t formation = sqlite3_column_int64(stmt.stmt, 3);
+      const bool valid = tag >= 0 &&
+                         tag < static_cast<int64_t>(kTeamTagSlotCount) &&
+                         icon >= 0 && icon <= 0xFF && (saved == 0 || saved == 1) &&
+                         formation >= 0 && formation <= 0xFF &&
+                         !tag_seen[static_cast<size_t>(tag)];
+      if (!valid) {
+        clean = false;
+        continue;
+      }
+      tag_seen[static_cast<size_t>(tag)] = true;
+      role->team_tag_icons[static_cast<size_t>(tag)] =
+          static_cast<uint8_t>(icon);
+      TeamTagSnapshot& snapshot =
+          role->team_tag_snapshots[static_cast<size_t>(tag)];
+      snapshot.saved = saved != 0;
+      snapshot.formation_type = static_cast<uint8_t>(formation);
+    }
+  }
+  std::array<std::array<std::array<bool, 256>, 2>, kTeamTagSlotCount>
+      member_seen{};
+  {
+    Statement stmt(db_,
+                   "SELECT tag,kind,pos,ger_uid FROM role_team_tag_member "
+                   "WHERE role_id=?1 ORDER BY tag,kind,pos");
+    stmt.BindInt64(1, role->id);
+    while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      const int64_t tag = sqlite3_column_int64(stmt.stmt, 0);
+      const int64_t kind = sqlite3_column_int64(stmt.stmt, 1);
+      const int64_t pos = sqlite3_column_int64(stmt.stmt, 2);
+      const int64_t uid = sqlite3_column_int64(stmt.stmt, 3);
+      const bool valid = tag >= 0 &&
+                         tag < static_cast<int64_t>(kTeamTagSlotCount) &&
+                         tag_seen[static_cast<size_t>(tag)] && (kind == 0 || kind == 1) &&
+                         pos >= 0 && pos <= 0xFF &&
+                         (kind != 0 || (pos >= 1 && pos <= 8)) &&
+                         (kind != 1 || pos >= 1) && uid > 0;
+      if (!valid ||
+          member_seen[static_cast<size_t>(tag)][static_cast<size_t>(kind)]
+                     [static_cast<size_t>(pos)]) {
+        clean = false;
+        continue;
+      }
+      member_seen[static_cast<size_t>(tag)][static_cast<size_t>(kind)]
+                 [static_cast<size_t>(pos)] = true;
+      TeamTagMember member;
+      member.pos = static_cast<uint8_t>(pos);
+      member.ger_uid = static_cast<uint64_t>(uid);
+      if (kind == 0) {
+        role->team_tag_snapshots[static_cast<size_t>(tag)].members.push_back(
+            std::move(member));
+      } else {
+        role->team_tag_snapshots[static_cast<size_t>(tag)].lieutenants.push_back(
+            std::move(member));
+      }
+    }
+  }
+  {
+    Statement stmt(db_,
+                   "SELECT tag,kind,member_pos,entry_kind,ord,entry_pos,"
+                   "entry_uid FROM role_team_tag_entry WHERE role_id=?1 "
+                   "ORDER BY tag,kind,member_pos,entry_kind,ord");
+    stmt.BindInt64(1, role->id);
+    while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      const int64_t tag = sqlite3_column_int64(stmt.stmt, 0);
+      const int64_t kind = sqlite3_column_int64(stmt.stmt, 1);
+      const int64_t member_pos = sqlite3_column_int64(stmt.stmt, 2);
+      const int64_t entry_kind = sqlite3_column_int64(stmt.stmt, 3);
+      const int64_t ord = sqlite3_column_int64(stmt.stmt, 4);
+      const int64_t pos = sqlite3_column_int64(stmt.stmt, 5);
+      const int64_t uid = sqlite3_column_int64(stmt.stmt, 6);
+      const bool valid = tag >= 0 &&
+                         tag < static_cast<int64_t>(kTeamTagSlotCount) &&
+                         tag_seen[static_cast<size_t>(tag)] && (kind == 0 || kind == 1) &&
+                         member_pos >= 0 && member_pos <= 0xFF &&
+                         (entry_kind == 0 || entry_kind == 1) && ord >= 0 &&
+                         ord <= 0xFFFF && pos >= 0 && pos <= 0xFF && uid > 0;
+      if (!valid) {
+        clean = false;
+        continue;
+      }
+      TeamTagSnapshot& snapshot =
+          role->team_tag_snapshots[static_cast<size_t>(tag)];
+      std::vector<TeamTagMember>& members =
+          kind == 0 ? snapshot.members : snapshot.lieutenants;
+      TeamTagMember* member = nullptr;
+      for (TeamTagMember& candidate : members) {
+        if (candidate.pos == static_cast<uint8_t>(member_pos)) {
+          member = &candidate;
+          break;
+        }
+      }
+      if (member == nullptr) {
+        clean = false;
+        continue;
+      }
+      std::vector<TeamTagItem>& entries =
+          entry_kind == 0 ? member->items : member->diamonds;
+      const bool duplicate = std::any_of(
+          entries.begin(), entries.end(), [&](const TeamTagItem& existing) {
+            return existing.pos == static_cast<uint8_t>(pos) &&
+                   existing.uid == static_cast<uint64_t>(uid);
+          });
+      if (duplicate) {
+        clean = false;
+        continue;
+      }
+      entries.push_back(TeamTagItem{static_cast<uint8_t>(pos),
+                                    static_cast<uint64_t>(uid)});
+    }
+  }
+  role->team_tags_dirty = !clean;
   return true;
 }
 
@@ -3961,6 +4159,108 @@ bool Repository::SavePetRaise(const Role& role) {
   return true;
 }
 
+bool Repository::SaveTeamTags(const Role& role) {
+  if (!role.team_tags_dirty) return true;
+  {
+    for (const char* sql :
+         {"DELETE FROM role_team_tag WHERE role_id=?1",
+          "DELETE FROM role_team_tag_member WHERE role_id=?1",
+          "DELETE FROM role_team_tag_entry WHERE role_id=?1",
+          "DELETE FROM role_team_tag_state WHERE role_id=?1"}) {
+      Statement del(db_, sql);
+      del.BindInt64(1, role.id);
+      if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+        std::fprintf(stderr, "[db] clear team tag failed: %s\n",
+                     sqlite3_errmsg(db_));
+        return false;
+      }
+    }
+  }
+  {
+    Statement stmt(db_,
+                   "INSERT INTO role_team_tag_state(role_id,now_tag,max_tag) "
+                   "VALUES(?1,?2,?3)");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, static_cast<int64_t>(role.team_tag_now));
+    stmt.BindInt64(3, static_cast<int64_t>(role.team_tag_max));
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] insert role_team_tag_state failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  for (size_t tag = 0; tag < kTeamTagSlotCount; ++tag) {
+    const TeamTagSnapshot& snapshot = role.team_tag_snapshots[tag];
+    const uint8_t icon = role.team_tag_icons[tag];
+    if (icon == 0 && !snapshot.saved) continue;
+    {
+      Statement stmt(db_,
+                     "INSERT INTO role_team_tag(role_id,tag,icon_id,saved,"
+                     "formation_type) VALUES(?1,?2,?3,?4,?5)");
+      stmt.BindInt64(1, role.id);
+      stmt.BindInt64(2, static_cast<int64_t>(tag));
+      stmt.BindInt64(3, static_cast<int64_t>(icon));
+      stmt.BindInt64(4, snapshot.saved ? 1 : 0);
+      stmt.BindInt64(5, static_cast<int64_t>(snapshot.formation_type));
+      if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+        std::fprintf(stderr, "[db] insert role_team_tag failed: %s\n",
+                     sqlite3_errmsg(db_));
+        return false;
+      }
+    }
+    if (!snapshot.saved) continue;
+    for (int kind = 0; kind < 2; ++kind) {
+      const std::vector<TeamTagMember>& members =
+          kind == 0 ? snapshot.members : snapshot.lieutenants;
+      for (const TeamTagMember& member : members) {
+        {
+          Statement stmt(db_,
+                         "INSERT INTO role_team_tag_member(role_id,tag,kind,"
+                         "pos,ger_uid) VALUES(?1,?2,?3,?4,?5)");
+          stmt.BindInt64(1, role.id);
+          stmt.BindInt64(2, static_cast<int64_t>(tag));
+          stmt.BindInt64(3, kind);
+          stmt.BindInt64(4, static_cast<int64_t>(member.pos));
+          stmt.BindInt64(5, static_cast<int64_t>(member.ger_uid));
+          if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+            std::fprintf(stderr,
+                         "[db] insert role_team_tag_member failed: %s\n",
+                         sqlite3_errmsg(db_));
+            return false;
+          }
+        }
+        for (int entry_kind = 0; entry_kind < 2; ++entry_kind) {
+          const std::vector<TeamTagItem>& entries =
+              entry_kind == 0 ? member.items : member.diamonds;
+          for (size_t ord = 0; ord < entries.size(); ++ord) {
+            const TeamTagItem& entry = entries[ord];
+            Statement stmt(
+                db_,
+                "INSERT INTO role_team_tag_entry(role_id,tag,kind,member_pos,"
+                "entry_kind,ord,entry_pos,entry_uid) "
+                "VALUES(?1,?2,?3,?4,?5,?6,?7,?8)");
+            stmt.BindInt64(1, role.id);
+            stmt.BindInt64(2, static_cast<int64_t>(tag));
+            stmt.BindInt64(3, kind);
+            stmt.BindInt64(4, static_cast<int64_t>(member.pos));
+            stmt.BindInt64(5, entry_kind);
+            stmt.BindInt64(6, static_cast<int64_t>(ord));
+            stmt.BindInt64(7, static_cast<int64_t>(entry.pos));
+            stmt.BindInt64(8, static_cast<int64_t>(entry.uid));
+            if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+              std::fprintf(stderr,
+                           "[db] insert role_team_tag_entry failed: %s\n",
+                           sqlite3_errmsg(db_));
+              return false;
+            }
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+
 bool Repository::SaveItems(const Role& role) {
   // A stack consumed down to zero is erased from role.items, so an upsert-only
   // save left its last nonzero row in the table and LoadItems resurrected it on
@@ -4164,6 +4464,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   const bool brood_ok = SaveBrood(role);
   const bool balance_trainer_ok = SaveBalanceTrainer(role);
   const bool pet_raise_ok = SavePetRaise(role);
+  const bool team_tags_ok = SaveTeamTags(role);
   const bool equips_ok = SaveEquips(role);
   const bool item_levels_ok = SaveItemLevels(role);
   const bool item_enchants_ok = SaveItemEnchants(role);
@@ -4208,7 +4509,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   if (!row_ok || !gers_ok || !ger_crystals_ok || !formation_ok || !mirage_ok || !items_ok || !medals_ok ||
       !medal_states_ok || !medal_tasks_ok || !talents_ok || !trainer_ok ||
       !trainer_prof_ok || !brood_ok || !balance_trainer_ok || !pet_raise_ok ||
-      !equips_ok || !item_levels_ok ||
+      !team_tags_ok || !equips_ok || !item_levels_ok ||
       !item_enchants_ok ||
       !item_up_stars_ok || !item_ranks_ok || !item_legends_ok ||
       !item_exps_ok || !item_rank_over_tims_ok || !item_z_attrs_ok ||
@@ -4279,6 +4580,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   role.brood_machines_dirty = false;
   role.balance_trainer_parts_dirty = false;
   role.pet_raise_dirty = false;
+  role.team_tags_dirty = false;
   return true;
 }
 

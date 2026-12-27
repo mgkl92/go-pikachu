@@ -550,6 +550,43 @@ inline constexpr uint32_t kGerExpPerBerry = 100;
 inline constexpr uint16_t kGerMaxLevel = 100;
 inline constexpr uint16_t kCmdGerLieuPosList = 0x28D2;
 inline constexpr uint16_t kCmdGerLieuInfoList = 0x28DB;
+// 队伍标签/图标 (M54 A2 切片 13, PM_NewTeamManager, schema v81):
+//   0x28C0 cs_ger_set_icon {u16 n, n x (u8 tag, u8 icon)} -> 0x28C1 empty
+//   0x28C2 cs_ger_buy_tag {u8 tag} -> 0x28C3 {u8 status} (1 ok, 2 diamond
+//       short, 3 invalid/max; 0x28C3 also ends the client's waiting toast)
+//   0x28C4 cs_ger_set_tag {u8 tag, u16 main n, rows, u16 lieu n, rows,
+//       u8 formationType} -> 0x28C5 {u8 status} (1 saved, 2/3 invalid)
+//   0x28C6 cs_ger_change_tag {u8 tag} -> 0x28C7 {u8 status, posList,
+//       lieuList, u8 formationType} (1 applied, 2 invalid)
+//   0x28CF cs_ger_saved_tag {u8 tag} -> 0x28D0 {u16 main n, rows, u16 lieu n,
+//       rows, u8 formationType} or {u16 0} when the tag has no saved team
+// The four request->reply pairs are all generic request+1.
+inline constexpr uint16_t kCmdGerSetIcon = 0x28C0;
+inline constexpr uint16_t kScGerSetIcon = 0x28C1;
+inline constexpr uint16_t kCmdGerBuyTag = 0x28C2;
+inline constexpr uint16_t kScGerBuyTag = 0x28C3;
+inline constexpr uint16_t kCmdGerSetTag = 0x28C4;
+inline constexpr uint16_t kScGerSetTag = 0x28C5;
+inline constexpr uint16_t kCmdGerChangeTag = 0x28C6;
+inline constexpr uint16_t kScGerChangeTag = 0x28C7;
+inline constexpr uint16_t kCmdGerSavedTag = 0x28CF;
+inline constexpr uint16_t kScGerSavedTag = 0x28D0;
+inline constexpr uint8_t kTeamTagSetOk = 1;
+inline constexpr uint8_t kTeamTagSetFailed = 2;
+inline constexpr uint8_t kTeamTagBuyOk = 1;
+inline constexpr uint8_t kTeamTagBuyNoDiamond = 2;
+inline constexpr uint8_t kTeamTagBuyInvalid = 3;
+inline constexpr uint8_t kTeamTagChangeOk = 1;
+inline constexpr uint8_t kTeamTagChangeFailed = 2;
+// Local closed-loop cost: the client reads text 23000002 into
+// PM_NodeNewTeamChooseIcon+0x200 and gates cs_ger_buy_tag on
+// getGold()+getGoldBoune() >= cost; the language asset is not present in the
+// reverse bundle, so the server uses one documented constant per unlocked tag.
+inline constexpr int64_t kTeamTagBuyDiamondCost = 100;
+inline constexpr size_t kTeamTagMaxMainMembers = 8;
+inline constexpr size_t kTeamTagMaxLieuMembers = 128;
+inline constexpr size_t kTeamTagMaxItemRows = 128;
+inline constexpr size_t kTeamTagMaxDiamondRows = 16;
 inline constexpr uint16_t kCmdFormationEffect = 0x46BC;
 inline constexpr uint16_t kCmdBattleProgress = 0x27D9;
 // cs_battle_info (0x27DB) is {u8 type, u16 chapterId}. The second field is the
@@ -3861,6 +3898,11 @@ class World {
   void OnGerStandup(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerMovePos(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerUnload(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerSetIcon(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerBuyTag(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerSetTag(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerChangeTag(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerSavedTag(SessionState* session, SerBuffer* in, SerBuffer* out);
   // Writes the sc_ger_pos_list payload (0x28AC) for the role's current team.
   void WriteGerPosListPayload(const Role* role, SerBuffer* out);
   // Pushes sc_ger_pos_list after the team roster changes so the client clears

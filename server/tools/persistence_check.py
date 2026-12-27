@@ -451,6 +451,9 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             FORMATION_EQUIP_SLOT1_TYPES,
                             FORMATION_EQUIP_SLOT2_TYPES,
                             ger_pos_entries,
+                            ger_team_state, ger_buy_tag, ger_set_icon,
+                            ger_set_tag, ger_saved_tag, ger_change_tag,
+                            all_ger_records,
                             alpha_ger_bag_list, alpha_ger_attr,
                             alpha_ger_up_fight, alpha_ger_down_fight,
                             alpha_ger_up_enormous_exp,
@@ -570,7 +573,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 80
+SCHEMA_VERSION = 81
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -20663,6 +20666,260 @@ def main() -> int:
             f"version={ae133_mig_version} tables={ae133_mig_tables} "
             f"counts={ae133_mig_counts} info={ae133_mig_info} "
             f"uid={ae133_mig_uid}/{ae133_role}")
+
+        print("\nPhase 134: 队伍标签/图标 (0x28C0..0x28CF, schema v81)")
+        ae134_acct = "ae134_" + str(args.port)
+        ae134 = login(args.port, ae134_acct)
+        drain_pushes(ae134)
+        ae134_role = role_snapshot(ae134)["uid"]
+        ae134_rows0, ae134_now0, ae134_max0, ae134_icons0, ae134_state0_done = (
+            ger_team_state(ae134))
+        ae134_starter = ae134_rows0[0]["uid"]
+        ae134_draws = [
+            mail_draw(ae134, mail_grant(
+                ae134, MAIL_BOX, MAIL_TID, "ae134 diamonds", 20008, 300)),
+            mail_draw(ae134, mail_grant(
+                ae134, MAIL_BOX, MAIL_TID, "ae134 item", 10101, 1)),
+            mail_draw(ae134, mail_grant(
+                ae134, MAIL_BOX, MAIL_TID, "ae134 ger 2010", 0, 0, 2010, 1)),
+            mail_draw(ae134, mail_grant(
+                ae134, MAIL_BOX, MAIL_TID, "ae134 ger 2011", 0, 0, 2011, 1)),
+        ]
+        drain_pushes(ae134)
+        ae134_gers = all_ger_records(ae134)
+        ae134_other = [row["ger_id"] for row in ae134_gers
+                       if row["ger_id"] != ae134_starter]
+        ae134_second, ae134_third = ae134_other[0], ae134_other[1]
+        ae134_buys = [ger_buy_tag(ae134, tag) for tag in (0, 1, 2)]
+        ae134_icons = ger_set_icon(
+            ae134, [(0, 5), (1, 3), (2, 9)])
+        ae134_members0 = [
+            {"pos": 1, "uid": ae134_starter,
+             "items": [(FORMATION_GEM_POS, FORMATION_GEM)],
+             "diamonds": [(0, 32101)]},
+            {"pos": 2, "uid": ae134_second,
+             "items": [(1, 10101)], "diamonds": []},
+        ]
+        ae134_lieux0 = [
+            {"pos": 1, "uid": ae134_third,
+             "items": [(2, FORMATION_GEM)], "diamonds": []},
+        ]
+        ae134_set0 = ger_set_tag(
+            ae134, 0, ae134_members0, ae134_lieux0, 2)
+        ae134_members1 = [
+            {"pos": 2, "uid": ae134_starter,
+             "items": [], "diamonds": []},
+        ]
+        ae134_set1 = ger_set_tag(ae134, 1, ae134_members1, [], 1)
+        ae134_change0 = ger_change_tag(ae134, 0)
+        ae134_pre_state = ger_team_state(ae134)
+        ae134_pre_saved0 = ger_saved_tag(ae134, 0)
+        ae134_pre_saved1 = ger_saved_tag(ae134, 1)
+        ae134_pre_equips = item_equips(ae134)
+        ae134_pre_diamond = role_snapshot(ae134)["gold"]
+        ae134.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        ae134_db_state = con.execute(
+            "SELECT now_tag,max_tag FROM role_team_tag_state "
+            "WHERE role_id=?", (ae134_role,)).fetchall()
+        ae134_db_tags = con.execute(
+            "SELECT tag,icon_id,saved,formation_type FROM role_team_tag "
+            "WHERE role_id=? ORDER BY tag", (ae134_role,)).fetchall()
+        ae134_db_members = con.execute(
+            "SELECT tag,kind,pos,ger_uid FROM role_team_tag_member "
+            "WHERE role_id=? ORDER BY tag,kind,pos",
+            (ae134_role,)).fetchall()
+        ae134_db_entries = con.execute(
+            "SELECT tag,kind,member_pos,entry_kind,ord,entry_pos,entry_uid "
+            "FROM role_team_tag_entry WHERE role_id=? "
+            "ORDER BY tag,kind,member_pos,entry_kind,ord",
+            (ae134_role,)).fetchall()
+        ae134_schema = con.execute("PRAGMA user_version").fetchone()[0]
+        ae134_db_ok = (
+            ae134_db_state == [(0, 3)]
+            and ae134_db_tags == [
+                (0, 5, 1, 2), (1, 3, 1, 1), (2, 9, 0, 0)]
+            and ae134_db_members == [
+                (0, 0, 1, ae134_starter),
+                (0, 0, 2, ae134_second),
+                (0, 1, 1, ae134_third),
+                (1, 0, 2, ae134_starter)]
+            and ae134_db_entries == [
+                (0, 0, 1, 0, 0, FORMATION_GEM_POS, FORMATION_GEM),
+                (0, 0, 1, 1, 0, 0, 32101),
+                (0, 0, 2, 0, 0, 1, 10101),
+                (0, 1, 1, 0, 0, 2, FORMATION_GEM)]
+            and ae134_schema == SCHEMA_VERSION)
+        failures += not step(
+            "0x28C0..0x28C6 persist now/max tags, icons, formation type, "
+            "member rows and ordered item/diamond entries into role_team_tag*",
+            ae134_state0_done and len(ae134_rows0) == 1
+            and ae134_now0 == 0 and ae134_max0 == 0 and ae134_icons0 == []
+            and ae134_draws == [1, 1, 1, 1]
+            and ae134_buys == [
+                (0x28C3, 1, True), (0x28C3, 1, True), (0x28C3, 1, True)]
+            and ae134_icons == (0x28C1, True)
+            and ae134_set0 == (0x28C5, 1, True)
+            and ae134_set1 == (0x28C5, 1, True)
+            and ae134_change0["status"] == 1 and ae134_change0["consumed"]
+            and ae134_change0["rows"] == [
+                {"uid": ae134_starter, "pos": 1,
+                 "equips": [FORMATION_GEM], "extras": []},
+                {"uid": ae134_second, "pos": 2,
+                 "equips": [10101], "extras": []}]
+            and ae134_change0["lieutenants"] == [
+                {"uid": ae134_third, "pos": 1,
+                 "equips": [FORMATION_GEM], "extras": []}]
+            and ae134_change0["formation_type"] == 2
+            and ae134_pre_state[1:] == (
+                0, 3, [(0, 5), (1, 3), (2, 9)], True)
+            and ae134_pre_saved0["present"]
+            and ae134_pre_saved0["members"] == ae134_members0
+            and ae134_pre_saved0["lieutenants"] == [
+                {"pos": 1, "uid": ae134_third,
+                 "items": [(2, FORMATION_GEM)]}]
+            and ae134_pre_saved0["formation_type"] == 2
+            and ae134_pre_saved1["present"]
+            and ae134_pre_saved1["members"] == ae134_members1
+            and ae134_pre_saved1["formation_type"] == 1
+            and ae134_pre_diamond == 0
+            and len(ae134_pre_equips) == 2
+            and ae134_db_ok,
+            f"draws={ae134_draws} buys={ae134_buys} icons={ae134_icons} "
+            f"set=({ae134_set0},{ae134_set1}) change={ae134_change0} "
+            f"state={ae134_pre_state} saved0={ae134_pre_saved0} "
+            f"saved1={ae134_pre_saved1} equips={ae134_pre_equips} "
+            f"diamond={ae134_pre_diamond} db=({ae134_db_state},"
+            f"{ae134_db_tags},{ae134_db_members},{ae134_db_entries},"
+            f"v{ae134_schema})")
+        con.close()
+        server.start()
+        ae134_re = login(args.port, ae134_acct)
+        drain_pushes(ae134_re)
+        ae134_reload_state = ger_team_state(ae134_re)
+        ae134_reload_saved0 = ger_saved_tag(ae134_re, 0)
+        ae134_reload_saved1 = ger_saved_tag(ae134_re, 1)
+        ae134_reload_equips = item_equips(ae134_re)
+        ae134_reload_change1 = ger_change_tag(ae134_re, 1)
+        ae134_reload_state1 = ger_team_state(ae134_re)
+        ae134_reload_change0 = ger_change_tag(ae134_re, 0)
+        ae134_reload_state0 = ger_team_state(ae134_re)
+        ae134_re.close()
+        server.kill()
+        server.start()
+        ae134_final = login(args.port, ae134_acct)
+        drain_pushes(ae134_final)
+        ae134_final_state = ger_team_state(ae134_final)
+        ae134_final_saved0 = ger_saved_tag(ae134_final, 0)
+        ae134_final_saved1 = ger_saved_tag(ae134_final, 1)
+        ae134_final_equips = item_equips(ae134_final)
+        ae134_final.close()
+        con = sqlite3.connect(args.db)
+        ae134_final_state_db = con.execute(
+            "SELECT now_tag,max_tag FROM role_team_tag_state "
+            "WHERE role_id=?", (ae134_role,)).fetchall()
+        ae134_final_member_db = con.execute(
+            "SELECT COUNT(*) FROM role_team_tag_member WHERE role_id=?",
+            (ae134_role,)).fetchone()[0]
+        ae134_final_entry_db = con.execute(
+            "SELECT COUNT(*) FROM role_team_tag_entry WHERE role_id=?",
+            (ae134_role,)).fetchone()[0]
+        ae134_final_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        ae134_reload_equips_by = {
+            row["item_id"]: row for row in ae134_reload_equips}
+        ae134_final_equips_by = {
+            row["item_id"]: row for row in ae134_final_equips}
+        failures += not step(
+            "SIGKILL reload restores tag state, icons, saved snapshots and "
+            "equipment; 0x28C6 switches tag 0/1 after reload and both survive "
+            "another SIGKILL",
+            ae134_reload_state == ae134_pre_state
+            and ae134_reload_saved0 == ae134_pre_saved0
+            and ae134_reload_saved1 == ae134_pre_saved1
+            and ae134_reload_equips_by.get(FORMATION_GEM, {}).get("ger_id")
+                == ae134_starter
+            and ae134_reload_equips_by.get(10101, {}).get("ger_id")
+                == ae134_second
+            and ae134_reload_change1["status"] == 1
+            and ae134_reload_change1["rows"] == [
+                {"uid": ae134_starter, "pos": 2,
+                 "equips": [], "extras": []}]
+            and ae134_reload_state1[1:] == (
+                1, 3, [(0, 5), (1, 3), (2, 9)], True)
+            and ae134_reload_change0["status"] == 1
+            and ae134_reload_change0["rows"] == ae134_change0["rows"]
+            and ae134_reload_change0["lieutenants"]
+                == ae134_change0["lieutenants"]
+            and ae134_reload_state0[1:] == (
+                0, 3, [(0, 5), (1, 3), (2, 9)], True)
+            and ae134_final_state == ae134_reload_state0
+            and ae134_final_saved0 == ae134_pre_saved0
+            and ae134_final_saved1 == ae134_pre_saved1
+            and ae134_final_equips_by.get(FORMATION_GEM, {}).get("ger_id")
+                == ae134_starter
+            and ae134_final_equips_by.get(10101, {}).get("ger_id")
+                == ae134_second
+            and ae134_final_state_db == [(0, 3)]
+            and ae134_final_member_db == 4
+            and ae134_final_entry_db == 4
+            and ae134_final_version == SCHEMA_VERSION,
+            f"reload=({ae134_reload_state},{ae134_reload_saved0},"
+            f"{ae134_reload_saved1},{ae134_reload_equips}) "
+            f"change1={ae134_reload_change1}/{ae134_reload_state1} "
+            f"change0={ae134_reload_change0}/{ae134_reload_state0} "
+            f"final=({ae134_final_state},{ae134_final_saved0},"
+            f"{ae134_final_saved1},{ae134_final_equips}) "
+            f"db=({ae134_final_state_db},{ae134_final_member_db},"
+            f"{ae134_final_entry_db},v{ae134_final_version})")
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        for table in ("role_team_tag_entry", "role_team_tag_member",
+                      "role_team_tag", "role_team_tag_state"):
+            con.execute(f"DROP TABLE {table}")
+        con.execute("PRAGMA user_version=80")
+        con.commit()
+        con.close()
+        server.start()
+        ae134_mig = login(args.port, ae134_acct)
+        drain_pushes(ae134_mig)
+        ae134_mig_state = ger_team_state(ae134_mig)
+        ae134_mig_saved = ger_saved_tag(ae134_mig, 0)
+        ae134_mig_change = ger_change_tag(ae134_mig, 0)
+        ae134_mig_uid = role_snapshot(ae134_mig)["uid"]
+        ae134_mig.close()
+        con = sqlite3.connect(args.db)
+        ae134_mig_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name LIKE 'role_team_tag%' ORDER BY name")]
+        ae134_mig_counts = [
+            con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("role_team_tag", "role_team_tag_entry",
+                          "role_team_tag_member", "role_team_tag_state")]
+        ae134_mig_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "a v80 database without role_team_tag* migrates to schema v81 with "
+            "four empty tables and resets 0x28AB/0x28CF/0x28C6 state",
+            ae134_mig_version == SCHEMA_VERSION
+            and ae134_mig_tables == [
+                "role_team_tag", "role_team_tag_entry",
+                "role_team_tag_member", "role_team_tag_state"]
+            and ae134_mig_counts == [0, 0, 0, 0]
+            and ae134_mig_state[1:] == (0, 0, [], True)
+            and ae134_mig_saved["present"] is False
+            and ae134_mig_saved["consumed"]
+            and ae134_mig_change["status"] == 2
+            and ae134_mig_change["consumed"]
+            and ae134_mig_uid == ae134_role,
+            f"version={ae134_mig_version} tables={ae134_mig_tables} "
+            f"counts={ae134_mig_counts} state={ae134_mig_state} "
+            f"saved={ae134_mig_saved} change={ae134_mig_change} "
+            f"uid={ae134_mig_uid}/{ae134_role}")
 
     finally:
         server.stop()

@@ -96,6 +96,33 @@ struct PetRaiseSceneState {
   uint8_t adv_free = 1;
 };
 
+// 队伍标签/图标 (PM_NewTeamManager cs_ger_set_icon/buy_tag/set_tag/change_tag/
+// saved_tag 0x28C0..0x28CF, M54 A2 切片 13, schema v81). Ten preset slots 0..9;
+// `max_tag` counts the unlocked slots (0..10) and `now_tag` is the active one.
+// A saved tag snapshot mirrors PM_Ger_Tag_Del: fielded gers (pos 1..8) and
+// lieutenants with their PM_Ger_Save_Del item lists (equipment + medals) and
+// skill-diamond lists, plus the selected formation type.
+inline constexpr size_t kTeamTagSlotCount = 10;
+
+struct TeamTagItem {
+  uint8_t pos = 0;
+  uint64_t uid = 0;
+};
+
+struct TeamTagMember {
+  uint8_t pos = 0;       // fielded slot 1..8 (main) or lieutenant slot 1..128
+  uint64_t ger_uid = 0;
+  std::vector<TeamTagItem> items;     // equipment/medal uids
+  std::vector<TeamTagItem> diamonds;  // skill diamond ids/positions
+};
+
+struct TeamTagSnapshot {
+  bool saved = false;
+  uint8_t formation_type = 0;
+  std::vector<TeamTagMember> members;
+  std::vector<TeamTagMember> lieutenants;
+};
+
 struct GerCrystalState {
   uint8_t rank = 1;
   uint16_t level = 1;
@@ -499,6 +526,12 @@ struct Role {
   // 0 = none, 1..4 = current scene id; 0 = none current pet uid.
   uint8_t pet_raise_current_scene = 0;
   uint16_t pet_raise_current_pet = 0;
+  // 队伍标签/图标 (M54 A2 切片 13, schema v81), persisted in role_team_tag*.
+  std::array<TeamTagSnapshot, kTeamTagSlotCount> team_tag_snapshots{};
+  std::array<uint8_t, kTeamTagSlotCount> team_tag_icons{};
+  uint8_t team_tag_now = 0;
+  uint8_t team_tag_max = 0;
+  bool team_tags_dirty = false;
   // 训练师专精 (M46i, schema v57), persisted in role_trainer.
   uint32_t trainer_id = 0;
   uint16_t trainer_special_id = 0;

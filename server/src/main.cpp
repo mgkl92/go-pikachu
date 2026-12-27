@@ -598,6 +598,16 @@ int SelfTest() {
          "cs_petRaise_unlock_scene reply is 0x5746");
   expect(pkq::ResponseCommandFor(0x5747) == 0x5748,
          "cs_petRaise_replace reply is 0x5748");
+  expect(pkq::ResponseCommandFor(0x28C0) == 0x28C1,
+         "cs_ger_set_icon reply is 0x28C1");
+  expect(pkq::ResponseCommandFor(0x28C2) == 0x28C3,
+         "cs_ger_buy_tag reply is 0x28C3");
+  expect(pkq::ResponseCommandFor(0x28C4) == 0x28C5,
+         "cs_ger_set_tag reply is 0x28C5");
+  expect(pkq::ResponseCommandFor(0x28C6) == 0x28C7,
+         "cs_ger_change_tag reply is 0x28C7");
+  expect(pkq::ResponseCommandFor(0x28CF) == 0x28D0,
+         "cs_ger_saved_tag reply is 0x28D0");
   expect(pkq::ResponseCommandFor(0x5B69) == 0x5B6B, "cs_rate_info reply is 0x5B6B");
   expect(pkq::ResponseCommandFor(0x5B6C) == 0x5B6F, "cs_rate_class reply is 0x5B6F");
   expect(pkq::ResponseCommandFor(0x5B70) == 0x5B71, "cs_rate_search reply is 0x5B71");
