@@ -421,6 +421,9 @@ CMD_GER_SECOND_TRANSMIGRATION = 0x28FC
 CMD_GER_BATCH_UPRANK = 0x28FA
 # 闪光升阶 (M18): 0x35E9 -> 0x35EA {u8 status, [u64 gerUID] on status 1}.
 CMD_GER_PINKGER_UP_RANK = 0x35E9
+# 闪光分支升阶 (M18): 0x35FD -> 0x35FE {u8 status, [u64 oldUID, u64 newUID]}.
+CMD_GER_PINKGER_BRANCH_UP_RANK = 0x35FD
+SC_GER_PINKGER_BRANCH_UP_RANK = 0x35FE
 # 小百变怪换体 (M18): 0x47E7 -> 0x47E8 {u8 status}.
 CMD_GER2_EXCHANGE = 0x47E7
 # 水晶 (M18): info 0x533A -> 0x533B, uplevel 0x5335 -> 0x5336, uprank
@@ -8252,6 +8255,33 @@ def run(port: int, account: str) -> bool:
             (SC_SOUL_EQUIP_EXTRA_Z_ATTR, 0, 0, [], True),
         ],
         f"responses={soul_extra_bad}")
+
+    # 26i. 闪光分支升阶 (M18): cs_pinkger_branch_up_rank 0x35fd -> 0x35fe
+    # {u8 status, [u64 oldUID, u64 newUID] on success}. The fresh starter is
+    # a normal 5020 spirit, so the slice exercises reject/malformed branches;
+    # persistence_check.py phase 130 covers evolution_more targets, the new
+    # uid/type/star replacement, consumed cost/food and formation/equip sync.
+    branch_up_bad = []
+    for payload in (
+        struct.pack(">QHH", ger_uid, 37250, 0),
+        struct.pack(">QHH", 9999, 37250, 0),
+        struct.pack(">QHH", ger_uid, 0, 0),
+        struct.pack(">QHH", 37010, 37250, 0),
+        struct.pack(">QHH", ger_uid, 37250, 65),
+        struct.pack(">QHH", ger_uid, 37250, 1),
+        struct.pack(">QH", ger_uid, 37250),
+        struct.pack(">Q", ger_uid),
+        b"",
+    ):
+        reply = client.call(CMD_GER_PINKGER_BRANCH_UP_RANK, payload)
+        rr = Reader(reply.payload)
+        branch_up_bad.append(
+            (reply.cmd, rr.u8(), rr.pos == len(rr.data)))
+    failures += not step(
+        "cs_pinkger_branch_up_rank 0x35fd/0x35fe rejects non-super targets, "
+        "invalid branches and truncated/oversized payloads with status 2",
+        branch_up_bad == [(SC_GER_PINKGER_BRANCH_UP_RANK, 2, True)] * 9,
+        f"responses={branch_up_bad}")
 
     # 27. 宝典 (M20, PM_GerHandBookManager). The window is client-side: its eight
     # tabs are built from xml/ger_handbook by initConfig @0x13cdf94, so 0x5AA3 only

@@ -394,7 +394,8 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   spconst7003 扣 30,000,000+2 体、20701 q25→26 spconst7001 扣
   48,000,000+4 体、SIGKILL 后保留与空料重放拒绝）；schema 仍 v75，无新表。
 - 已由后续切片完成：`0x35E9 cs_pinkger_up_rank`（§4.7）、`0x47E7 cs_ger2_exchange`
-  （§4.8）；仍待办：`0x35FD cs_pinkger_branch_up_rank` 与 `superger_rank` 神格/转生链。
+  （§4.8）与 `0x35FD cs_pinkger_branch_up_rank`（§4.11）；仍待办：
+  `superger_rank` 神格/转生链。
 
 ---
 
@@ -419,8 +420,8 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   消耗与推送、余 20047×10、SIGKILL 后保留、重放双目标回 2）；schema 仍 v75，
   无新表。
 - 已由后续切片完成：`0x35E9 cs_pinkger_up_rank`（§4.7）、`0x47E7 cs_ger2_exchange`
-  （§4.8）；仍待办：`0x35FD cs_pinkger_branch_up_rank`、`superger_rank` 神格链与
-  `ger_rank` 普通升阶链的剩余命令。
+  （§4.8）、`0x35FD cs_pinkger_branch_up_rank`（§4.11）；仍待办：
+  `superger_rank` 神格链与 `ger_rank` 普通升阶链的剩余命令。
 
 ---
 
@@ -452,8 +453,8 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   保留、补足后 7010 q6→q8 余 700 砂与闪光目标 27010 q5→q6 扣 700 砂至
   4,718,767 金币、再次 SIGKILL 保留与重放删料回 2）；schema 仍 v75，无新表。
 - 已由后续切片完成：`0x35E9 cs_pinkger_up_rank`（§4.7）、`0x47E7 cs_ger2_exchange`
-  （§4.8）；仍待办：`0x35FD cs_pinkger_branch_up_rank`、`superger_rank` 神格链与
-  `ger_rank` 普通升阶链的剩余命令。
+  （§4.8）、`0x35FD cs_pinkger_branch_up_rank`（§4.11）；仍待办：
+  `superger_rank` 神格链与 `ger_rank` 普通升阶链的剩余命令。
 
 ---
 
@@ -491,10 +492,10 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   37010 本体并落 v75；SIGKILL 保留与缺金缺料重放拒绝；32106 不足拒绝不扣；
   分支树 37230 q6→q7 接受 37230 q2 + 37250 q5 两本体；最终 SIGKILL 保留）；
   schema 仍 v75，无新表。
-- 已由后续切片完成：`0x47E7 cs_ger2_exchange`（§4.8）、水晶链（§4.9）与灵源装备额外属性
-  `0x60ED cs_soulEquip_extra_z_attr`（§4.10）；仍待办：
-  `0x35FD cs_pinkger_branch_up_rank`、`ger_rank` 普通升阶链与 `Proto_soulEquip`
-  融合/洗练/重铸/萃取链的剩余命令。
+- 已由后续切片完成：`0x47E7 cs_ger2_exchange`（§4.8）、水晶链（§4.9）、灵源装备额外属性
+  `0x60ED cs_soulEquip_extra_z_attr`（§4.10）与闪光分支升阶
+  `0x35FD cs_pinkger_branch_up_rank`（§4.11）；仍待办：`ger_rank` 普通升阶链与
+  `Proto_soulEquip` 融合/洗练/重铸/萃取链的剩余命令。
 
 ---
 
@@ -589,6 +590,44 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 
 ---
 
+## 4.11 闪光分支升阶 `cs_pinkger_branch_up_rank` 0x35FD → 0x35FE（M54 A2 切片 8）
+
+- 协议：`TK_GerManager::cs_pinkger_branch_up_rank` 写
+  `{u64 gerUID, u16 branchTypeID, u16 foodCount, foodCount×u64 foodUID}`，
+  期望应答 `sc_pinkger_branch_up_rank 0x35FE`；成功为
+  `{u8 status=1, u64 oldUID, u64 newUID}`，失败仅 `{u8 status=2}`。
+  客户端在成功分支上对第二个 u64 查队伍位置并清装备、对第一个 u64 清副官。
+- 配表与分支规则：`Catalog::IsSuperGerRankBranchUpTarget(source_type, quality,
+  branch_type)` 直接在 `evolution_more` 的外层键 `gerTypeID1` 中查
+  `gerTypeID2` 并比较其 `rank == target->star`；`evolution_more` 两行为
+  `37230→37230 rank6`（自分支）与 `37230→37250 rank6`，正好对应
+  `PM_NodeGerRankUpInfo::refresh` 按当前品质枚举分支卡片的列表。`branch` 目标
+  主表须存在且 `sub_star != 0`。目标在 `homeland.monster_uid` 或
+  `home_cirrus[*].ger_id` 时拒绝（主阵允许，因为替换后保留槽位）。
+- 成本与食物：沿用 `xml/superger_rank` 目标 `(type, star)` 行，`rewardtype 1` 的
+  金币 `20007` 与道具栈数量合计，`rewardtype 2` 总数等于 `foodCount`；食物须
+  非 0/非目标/不重复/不在主阵、非幻影、`level < 601`、逐槽 `food->star >=
+  reward.rank`，并按 `IsSuperGerRankBranchType/IsSuperGerRankTreeFood` 双向判定
+  同树。目标与食物校验失败、金币/道具不足、畸形或截断包均只回 `{u8 2}` 且不改
+  状态。
+- 状态变更：扣金币、消耗道具栈、删旧目标与全部食物，复制旧目标的等级/经验/
+  资质/觉醒/巨化等字段生成新 uid 的 `type_id=branchTypeID`、`star=old+1` 精灵。
+  `Repository::SaveRoleReplacingGer` 在 `SaveRole` 同一事务内于 `SaveGers` 分配新
+  rowid 后，把 `role.formation`、`role.mirage_team`、`role.medals` 与
+  `role.ger_crystals` 中旧 uid 全部迁到新 uid，并删除旧目标装备记录
+  （`role.equips`，equips_dirty）；保存失败前整份 `Role` 快照回滚。
+- 推送与持久化：成功 pre-push 新精灵 `0x28EA`、队伍 `0x28AC`（清装备时再
+  `0x2984`），回包后推货币 `0x277D/0x277F`、消耗道具数 `0x2976`/`0x297b`、旧目标
+  与食物逐只 `0x28BE` 及战力任务；无 schema 改动（仍 v77）。
+- 校验：`vertical_slice.py` 步骤 26i（9 条非法/畸形拒绝）；`persistence_check.py`
+  phase 130 六条（11 类非法目标/分支/食物与 5 类畸形包拒绝不改状态；37230 q6→
+  37250 q7 新 uid 扣 40,000,000 金币+3200×32106+两本体、保留 level37/exp12345、
+  主阵槽位与晶体迁移、装备清除并落库；SIGKILL 保留与重放拒绝；自分支 37230
+  q6→37230 q7 再分配新 uid；金币不足 20,000,000 拒绝不扣；再次 SIGKILL 保留两
+  结果）。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。
@@ -609,9 +648,9 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
    同时 `GerData::copyData` 的 `speed(+0x180)` 字段改用 table 的 type 27（不再恒 0）。
    `vertical_slice` 的第 5 步改成读真实帧（校验 12=100 / 15=15 / 27=38、70/70 字节
    消费），第 12 步（升级药）改从 `cs_ger_info` 读升级前后等级/经验。
-7. **转生/阶位链**：二转升星、二转换体、批量升星、闪光升阶、小百变怪换体、水晶链
-   与灵源装备额外属性已落地（§4.4–§4.10）；`0x35FD` 闪光分支升阶与
-   `Proto_soulEquip` 融合/洗练/重铸/萃取链仍需逐个取证。
+7. **转生/阶位链**：二转升星、二转换体、批量升星、闪光升阶、小百变怪换体、水晶链、
+   灵源装备额外属性与闪光分支升阶已落地（§4.4–§4.11）；`Proto_soulEquip` 融合/
+   洗练/重铸/萃取链仍需逐个取证。
 
 ---
 

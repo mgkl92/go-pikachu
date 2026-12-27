@@ -639,6 +639,8 @@ int SelfTest() {
          "cs_ger_batch_uprank 0x28fa answers 0x28fb");
   expect(pkq::ResponseCommandFor(0x35E9) == 0x35EA,
          "cs_pinkger_up_rank 0x35e9 answers 0x35ea");
+  expect(pkq::ResponseCommandFor(0x35FD) == 0x35FE,
+         "cs_pinkger_branch_up_rank 0x35fd answers 0x35fe");
   expect(pkq::ResponseCommandFor(0x47E7) == 0x47E8,
          "cs_ger2_exchange 0x47e7 answers 0x47e8");
   expect(pkq::ResponseCommandFor(0x533A) == 0x533B,

@@ -3544,6 +3544,17 @@ bool Repository::SaveItems(const Role& role) {
 }
 
 bool Repository::SaveRole(Role& role) {
+  return SaveRoleImpl(role, 0, 0);
+}
+
+bool Repository::SaveRoleReplacingGer(Role& role, int64_t old_ger_id,
+                                      size_t new_ger_index) {
+  if (old_ger_id == 0 || new_ger_index >= role.gers.size()) return false;
+  return SaveRoleImpl(role, old_ger_id, new_ger_index);
+}
+
+bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
+                              size_t replacement_index) {
   if (!Exec("BEGIN")) return false;
   Statement stmt(db_,
                  "UPDATE role SET level=?1,exp=?2,gold=?3,diamond=?4,energy=?5,"
@@ -3589,6 +3600,66 @@ bool Repository::SaveRole(Role& role) {
   stmt.BindInt64(32, role.id);
   const bool row_ok = sqlite3_step(stmt.stmt) == SQLITE_DONE;
   const bool gers_ok = SaveGers(role);
+  if (gers_ok && replaced_ger_id != 0 &&
+      replacement_index < role.gers.size()) {
+    const int64_t new_ger_id = role.gers[replacement_index].id;
+    if (new_ger_id <= 0) {
+      Exec("ROLLBACK");
+      return false;
+    }
+    bool formation_changed = false;
+    for (int64_t& slot : role.formation) {
+      if (slot == replaced_ger_id) {
+        slot = new_ger_id;
+        formation_changed = true;
+      }
+    }
+    if (formation_changed) role.formation_dirty = true;
+    bool mirage_changed = false;
+    for (int64_t& slot : role.mirage_team) {
+      if (slot == replaced_ger_id) {
+        slot = new_ger_id;
+        mirage_changed = true;
+      }
+    }
+    if (mirage_changed) role.mirage_team_dirty = true;
+    bool equips_changed = false;
+    for (auto it = role.equips.begin(); it != role.equips.end();) {
+      if (it->second.ger_id == static_cast<uint64_t>(replaced_ger_id)) {
+        it = role.equips.erase(it);
+        equips_changed = true;
+      } else {
+        ++it;
+      }
+    }
+    if (equips_changed) role.equips_dirty = true;
+    bool medals_changed = false;
+    for (Medal& medal : role.medals) {
+      if (medal.ger_id == replaced_ger_id) {
+        medal.ger_id = new_ger_id;
+        medals_changed = true;
+      }
+    }
+    if (medals_changed) role.medals_dirty = true;
+    bool crystals_changed = false;
+    std::vector<std::pair<std::pair<int64_t, uint8_t>, GerCrystalState>>
+        moved_crystals;
+    for (auto it = role.ger_crystals.begin();
+         it != role.ger_crystals.end();) {
+      if (it->first.first != replaced_ger_id) {
+        ++it;
+        continue;
+      }
+      moved_crystals.emplace_back(
+          std::make_pair(new_ger_id, it->first.second), it->second);
+      it = role.ger_crystals.erase(it);
+      crystals_changed = true;
+    }
+    for (auto& entry : moved_crystals) {
+      role.ger_crystals[entry.first] = entry.second;
+    }
+    if (crystals_changed) role.ger_crystals_dirty = true;
+  }
   const bool ger_crystals_ok = SaveGerCrystals(role);
   const bool formation_ok = SaveFormation(role);
   const bool mirage_ok = SaveMirageTeam(role);

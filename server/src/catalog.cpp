@@ -4267,6 +4267,16 @@ bool Catalog::IsSuperGerRankTreeFood(uint16_t family_type, uint8_t quality,
   return quality <= branch_it->second;
 }
 
+bool Catalog::IsSuperGerRankBranchUpTarget(
+    uint16_t source_type, uint8_t quality, uint16_t branch_type) const {
+  if (source_type == 0 || branch_type == 0) return false;
+  const auto tree_it = super_ger_rank_trees_.find(source_type);
+  if (tree_it == super_ger_rank_trees_.end()) return false;
+  const auto branch_it = tree_it->second.find(branch_type);
+  return branch_it != tree_it->second.end() &&
+         branch_it->second == quality;
+}
+
 bool Catalog::IsSuperGerExchangeTarget(uint16_t ger_type_id,
                                        uint8_t quality) const {
   if (ger_type_id == 0 || ger_type_id == 37350) return false;

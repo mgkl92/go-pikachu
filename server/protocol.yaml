@@ -10195,7 +10195,7 @@ commands:
   - name: cs_pinkger_branch_up_rank
     owner: TK_GerManager
     cmd: 0x35fd
-    request_params: ['unsigned long', 'unsigned short']
+    request_params: ['unsigned long', 'unsigned short', 'unsigned short', 'unsigned long']
     response_fields: ['ReadUINT8', 'ReadUINT64', 'ReadUINT64']
 
 

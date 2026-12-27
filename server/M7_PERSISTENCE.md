@@ -83,7 +83,7 @@
 | `role`.**daily_reward_claimed_day / daily_reward_generic_id / daily_reward_title_mask** (v69) | 上次 type2 领取的本地 YYYYMMDD、上次领取的 `reward_daily` 行号（0/1..90，30→31、90→31 循环）与 `reward_title` 0..9 领取位图；默认 0 | M41 切片 24 `cs_daily_draw 0x2AFD`（type 1 title / type 2 daily）成功后置字段 + `daily_reward_dirty` 并 `SaveRole`；`LoadRoleBy*` 读回；`cs_daily_get_list 0x2AF9` 只读推导下一条/已领；v68→v69 条件 ADD COLUMN（检查 `PRAGMA table_info(role)`，兼容 v36 回拨 fixture） | 阶段 110 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（至 phase 129，**494 条断言**，含
+验收脚本：`python3 tools/persistence_check.py`（至 phase 130，**500 条断言**，含
 v60→v61 `role_homeboss`、v61→v62 `item_level`、v62→v63 `item_enchant`、
 v63→v64 `item_up_star`、v64→v65 `item_rank`、v65→v66 `item_legend`、
 v66→v67 `item_exp`、v67→v68 `item_rank_over_tim`、v68→v69 `role.daily_reward_*`、v69→v70 `item_z_attr`/`item_z_refine`、v70→v71 `item_formation_attr`/`item_formation_refine`、v71→v72 `ger.enormous_*`、v72→v73 `item_alpha_diamond`、v73→v74 `item_alpha_rank`、v74→v75 `item_alpha_soul`、v75→v76 `ger_crystal`、v76→v77 `item_soul_attr` 迁移，M41 单次/一键/精灵一键/
@@ -189,6 +189,13 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > `item_soul_attr` 表，新增 phase 129 四条（Type 115..118 装备在背包/装备记录输出词条；
 > 111/112 槽聚合词条排除背包/121 槽；未知/非法/畸形请求无推送无 DB 改；SIGKILL 保留；
 > 回拨 v76 删表启动自动重建空表且物品/装备保留），断言共 **494 条**；schema v77。
+> M54 A2 切片 8 的 `0x35FD cs_pinkger_branch_up_rank` 无 schema 改动（仍 v77），
+> 新增 phase 130 六条：非法分支/食物/畸形请求不扣不删；37230 q6→37250 q7 新 uid
+> 保留等级/经验/觉醒并扣 40,000,000 金币、3200×32106 和两只食物，预推
+> `0x28EA`/`0x28AC`/`0x2984`，`SaveRoleReplacingGer` 在同一事务内迁移主阵槽、
+> 幻影/奖章/水晶引用并清旧装备；SIGKILL 保留新 uid 与主阵/晶体/空装备；自分支
+> 37230 q6→37230 q7 再分配新 uid；金币不足 20,000,000 拒绝不扣；再次 SIGKILL
+> 保留两分支结果且重放已删旧目标/食物拒绝，断言共 **500 条**；schema v77。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

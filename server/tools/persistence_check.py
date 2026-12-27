@@ -626,6 +626,8 @@ CMD_GER_BATCH_UPRANK = 0x28FA
 SC_GER_BATCH_UPRANK = 0x28FB
 CMD_GER_PINKGER_UP_RANK = 0x35E9
 SC_GER_PINKGER_UP_RANK = 0x35EA
+CMD_GER_PINKGER_BRANCH_UP_RANK = 0x35FD
+SC_GER_PINKGER_BRANCH_UP_RANK = 0x35FE
 CMD_GER2_EXCHANGE = 0x47E7
 SC_GER2_EXCHANGE = 0x47E8
 CMD_GER_CRYSTAL_INFO = 0x533A
@@ -19170,6 +19172,483 @@ def main() -> int:
             f"equips={ae129_mig_equips} extra={ae129_mig_extra} "
             f"bag={ {k: ae129_mig_bag.get(k) for k in ae129_want_attrs} }")
         ae129_mig.close()
+
+        print("\nPhase 130: 闪光分支升阶 (0x35FD -> 0x35FE, schema v77)")
+        ae130_acct = "ae130_" + str(args.port)
+        ae130 = login(args.port, ae130_acct)
+        ae130_role = role_snapshot(ae130)["uid"]
+        ae130.close()
+        server.stop()
+
+        con = sqlite3.connect(args.db)
+        ae130_starter = con.execute(
+            "SELECT id FROM ger WHERE role_id=? ORDER BY id LIMIT 1",
+            (ae130_role,)).fetchone()[0]
+        con.execute("UPDATE role SET gold=? WHERE id=?",
+                    (100_000_000, ae130_role))
+        con.execute(
+            "INSERT INTO item(role_id,item_id,count) VALUES(?,?,?) "
+            "ON CONFLICT(role_id,item_id) DO UPDATE SET count=excluded.count",
+            (ae130_role, 32106, 8000))
+
+        def ae130_add(ger_type, star, level=1, exp=0):
+            cur = con.execute(
+                "INSERT INTO ger(role_id,type_id,star,level,exp) "
+                "VALUES(?,?,?,?,?)",
+                (ae130_role, ger_type, star, level, exp))
+            return cur.lastrowid
+
+        ae130_target_a = ae130_add(37230, 6, 37, 12345)
+        ae130_target_b = ae130_add(37230, 6, 50, 777)
+        ae130_target_c = ae130_add(37230, 6, 1, 0)
+        ae130_bad_src = ae130_add(37250, 6, 1, 0)
+        ae130_low_src = ae130_add(37230, 5, 1, 0)
+        ae130_f_a1 = ae130_add(37230, 2)
+        ae130_f_a2 = ae130_add(37250, 5)
+        ae130_f_b1 = ae130_add(37230, 3)
+        ae130_f_b2 = ae130_add(37250, 4)
+        ae130_f_c1 = ae130_add(37230, 2)
+        ae130_f_c2 = ae130_add(37250, 5)
+        ae130_f_wrong = ae130_add(37010, 5)
+        ae130_f_high = ae130_add(37230, 0, 601)
+        con.execute(
+            "INSERT OR REPLACE INTO role_formation(role_id,pos,ger_id) "
+            "VALUES(?,?,?)",
+            (ae130_role, 2, ae130_target_a))
+        con.execute(
+            "INSERT INTO item(role_id,item_id,count) VALUES(?,?,1) "
+            "ON CONFLICT(role_id,item_id) DO UPDATE SET count=1",
+            (ae130_role, 7124))
+        con.execute(
+            "INSERT INTO item_equip(role_id,item_id,ger_id,pos) "
+            "VALUES(?,?,?,?)",
+            (ae130_role, 7124, ae130_target_a, 1))
+        con.execute(
+            "INSERT INTO ger_crystal(role_id,ger_id,crystal_type,crystal_rank,"
+            "crystal_level,level_exp,rank_exp) VALUES(?,?,?,?,?,0,0)",
+            (ae130_role, ae130_target_a, 1, 2, 3))
+        con.commit()
+        con.close()
+
+        server.start()
+        ae130 = login(args.port, ae130_acct)
+        drain_pushes(ae130)
+
+        def ae130_send(cli, target, branch, foods):
+            payload = struct.pack(">QHH", target, branch, len(foods)) + b"".join(
+                struct.pack(">Q", uid) for uid in foods)
+            reply = cli.call(CMD_GER_PINKGER_BRANCH_UP_RANK, payload)
+            r = Reader(reply.payload)
+            status = r.u8()
+            old_uid = new_uid = None
+            if status == 1:
+                old_uid = r.u64()
+                new_uid = r.u64()
+            return (reply.cmd, status, old_uid, new_uid,
+                    r.pos == len(r.data))
+
+        def ae130_deletes(cli):
+            cli.call(CMD_VERSION)
+            out = []
+            for push in cli.pushes:
+                if push.cmd != 0x28BE:
+                    continue
+                r = Reader(push.payload)
+                for _ in range(r.u16()):
+                    out.append(r.u64())
+                assert r.pos == len(r.data)
+            return out
+
+        def ae130_adds(cli):
+            cli.call(CMD_VERSION)
+            out = []
+            for push in cli.pushes:
+                if push.cmd != 0x28EA:
+                    continue
+                r = Reader(push.payload)
+                for _ in range(r.u16()):
+                    out.append(read_ger_record(r))
+                assert r.pos == len(r.data)
+            return out
+
+        ae130_bag0 = dict(bag_items(ae130))
+        ae130_gold0 = read_gold(ae130)
+        ae130_bad_cases = [
+            (ae130_target_a, 37010, [ae130_f_a1, ae130_f_a2]),
+            (ae130_target_a, 37250, []),
+            (ae130_target_a, 37250, [ae130_f_a1]),
+            (ae130_target_a, 37250, [ae130_f_a1, ae130_f_a1]),
+            (ae130_target_a, 37250, [ae130_f_a1, ae130_target_a]),
+            (ae130_target_a, 37250, [ae130_f_a1, ae130_f_wrong]),
+            (ae130_target_a, 37250, [ae130_f_a1, ae130_f_high]),
+            (ae130_low_src, 37250, []),
+            (ae130_bad_src, 37250, []),
+            (ae130_starter, 37250, []),
+            (9999, 37250, []),
+        ]
+        ae130_rejects = [
+            ae130_send(ae130, target, branch, foods)
+            for target, branch, foods in ae130_bad_cases
+        ]
+        ae130_raw_rejects = []
+        for payload in (
+            b"",
+            struct.pack(">Q", ae130_target_a),
+            struct.pack(">QH", ae130_target_a, 37250),
+            struct.pack(">QHH", ae130_target_a, 37250, 65),
+            struct.pack(">QHH", ae130_target_a, 37250, 1),
+        ):
+            reply = ae130.call(CMD_GER_PINKGER_BRANCH_UP_RANK, payload)
+            r = Reader(reply.payload)
+            ae130_raw_rejects.append(
+                (reply.cmd, r.u8(), r.pos == len(r.data)))
+        ae130_rej_upd = item_counts(ae130)
+        ae130_rej_del_item = item_deletes(ae130)
+        ae130_rej_del_ger = ae130_deletes(ae130)
+        ae130_rej_gold = read_gold(ae130)
+        ae130_rej_recs = {
+            g["ger_id"]: (g["type_id"], g["star"], g["level"], g["exp"])
+            for g in ger_records(ae130)}
+        ae130_rej_bag = dict(bag_items(ae130))
+        drain_pushes(ae130)
+        con = sqlite3.connect(args.db)
+        ae130_rej_form = con.execute(
+            "SELECT ger_id FROM role_formation WHERE role_id=? AND pos=2",
+            (ae130_role,)).fetchone()[0]
+        ae130_rej_equip = con.execute(
+            "SELECT item_id,ger_id,pos FROM item_equip WHERE role_id=? "
+            "AND item_id=7124", (ae130_role,)).fetchall()
+        ae130_rej_crystal = con.execute(
+            "SELECT ger_id,crystal_type,crystal_rank,crystal_level "
+            "FROM ger_crystal WHERE role_id=? ORDER BY ger_id",
+            (ae130_role,)).fetchall()
+        con.close()
+        failures += not step(
+            "0x35fd/0x35fe rejects non-evolution_more branches, wrong/duplicate/"
+            "self/level-601 food and malformed payloads without spend or DB change",
+            ae130_rejects
+            == [(SC_GER_PINKGER_BRANCH_UP_RANK, 2, None, None, True)]
+            * len(ae130_bad_cases)
+            and ae130_raw_rejects
+            == [(SC_GER_PINKGER_BRANCH_UP_RANK, 2, True)] * 5
+            and ae130_rej_upd == {}
+            and ae130_rej_del_item == []
+            and ae130_rej_del_ger == []
+            and ae130_rej_gold == 100_000_000
+            and ae130_rej_recs[ae130_target_a]
+            == (37230, 6, 37, 12345)
+            and ae130_rej_recs[ae130_target_b]
+            == (37230, 6, 50, 777)
+            and ae130_rej_recs[ae130_f_a1] == (37230, 2, 1, 0)
+            and ae130_rej_recs[ae130_f_a2] == (37250, 5, 1, 0)
+            and ae130_rej_bag == ae130_bag0
+            and ae130_rej_form == ae130_target_a
+            and ae130_rej_equip
+            == [(7124, ae130_target_a, 1)]
+            and ae130_rej_crystal
+            == [(ae130_target_a, 1, 2, 3)],
+            f"rejects={ae130_rejects[:3]} raw={ae130_raw_rejects} "
+            f"upd={ae130_rej_upd} del={ae130_rej_del_item}/"
+            f"{ae130_rej_del_ger} gold={ae130_rej_gold} "
+            f"form={ae130_rej_form} equip={ae130_rej_equip} "
+            f"crystal={ae130_rej_crystal}")
+
+        ae130_ok_a = ae130_send(
+            ae130, ae130_target_a, 37250, [ae130_f_a1, ae130_f_a2])
+        ae130_a_push_cmds = [push.cmd for push in ae130.pushes]
+        ae130_a_adds = ae130_adds(ae130)
+        ae130_a_upd = item_counts(ae130)
+        ae130_a_del_item = item_deletes(ae130)
+        ae130_a_del_ger = ae130_deletes(ae130)
+        ae130_a_gold = read_gold(ae130)
+        ae130_a_recs = {
+            g["ger_id"]: (g["type_id"], g["star"], g["level"], g["exp"])
+            for g in ger_records(ae130)}
+        ae130_a_bag = dict(bag_items(ae130))
+        drain_pushes(ae130)
+        ae130_new_a = ae130_ok_a[3]
+        con = sqlite3.connect(args.db)
+        ae130_a_old_db = con.execute(
+            "SELECT COUNT(*) FROM ger WHERE id=? AND role_id=?",
+            (ae130_target_a, ae130_role)).fetchone()[0]
+        ae130_a_new_db = con.execute(
+            "SELECT type_id,star,level,exp FROM ger WHERE id=? AND role_id=?",
+            (ae130_new_a, ae130_role)).fetchone()
+        ae130_a_form_db = con.execute(
+            "SELECT ger_id FROM role_formation WHERE role_id=? AND pos=2",
+            (ae130_role,)).fetchone()[0]
+        ae130_a_equip_db = con.execute(
+            "SELECT item_id,ger_id,pos FROM item_equip WHERE role_id=? "
+            "AND item_id IN (7124)", (ae130_role,)).fetchall()
+        ae130_a_crystal_db = con.execute(
+            "SELECT ger_id,crystal_type,crystal_rank,crystal_level "
+            "FROM ger_crystal WHERE role_id=? ORDER BY ger_id",
+            (ae130_role,)).fetchall()
+        ae130_a_gold_db = con.execute(
+            "SELECT gold FROM role WHERE id=?", (ae130_role,)).fetchone()[0]
+        ae130_a_item_db = con.execute(
+            "SELECT count FROM item WHERE role_id=? AND item_id=32106",
+            (ae130_role,)).fetchone()[0]
+        ae130_a_version_db = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        ae130_a_ok = (
+            ae130_ok_a
+            == (SC_GER_PINKGER_BRANCH_UP_RANK, 1, ae130_target_a,
+                ae130_new_a, True)
+            and ae130_new_a != ae130_target_a
+            and 0x28EA in ae130_a_push_cmds
+            and 0x28AC in ae130_a_push_cmds
+            and 0x2984 in ae130_a_push_cmds
+            and len(ae130_a_adds) == 1
+            and ae130_a_adds[0]["ger_id"] == ae130_new_a
+            and ae130_a_adds[0]["type_id"] == 37250
+            and ae130_a_adds[0]["star"] == 7
+            and ae130_a_adds[0]["level"] == 37
+            and ae130_a_adds[0]["exp"] == 12345
+            and ae130_a_upd == {32106: (0x2976, 4800)}
+            and ae130_a_del_item == []
+            and ae130_a_del_ger
+            == [ae130_f_a1, ae130_f_a2, ae130_target_a]
+            and ae130_a_gold == 60_000_000
+            and ae130_target_a not in ae130_a_recs
+            and ae130_f_a1 not in ae130_a_recs
+            and ae130_f_a2 not in ae130_a_recs
+            and ae130_a_recs[ae130_new_a] == (37250, 7, 37, 12345)
+            and ae130_a_bag.get(32106) == 4800
+            and ae130_a_bag.get(7124) == 1
+            and ae130_a_old_db == 0
+            and ae130_a_new_db == (37250, 7, 37, 12345)
+            and ae130_a_form_db == ae130_new_a
+            and ae130_a_equip_db == []
+            and ae130_a_crystal_db == [(ae130_new_a, 1, 2, 3)]
+            and ae130_a_gold_db == 60_000_000
+            and ae130_a_item_db == 4800
+            and ae130_a_version_db == SCHEMA_VERSION
+        )
+        failures += not step(
+            "0x35fe success branches 37230 q6->37250 q7 with a fresh uid, "
+            "consumes 40000000 gold + 3200x32106 + two foods, moves the "
+            "formation slot/crystals and clears the old spirit's equipment",
+            ae130_a_ok,
+            f"reply={ae130_ok_a} cmds={ae130_a_push_cmds} "
+            f"adds={ae130_a_adds} upd={ae130_a_upd} "
+            f"del={ae130_a_del_item}/{ae130_a_del_ger} gold={ae130_a_gold} "
+            f"db=({ae130_a_old_db},{ae130_a_new_db},{ae130_a_form_db},"
+            f"{ae130_a_equip_db},{ae130_a_crystal_db},{ae130_a_gold_db},"
+            f"{ae130_a_item_db},{ae130_a_version_db})")
+
+        ae130.close()
+        server.kill()
+        server.start()
+        ae130 = login(args.port, ae130_acct)
+        drain_pushes(ae130)
+        ae130_reload_recs = {
+            g["ger_id"]: (g["type_id"], g["star"], g["level"], g["exp"])
+            for g in ger_records(ae130)}
+        ae130_reload_gold = read_gold(ae130)
+        ae130_reload_bag = dict(bag_items(ae130))
+        ae130_reload_replay_a = ae130_send(
+            ae130, ae130_target_a, 37250, [ae130_f_a1, ae130_f_a2])
+        ae130_reload_replay_new = ae130_send(
+            ae130, ae130_new_a, 37250, [ae130_f_b1, ae130_f_b2])
+        ae130_reload_upd = item_counts(ae130)
+        ae130_reload_del_item = item_deletes(ae130)
+        ae130_reload_del_ger = ae130_deletes(ae130)
+        ae130_reload_gold_after = read_gold(ae130)
+        drain_pushes(ae130)
+        con = sqlite3.connect(args.db)
+        ae130_reload_form_db = con.execute(
+            "SELECT ger_id FROM role_formation WHERE role_id=? AND pos=2",
+            (ae130_role,)).fetchone()[0]
+        ae130_reload_equip_db = con.execute(
+            "SELECT item_id,ger_id,pos FROM item_equip WHERE role_id=? "
+            "AND item_id=7124", (ae130_role,)).fetchall()
+        ae130_reload_crystal_db = con.execute(
+            "SELECT ger_id,crystal_type,crystal_rank,crystal_level "
+            "FROM ger_crystal WHERE role_id=? ORDER BY ger_id",
+            (ae130_role,)).fetchall()
+        ae130_reload_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "SIGKILL reload retains the new 37250 q7 uid, moved formation/"
+            "crystal, cleared equipment and 60000000 gold; old/new replays "
+            "reject without spend",
+            ae130_reload_recs.get(ae130_new_a) == (37250, 7, 37, 12345)
+            and ae130_target_a not in ae130_reload_recs
+            and ae130_f_a1 not in ae130_reload_recs
+            and ae130_f_a2 not in ae130_reload_recs
+            and ae130_reload_gold == 60_000_000
+            and ae130_reload_bag.get(32106) == 4800
+            and ae130_reload_bag.get(7124) == 1
+            and ae130_reload_replay_a
+            == (SC_GER_PINKGER_BRANCH_UP_RANK, 2, None, None, True)
+            and ae130_reload_replay_new
+            == (SC_GER_PINKGER_BRANCH_UP_RANK, 2, None, None, True)
+            and ae130_reload_upd == {}
+            and ae130_reload_del_item == []
+            and ae130_reload_del_ger == []
+            and ae130_reload_gold_after == 60_000_000
+            and ae130_reload_form_db == ae130_new_a
+            and ae130_reload_equip_db == []
+            and ae130_reload_crystal_db == [(ae130_new_a, 1, 2, 3)]
+            and ae130_reload_version == SCHEMA_VERSION,
+            f"recs={ae130_reload_recs.get(ae130_new_a)} "
+            f"old_present={ae130_target_a in ae130_reload_recs} "
+            f"gold={ae130_reload_gold}->{ae130_reload_gold_after} "
+            f"bag={ae130_reload_bag.get(32106)}/{ae130_reload_bag.get(7124)} "
+            f"replays={ae130_reload_replay_a}/{ae130_reload_replay_new} "
+            f"upd={ae130_reload_upd} del={ae130_reload_del_item}/"
+            f"{ae130_reload_del_ger} form={ae130_reload_form_db} "
+            f"equip={ae130_reload_equip_db} crystal={ae130_reload_crystal_db} "
+            f"v={ae130_reload_version}")
+
+        ae130_ok_b = ae130_send(
+            ae130, ae130_target_b, 37230, [ae130_f_b1, ae130_f_b2])
+        ae130_b_adds = ae130_adds(ae130)
+        ae130_b_upd = item_counts(ae130)
+        ae130_b_del_item = item_deletes(ae130)
+        ae130_b_del_ger = ae130_deletes(ae130)
+        ae130_b_gold = read_gold(ae130)
+        ae130_b_recs = {
+            g["ger_id"]: (g["type_id"], g["star"], g["level"], g["exp"])
+            for g in ger_records(ae130)}
+        drain_pushes(ae130)
+        ae130_new_b = ae130_ok_b[3]
+        con = sqlite3.connect(args.db)
+        ae130_b_old_db = con.execute(
+            "SELECT COUNT(*) FROM ger WHERE id=? AND role_id=?",
+            (ae130_target_b, ae130_role)).fetchone()[0]
+        ae130_b_new_db = con.execute(
+            "SELECT type_id,star,level,exp FROM ger WHERE id=? AND role_id=?",
+            (ae130_new_b, ae130_role)).fetchone()
+        ae130_b_gold_db = con.execute(
+            "SELECT gold FROM role WHERE id=?", (ae130_role,)).fetchone()[0]
+        ae130_b_item_db = con.execute(
+            "SELECT count FROM item WHERE role_id=? AND item_id=32106",
+            (ae130_role,)).fetchone()[0]
+        con.close()
+        ae130_b_ok = (
+            ae130_ok_b
+            == (SC_GER_PINKGER_BRANCH_UP_RANK, 1, ae130_target_b,
+                ae130_new_b, True)
+            and ae130_new_b not in (ae130_target_b, ae130_new_a)
+            and len(ae130_b_adds) == 1
+            and ae130_b_adds[0]["ger_id"] == ae130_new_b
+            and ae130_b_adds[0]["type_id"] == 37230
+            and ae130_b_adds[0]["star"] == 7
+            and ae130_b_adds[0]["level"] == 50
+            and ae130_b_adds[0]["exp"] == 777
+            and ae130_b_upd == {32106: (0x2976, 1600)}
+            and ae130_b_del_item == []
+            and ae130_b_del_ger
+            == [ae130_f_b1, ae130_f_b2, ae130_target_b]
+            and ae130_b_gold == 20_000_000
+            and ae130_target_b not in ae130_b_recs
+            and ae130_b_recs[ae130_new_b] == (37230, 7, 50, 777)
+            and ae130_b_old_db == 0
+            and ae130_b_new_db == (37230, 7, 50, 777)
+            and ae130_b_gold_db == 20_000_000
+            and ae130_b_item_db == 1600
+        )
+        failures += not step(
+            "0x35fe accepts the self evolution_more branch 37230 q6->37230 q7 "
+            "with another fresh uid and keeps type/level/exp",
+            ae130_b_ok,
+            f"reply={ae130_ok_b} adds={ae130_b_adds} upd={ae130_b_upd} "
+            f"del={ae130_b_del_item}/{ae130_b_del_ger} gold={ae130_b_gold} "
+            f"db=({ae130_b_old_db},{ae130_b_new_db},{ae130_b_gold_db},"
+            f"{ae130_b_item_db})")
+
+        ae130_gold_gate = ae130_send(
+            ae130, ae130_target_c, 37250, [ae130_f_c1, ae130_f_c2])
+        ae130_gold_gate_upd = item_counts(ae130)
+        ae130_gold_gate_del_item = item_deletes(ae130)
+        ae130_gold_gate_del_ger = ae130_deletes(ae130)
+        ae130_gold_gate_gold = read_gold(ae130)
+        ae130_gold_gate_recs = {
+            g["ger_id"]: (g["type_id"], g["star"], g["level"], g["exp"])
+            for g in ger_records(ae130)}
+        drain_pushes(ae130)
+        ae130_gold_gate_ok = (
+            ae130_gold_gate
+            == (SC_GER_PINKGER_BRANCH_UP_RANK, 2, None, None, True)
+            and ae130_gold_gate_upd == {}
+            and ae130_gold_gate_del_item == []
+            and ae130_gold_gate_del_ger == []
+            and ae130_gold_gate_gold == 20_000_000
+            and ae130_gold_gate_recs[ae130_target_c]
+            == (37230, 6, 1, 0)
+            and ae130_gold_gate_recs[ae130_f_c1] == (37230, 2, 1, 0)
+            and ae130_gold_gate_recs[ae130_f_c2] == (37250, 5, 1, 0)
+        )
+        failures += not step(
+            "0x35fd rejects a rank-6 branch when 20000000 gold is below the "
+            "40000000 cost without consuming foods or updating 32106",
+            ae130_gold_gate_ok,
+            f"reply={ae130_gold_gate} upd={ae130_gold_gate_upd} "
+            f"del={ae130_gold_gate_del_item}/{ae130_gold_gate_del_ger} "
+            f"gold={ae130_gold_gate_gold}")
+
+        ae130.close()
+        server.kill()
+        server.start()
+        ae130 = login(args.port, ae130_acct)
+        drain_pushes(ae130)
+        ae130_final_recs = {
+            g["ger_id"]: (g["type_id"], g["star"], g["level"], g["exp"])
+            for g in ger_records(ae130)}
+        ae130_final_replay_b = ae130_send(
+            ae130, ae130_target_b, 37230, [ae130_f_b1, ae130_f_b2])
+        ae130_final_upd = item_counts(ae130)
+        ae130_final_del_item = item_deletes(ae130)
+        ae130_final_del_ger = ae130_deletes(ae130)
+        ae130_final_gold = read_gold(ae130)
+        drain_pushes(ae130)
+        con = sqlite3.connect(args.db)
+        ae130_final_new_b = con.execute(
+            "SELECT type_id,star,level,exp FROM ger WHERE id=? AND role_id=?",
+            (ae130_new_b, ae130_role)).fetchone()
+        ae130_final_new_a = con.execute(
+            "SELECT type_id,star,level,exp FROM ger WHERE id=? AND role_id=?",
+            (ae130_new_a, ae130_role)).fetchone()
+        ae130_final_gold_db = con.execute(
+            "SELECT gold FROM role WHERE id=?", (ae130_role,)).fetchone()[0]
+        ae130_final_item_db = con.execute(
+            "SELECT count FROM item WHERE role_id=? AND item_id=32106",
+            (ae130_role,)).fetchone()[0]
+        ae130_final_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "SIGKILL reload retains both branch results (37250 q7, 37230 q7), "
+            "20000000 gold and 1600x32106; replaying the consumed self branch "
+            "rejects without spend",
+            ae130_final_recs.get(ae130_new_a)
+            == (37250, 7, 37, 12345)
+            and ae130_final_recs.get(ae130_new_b)
+            == (37230, 7, 50, 777)
+            and ae130_target_b not in ae130_final_recs
+            and ae130_final_new_a == (37250, 7, 37, 12345)
+            and ae130_final_new_b == (37230, 7, 50, 777)
+            and ae130_final_replay_b
+            == (SC_GER_PINKGER_BRANCH_UP_RANK, 2, None, None, True)
+            and ae130_final_upd == {}
+            and ae130_final_del_item == []
+            and ae130_final_del_ger == []
+            and ae130_final_gold == 20_000_000
+            and ae130_final_gold_db == 20_000_000
+            and ae130_final_item_db == 1600
+            and ae130_final_version == SCHEMA_VERSION,
+            f"recs={ae130_final_recs.get(ae130_new_b)}/"
+            f"{ae130_final_recs.get(ae130_new_a)} replay={ae130_final_replay_b} "
+            f"upd={ae130_final_upd} del={ae130_final_del_item}/"
+            f"{ae130_final_del_ger} gold={ae130_final_gold} "
+            f"db=({ae130_final_new_a},{ae130_final_new_b},"
+            f"{ae130_final_gold_db},{ae130_final_item_db},"
+            f"{ae130_final_version})")
+        ae130.close()
 
     finally:
         server.stop()

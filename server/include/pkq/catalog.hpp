@@ -1312,6 +1312,12 @@ class Catalog {
   [[nodiscard]] bool IsSuperGerRankTreeFood(uint16_t family_type,
                                              uint8_t quality,
                                              uint16_t food_type) const;
+  // 闪光分支升阶 (cs_pinkger_branch_up_rank 0x35fd): PM_NodeGerRankUpInfo::
+  // refresh lists every evolution_more row whose gerTypeID1 matches the
+  // target type and whose rank equals its current quality; the selected
+  // gerTypeID2 is the branch target (including a self row).
+  [[nodiscard]] bool IsSuperGerRankBranchUpTarget(
+      uint16_t source_type, uint8_t quality, uint16_t branch_type) const;
   // 小百变怪换体 (cs_ger2_exchange 0x47e7): the client's getSRGerListByRank
   // builds its choices from supergeneral rows with super_star == 1 (excluding
   // 37350). A branch target (evolution_more gerTypeID2) only appears once the

@@ -452,6 +452,16 @@ inline constexpr uint16_t kCmdGerPinkGerUpRank = 0x35E9;
 inline constexpr uint8_t kGerPinkGerUpRankOk = 1;
 inline constexpr uint8_t kGerPinkGerUpRankFailed = 2;
 
+// 闪光分支升阶 cs_pinkger_branch_up_rank (0x35fd): PM_NodeGerRankUpNewPanel
+// sends {u64 gerUID, u16 branchTypeID, u16 foodCount, foodCount x u64 foodUID}
+// after the evolution_more branch card is chosen. The target keeps the
+// superger_rank cost of its current (type, quality), is replaced by a new uid
+// of branchTypeID at star+1, and sc_pinkger_branch_up_rank (0x35fe) answers
+// {u8 status, u64 oldUID, u64 newUID} on success or {u8 status} otherwise.
+inline constexpr uint16_t kCmdGerPinkGerBranchUpRank = 0x35FD;
+inline constexpr uint8_t kGerPinkGerBranchUpRankOk = 1;
+inline constexpr uint8_t kGerPinkGerBranchUpRankFailed = 2;
+
 // 小百变怪换体 cs_ger2_exchange (0x47e7) is the SR exchange panel: the
 // request is {u64 gerUID, u32 targetGerTypeID}; sc_ger2_exchange (0x47e8)
 // is {u8 status} (1 success, anything else rejected). Only 小百变怪 (37350)
@@ -3729,6 +3739,8 @@ class World {
                                  SerBuffer* out);
   void OnGerBatchUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerPinkGerUpRank(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerPinkGerBranchUpRank(SessionState* session, SerBuffer* in,
+                                SerBuffer* out);
   void OnGer2Exchange(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerCrystalInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerCrystalUpLevel(SessionState* session, SerBuffer* in, SerBuffer* out);
@@ -3755,7 +3767,7 @@ class World {
   void WriteGerPosListPayload(const Role* role, SerBuffer* out);
   // Pushes sc_ger_pos_list after the team roster changes so the client clears
   // slots that pointed at removed spirits before redrawing the formation.
-  void PushGerPosList(SessionState* session);
+  void PushGerPosList(SessionState* session, bool pre_push = false);
   void OnGerDetail(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnAlphaGerBagList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnAlphaGerAttr(SessionState* session, SerBuffer* in, SerBuffer* out);

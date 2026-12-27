@@ -173,6 +173,12 @@ class Repository {
   bool CreateRole(Role* role);           // assigns id, persists role + gers + items
   bool SaveRole(Role& role);             // role row + gers + items in one transaction;
                                          // gers with id==0 are INSERTed and get rowids
+  // Atomic branch replacement (cs_pinkger_branch_up_rank 0x35fd): SaveRole
+  // plus, after SaveGers assigns the new rowid at new_ger_index, move every
+  // reference to old_ger_id (formation, mirage team, medals, ger crystals) to
+  // the new id and unequip the old spirit. Rolls back as one transaction.
+  bool SaveRoleReplacingGer(Role& role, int64_t old_ger_id,
+                            size_t new_ger_index);
 
   int64_t InsertBattle(int64_t role_id, uint32_t stage_id, uint64_t seed, bool win);
   // Writes one mail row for a role that may not be loaded (the mail payout
@@ -188,6 +194,8 @@ class Repository {
   bool SetUserVersion(int version);
   bool Migrate();
   std::optional<Role> LoadRoleWithQuery(const char* sql, int64_t key);
+  bool SaveRoleImpl(Role& role, int64_t replaced_ger_id,
+                    size_t replacement_index);
   bool SaveGers(Role& role);             // INSERTs gers with id==0 and assigns rowids
   bool SaveItems(const Role& role);
   bool SaveMedals(Role& role);           // upserts/deletes medal instances, same transaction
