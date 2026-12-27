@@ -80,7 +80,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 同 gestar 非闪光/神格/幻影 `sub_star=0`、品质 0、`level<=1`、非自身/重复/主阵，
 按所跨品质累加 `coin` 与 `itemcost` 扣 `role.gold`+20071 星之砂，快照回滚保存失败，
 成功目标 `star` 更新、删材料行并推货币/道具数量/逐只 `0x28be`/战力任务；
-见 `M18_GROWTH.md` §4.6）；切片 4 `0x35e9 cs_pinkger_up_rank`（`0x35e9 → 0x35ea`，无 schema 改动；解析 `xml/superger_rank` 的 270 条非空 `<gerrank gerid rank>` 行到 `GerSuperRankCostProto{rewards}`，并按 `(gerid<<8)|rank` 查询 `rewardtype 1` 金币 20007/道具栈与 `rewardtype 2` 同树闪光本体需求；解析 TSV `xml/ger_evolution/evolution_more` 两行到分支树阈值。请求 `{u64 gerUID,u16 foodCount,foodCount×u64 foodUID}`，成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 2}`；校验目标为 `sub_star!=0` 闪光精灵且有成本行、食物数等于 rewardtype 2 总数且不超过 64，食物非 0/自身/重复/主阵/幻影且 `level<601`、逐槽 `food->star >= reward.rank`、非分支树需同 `type_id` 而分支树按 `evolution_more` 同树阈值判定；金币与道具栈足够后消耗、目标 `star+1`、删食物行并整份 `Role` 快照回滚，成功推货币、消耗道具数、逐只 `0x28be` 与战力任务；见 `M18_GROWTH.md` §4.7）；切片 5 `0x47e7 cs_ger2_exchange`（`0x47e7 → 0x47e8`，无 schema 改动；新增 `Catalog::IsSuperGerExchangeTarget` 校验目标为 `supergeneral.super_star==1` 且非 37350，基础目标恒可、分支目标按 `evolution_more` 对源当前品质设阈值；请求 `{u64 gerUID,u32 targetType}`、成功仅 `{u8 1}` 失败仅 `{u8 2}`，源须本人主表 37350 且不在主阵/家园怪物/家园环绕物，原地改型保留星/级/经验并推 `0x28EA` 刷新；见 `M18_GROWTH.md` §4.8）；切片 6 `0x533a/0x5335/0x5337 cs_crystal_*`（`0x533a → 0x533b`、`0x5335 → 0x5336`、`0x5337 → 0x5338`，schema v76 新增幂等 `ger_crystal(role_id,ger_id,crystal_type,crystal_rank,crystal_level,level_exp,rank_exp)` 表并按 `GerCrystalState` 默认 rank1/level1 无行；解析 `xml/crystal` 12 类型×7 rank 到 `GerCrystalProto` 与 `GerProto.is_physics`，info 校验 `star>6` 且 `level>=200` 并按 11 槽前缀回 `{status,gerUID,physicsFlag,count,rows}`；uplevel 以金币购买 levelExp、公式按 `ExpSum/lmax` 计算并封顶；uprank 以物品 32024 按 `RankCost` 购买 rankExp 升至 7；三条整份 `Role` 快照回滚，成功持久化并推送货币/道具计数；见 `M18_GROWTH.md` §4.9）；切片 7 `0x60ed cs_soulEquip_extra_z_attr`（`0x60ed → 0x60ee`，schema v77 新增幂等 `item_soul_attr(role_id,item_id,slot,attr_type,attr_value)` 表并按六槽数组持久化 Type 115..118 灵源装备词条；解析 `xml/soulequip_book` 确认四类灵源装备及其 19 本词条书许可；请求 `{u64 targetID,u8 src}`、应答 `{u8 src,u64 targetID,u16 count,count×{u8 slot,u8 serverAttr,u32 value}}`，`src=1` 校验本人精灵或训练师 1000，`src=2` 走世界排行来源，聚合训练师 111..114 槽已装灵源装备词条并按服务端属性 id 求和，背包/非灵源槽不计入；未知/非法回显空行，畸形包回 `{0,0,0}`，只读不推库；见 `M18_GROWTH.md` §4.10）；切片 8 `0x35fd cs_pinkger_branch_up_rank`（`0x35fd → 0x35fe`，无 schema 改动；`Catalog::IsSuperGerRankBranchUpTarget` 按 `evolution_more` 的 `gerTypeID1` 精确匹配分支表与 `rank==target->star`，允许自分支与目标分支；请求 `{u64 gerUID,u16 branchTypeID,u16 foodCount,foodCount×u64 foodUID}`、成功回 `{u8 1,u64 oldUID,u64 newUID}` 失败仅 `{u8 2}`，沿用 `xml/superger_rank` 的 `rewardtype 1` 金币 20007/道具栈与 `rewardtype 2` 同树食物/数量/等级<601/非主阵/非重复规则，并拒绝家园守护或环绕物；成功扣齐后复制旧目标等级/经验等字段到新 uid 的 `star+1` 分支模板、删旧目标与食物，`Repository::SaveRoleReplacingGer` 在同一保存事务内把主阵/幻影/奖章/水晶引用迁到新 uid 并清旧装备，失败前整份 `Role` 快照回滚，成功后 pre-push `0x28EA`/`0x28AC`（清装备时再 `0x2984`）并推货币/道具数/逐只 `0x28BE`/战力任务；见 `M18_GROWTH.md` §4.11）。
+见 `M18_GROWTH.md` §4.6）；切片 4 `0x35e9 cs_pinkger_up_rank`（`0x35e9 → 0x35ea`，无 schema 改动；解析 `xml/superger_rank` 的 270 条非空 `<gerrank gerid rank>` 行到 `GerSuperRankCostProto{rewards}`，并按 `(gerid<<8)|rank` 查询 `rewardtype 1` 金币 20007/道具栈与 `rewardtype 2` 同树闪光本体需求；解析 TSV `xml/ger_evolution/evolution_more` 两行到分支树阈值。请求 `{u64 gerUID,u16 foodCount,foodCount×u64 foodUID}`，成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 2}`；校验目标为 `sub_star!=0` 闪光精灵且有成本行、食物数等于 rewardtype 2 总数且不超过 64，食物非 0/自身/重复/主阵/幻影且 `level<601`、逐槽 `food->star >= reward.rank`、非分支树需同 `type_id` 而分支树按 `evolution_more` 同树阈值判定；金币与道具栈足够后消耗、目标 `star+1`、删食物行并整份 `Role` 快照回滚，成功推货币、消耗道具数、逐只 `0x28be` 与战力任务；见 `M18_GROWTH.md` §4.7）；切片 5 `0x47e7 cs_ger2_exchange`（`0x47e7 → 0x47e8`，无 schema 改动；新增 `Catalog::IsSuperGerExchangeTarget` 校验目标为 `supergeneral.super_star==1` 且非 37350，基础目标恒可、分支目标按 `evolution_more` 对源当前品质设阈值；请求 `{u64 gerUID,u32 targetType}`、成功仅 `{u8 1}` 失败仅 `{u8 2}`，源须本人主表 37350 且不在主阵/家园怪物/家园环绕物，原地改型保留星/级/经验并推 `0x28EA` 刷新；见 `M18_GROWTH.md` §4.8）；切片 6 `0x533a/0x5335/0x5337 cs_crystal_*`（`0x533a → 0x533b`、`0x5335 → 0x5336`、`0x5337 → 0x5338`，schema v76 新增幂等 `ger_crystal(role_id,ger_id,crystal_type,crystal_rank,crystal_level,level_exp,rank_exp)` 表并按 `GerCrystalState` 默认 rank1/level1 无行；解析 `xml/crystal` 12 类型×7 rank 到 `GerCrystalProto` 与 `GerProto.is_physics`，info 校验 `star>6` 且 `level>=200` 并按 11 槽前缀回 `{status,gerUID,physicsFlag,count,rows}`；uplevel 以金币购买 levelExp、公式按 `ExpSum/lmax` 计算并封顶；uprank 以物品 32024 按 `RankCost` 购买 rankExp 升至 7；三条整份 `Role` 快照回滚，成功持久化并推送货币/道具计数；见 `M18_GROWTH.md` §4.9）；切片 7 `0x60ed cs_soulEquip_extra_z_attr`（`0x60ed → 0x60ee`，schema v77 新增幂等 `item_soul_attr(role_id,item_id,slot,attr_type,attr_value)` 表并按六槽数组持久化 Type 115..118 灵源装备词条；解析 `xml/soulequip_book` 确认四类灵源装备及其 19 本词条书许可；请求 `{u64 targetID,u8 src}`、应答 `{u8 src,u64 targetID,u16 count,count×{u8 slot,u8 serverAttr,u32 value}}`，`src=1` 校验本人精灵或训练师 1000，`src=2` 走世界排行来源，聚合训练师 111..114 槽已装灵源装备词条并按服务端属性 id 求和，背包/非灵源槽不计入；未知/非法回显空行，畸形包回 `{0,0,0}`，只读不推库；见 `M18_GROWTH.md` §4.10）；切片 8 `0x35fd cs_pinkger_branch_up_rank`（`0x35fd → 0x35fe`，无 schema 改动；`Catalog::IsSuperGerRankBranchUpTarget` 按 `evolution_more` 的 `gerTypeID1` 精确匹配分支表与 `rank==target->star`，允许自分支与目标分支；请求 `{u64 gerUID,u16 branchTypeID,u16 foodCount,foodCount×u64 foodUID}`、成功回 `{u8 1,u64 oldUID,u64 newUID}` 失败仅 `{u8 2}`，沿用 `xml/superger_rank` 的 `rewardtype 1` 金币 20007/道具栈与 `rewardtype 2` 同树食物/数量/等级<601/非主阵/非重复规则，并拒绝家园守护或环绕物；成功扣齐后复制旧目标等级/经验等字段到新 uid 的 `star+1` 分支模板、删旧目标与食物，`Repository::SaveRoleReplacingGer` 在同一保存事务内把主阵/幻影/奖章/水晶引用迁到新 uid 并清旧装备，失败前整份 `Role` 快照回滚，成功后 pre-push `0x28EA`/`0x28AC`（清装备时再 `0x2984`）并推货币/道具数/逐只 `0x28BE`/战力任务；见 `M18_GROWTH.md` §4.11）；切片 9 完成 `Proto_soulEquip` 融合/洗练/重铸/萃取 7 条取证冻结（无 handler/schema 改动；见 `M18_GROWTH.md` §4.12）。
 
 | cmd | 命令 | owner | callers |
 |---|---|---|---:|
@@ -205,3 +205,45 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     且 `this+0x42` 无 getter 或 UI 消费者；配表 `xml/alpha_ger_equip/alphager_exp`
     虽有 600 级经验，但本协议无材料/数量字段、无响应状态效果，无法形成真实升级
     扣费闭环。不写空 handler，保留 generated stub。
+
+- `Proto_soulEquip` 融合/洗练/重铸/萃取链 7 条（`0x60e1 cs_soulEquip_fuse`、
+  `0x60e3 cs_soulEquip_fuse_commit`、`0x60e5 cs_soulEquip_item`、
+  `0x60e7 cs_soulEquip_reforge`、`0x60e9 cs_soulEquip_refine`、
+  `0x60eb cs_soulEquip_extract`、`0x60ef cs_soulEquip_refine_commit`，
+  切片 9 冻结）：
+  - 入口与线序：`PM_LayerEquipmentTrain::onChangeType` 在训练师装备页
+    （`this[0x250]==4`）tab 8/9/10/11 分别进入 `enterSoulEquipFuse/Reforge/
+    Refine/Extract`，创建 `PM_NodeEquipmentTrainFuse` 并调 `setData` 发
+    `0x60e5 cs_soulEquip_item`。请求/应答字段可逐条确认：
+    `0x60e1 {u64 mainUID,u64 materialUID}` → `0x60e2 {u8 status, ItemData
+    ReadFromEquipSteam}`；`0x60e3 {u64 itemUID}` → `0x60e4 {u8 status,u64
+    newUID}`；`0x60e5 {u64 itemUID}` → `0x60e6 {u64 itemUID,u16,u16}`；
+    `0x60e7 {u64 itemUID,u16 bookItemID,u8 slot}` → `0x60e8 {u8 status}`；
+    `0x60e9 {u64 itemUID}` → `0x60ea {u8 status,u16 count,count×{u8 slot,u8
+    serverAttr,u32 value}}`；`0x60eb {u64 itemUID,u8 slot}` → `0x60ec
+    {u8 status,PM_RewardInfo}`；`0x60ef {u64 itemUID}` → `0x60f0 {u8 status}`。
+    客户端唯一加载的配表是 `Proto_soulEquip` 构造函数里的
+    `PM_TableManager::load("xml/soulequip_book.xb", 0x55)`，`listMaterialReforge`
+    也只按 table 0x55 取当前装备类型允许的 Type-119 词条书 ID。
+  - 成本硬编码：`PM_NodeEquipmentTrainFuse::init(int)` 固定 mode 8/9/10/11 →
+    cost item 0/12601/12603/12602（`showCost` 显示 `count/1`）：
+    mode 9 reforge 每次消耗 12601（物品名“词条锁”，描述“暂时不用，别卖！！！”）
+    + 1 本同类型允许的 Type-119 词条书；mode 10 refine 每次消耗 12603（赋灵砂）；
+    mode 11 extract 每次消耗 12602（萃取之刃）；mode 8 fuse 的候选材料为
+    `ItemManager::getSubDivisionArray(mainType)` 中同 Type 115..118 且非本体物品。
+    这些消耗与模式绑定全部在客户端分支里，没有服务端配表/数量表。
+  - 配表/数值缺口：396 张解码 xml 中只有 `xml/soulequip_book`（76 行
+    `id/type/bookid`）涉及灵源装备；`xml/item/item` 仅 4 件 Type 115..118
+    （7124..7127，各有两条基础 `<Attribute>`）、38 本 Type 119 词条书
+    （12501..12538，Star 5/6/7 分组但全部无 `<Attribute>` 值）、3 个 Type 19
+    操作消耗品（12601..12603）。没有任何表定义：词条属性类型/数值/浮动范围、
+    随机池与权重、洗练/融合结果规则、可重铸次数（`0x60e6` 的两个 u16 与
+    `showReforgeInfo` 仅显示差值）、萃取产物（词条书 ID/数量/品质）、融合/洗练的
+    保存与提交语义。`PM_DataHelper::serverAttrToClientAttr` 只把服务端属性 id
+    映射为显示 id，不带数值；客户端无对应词条书属性配置，且 `cs_soulEquip_refine`
+    的回包属性列表与 `cs_soulEquip_extract` 的 `PM_RewardInfo` 均无服务端可推导
+    来源。
+  - 冻结结论：入口虽可达，但缺少数值/概率/产物/次数配表与成本服务端表，无法形成
+    可验收的真实扣费与产出闭环；7 条全部不写空 handler，保留 generated stub 并
+    登记延期。无代码改动、无 schema 迁移（仍 v77），`vertical_slice` 仍 547 PASS、
+    `persistence_check` 仍 500 PASS、`stub_report --no-log` 仍 359/897。

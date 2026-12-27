@@ -196,6 +196,10 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > 幻影/奖章/水晶引用并清旧装备；SIGKILL 保留新 uid 与主阵/晶体/空装备；自分支
 > 37230 q6→37230 q7 再分配新 uid；金币不足 20,000,000 拒绝不扣；再次 SIGKILL
 > 保留两分支结果且重放已删旧目标/食物拒绝，断言共 **500 条**；schema v77。
+> M54 A2 切片 9 完成 `Proto_soulEquip` 链 7 条协议取证冻结（只有
+> `xml/soulequip_book` 白名单表，无词条数值/概率/产物/次数表，成本 12601/12602/
+> 12603 硬编码在客户端），无 schema 迁移、无状态写入、无新增持久化 phase，仍
+> **schema v77 / 500 条断言**。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

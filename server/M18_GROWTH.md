@@ -628,6 +628,45 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 
 ---
 
+## 4.12 灵源装备融合/洗练/重铸/萃取链冻结（M54 A2 切片 9）
+
+- 入口：`PM_LayerEquipmentTrain::onChangeType` 在训练师装备页（`this[0x250]==4`）
+  tab 8/9/10/11 分别进入 `enterSoulEquipFuse/Reforge/Refine/Extract`，统一创建
+  `PM_NodeEquipmentTrainFuse(mode)`，`setData` 首次发 `0x60e5 cs_soulEquip_item`。
+- 协议（均来自 `Proto_soulEquip` 逐函数反编译）：
+  - `0x60e1 cs_soulEquip_fuse(u64 mainUID,u64 materialUID)` → `0x60e2
+    {u8 status, ItemData ReadFromEquipSteam}`（`sc_soulEquip_fuse`）；
+  - `0x60e3 cs_soulEquip_fuse_commit(u64 itemUID)` → `0x60e4 {u8 status,u64
+    newUID}`；
+  - `0x60e5 cs_soulEquip_item(u64 itemUID)` → `0x60e6 {u64 itemUID,u16,u16}`；
+  - `0x60e7 cs_soulEquip_reforge(u64 itemUID,u16 bookItemID,u8 slot)` → `0x60e8
+    {u8 status}`；
+  - `0x60e9 cs_soulEquip_refine(u64 itemUID)` → `0x60ea {u8 status,u16 count,
+    count×{u8 slot,u8 serverAttr,u32 value}}`；
+  - `0x60eb cs_soulEquip_extract(u64 itemUID,u8 slot)` → `0x60ec {u8 status,
+    PM_RewardInfo}`；
+  - `0x60ef cs_soulEquip_refine_commit(u64 itemUID)` → `0x60f0 {u8 status}`。
+- 配表与成本取证：`Proto_soulEquip` 构造时唯一加载的表是
+  `xml/soulequip_book.xb`（table 0x55，76 行 `id/type/bookid`，Type 115..118 各
+  允许 19 本 Type-119 词条书）；`listMaterialReforge` 仅按此表白名单过滤 Type-119
+  书。`PM_NodeEquipmentTrainFuse::init(int)` 硬编码：mode 9 reforge 成本 12601
+  （物品名“词条锁”，描述“暂时不用，别卖！！！”）+ 1 本同类型词条书，mode 10
+  refine 成本 12603（赋灵砂），mode 11 extract 成本 12602（萃取之刃），mode 8
+  fuse 材料为同 Type 115..118 的非本体灵源装备；`showCost` 固定显示 `count/1`。
+- 配表缺口：v9.7.1 396 张解码 xml 没有任何词条数值表/随机池/权重/次数表/萃取
+  产物表；`xml/item/item` 的 Type 115..118 仅 4 件（7124..7127，带两条基础属性），
+  Type 119 词条书 38 本（12501..12538，Star 5/6/7 分组）均无 `<Attribute>` 子项，
+  12601..12603 为 Type 19 消耗品。`0x60e6` 返回的两个 u16 仅被 UI 用于显示差值
+  （疑似可重铸/已重铸次数，但无配表与持久化语义），`0x60ea` 词条列表、`0x60ec`
+  奖励行与 `0x60e2` 融合结果均无服务端可确定的数值规则；`PM_DataHelper::
+  serverAttrToClientAttr` 只是属性 id 映射表，不含数值。
+- 结论：客户端入口可达但核心数值/概率/产物/次数与成本服务端表全部缺失，无法形成
+  真实闭环，7 条均冻结移入 `M54_CLOSURE_SCOPE.md` §6，不写空 handler；无代码、
+  schema 改动，`vertical_slice` 547 / `persistence_check` 500 / `stub_report`
+  359/897 不变。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。
@@ -650,7 +689,8 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
    消费），第 12 步（升级药）改从 `cs_ger_info` 读升级前后等级/经验。
 7. **转生/阶位链**：二转升星、二转换体、批量升星、闪光升阶、小百变怪换体、水晶链、
    灵源装备额外属性与闪光分支升阶已落地（§4.4–§4.11）；`Proto_soulEquip` 融合/
-   洗练/重铸/萃取链仍需逐个取证。
+   洗练/重铸/萃取链已按 §4.12 取证冻结并移入 §6 延期（缺少数值/概率/产物/次数
+   配表与成本服务端表，不写空 handler）。
 
 ---
 
