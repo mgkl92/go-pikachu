@@ -363,6 +363,12 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > 缺活动时钟/匹配对手/每日次数兑换/成就任务/局后与排行奖励/充值到账/邮件发奖
 > 状态，入口 `0x62ee` stub 空列表且 `time` 全 0），无代码/schema 改动、无新增
 > 持久化 phase，仍 **schema v85 / 538 条断言**。
+> M54 A3 切片 35 完成 `PM_PracticelandManager` 修行之地 8 条 + 推送 `0x56bc`
+> 取证冻结（仅 `practiceland` 15 行关卡名/战力、`practiceland_event` 9 行事件名/
+> 图标、`allbuy` id5/6 价格与 `shop 61000` 9 行积分商品，缺棋盘布局/事件效果/
+> 积分与奖励/怪物阵容/次数与步数状态，入口 type 829/0x33d 55 级可达但
+> `challenge_level` stub 回 0 阻断进图），无代码/schema 改动、无新增持久化 phase，
+> 仍 **schema v85 / 538 条断言**。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

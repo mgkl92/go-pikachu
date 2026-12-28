@@ -2843,6 +2843,164 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 
 ---
 
+## 4.38 修行之地冻结（M54 A3 切片 35）
+
+- 结论：`PM_PracticelandManager` 8 条请求（`0x56b9 cs_practiceland_info→0x56ba`、
+  `0x56bd cs_practiceland_buy→0x56be`、
+  `0x56bf cs_practiceland_challenge_level→0x56c0`、
+  `0x56c2 cs_practiceland_mapinfo→0x56c3`、
+  `0x56c4 cs_practiceland_step_buy→0x56c5`、
+  `0x56c6 cs_practiceland_move→0x56c7`、
+  `0x56c8 cs_practiceland_fight→0x56c9`、
+  `0x56ca cs_practiceland_exit→0x56cb`）加推送
+  `0x56bc sc_role_update_practice_score` 取证完成，判定冻结：入口
+  `xml/functions` type 829（0x33d，55 级、VIP1）可达，但玩法核心是单角色
+  4×4 棋盘事件修行 + 积分商店，客户端完全依赖服务端下发 map/slot/reward 与
+  战斗结构；配表只有 `xml/practiceland` 15 行关卡名/战力与
+  `xml/practiceland_event` 9 行事件名/图标，没有任何棋盘点位/连线、事件效果、
+  积分/奖励、怪物阵容、次数/步数/重置状态可机读数值；服务端 8 条全为
+  generated stub 且 `challenge_level` 恒回 status=0，无法从主界面进入地图，
+  单玩家无法按真实数值闭环；8 条保留 generated stub 并登记
+  `M54_CLOSURE_SCOPE.md` §6。
+- 响应路由与线序：`PM_PracticelandManager::RegisterProto` 注册 9 个入站 cmd
+  （`0x56ba/0x56bc/0x56be/0x56c0/0x56c3/0x56c5/0x56c7/0x56c9/0x56cb`），
+  `onServerMsgRecv` 按 cmd 分派；`PM_PracticelandInterface` 另在入口点击 /
+  `0x56ba` 后临时注册 `0x56ba/0x56c3`。8 组请求/应答全部是 request+1，
+  `frame.hpp::ResponseCommandFor` 无需新增非连续映射；`protocol.yaml`
+  6746–6814 只记顶层裸字段，漏掉 mapinfo/move 的嵌套循环、`PM_RewardView`、
+  `PM_RewardInfo`、条件尾随 `sc_fight_request` 与 `0x56bc` 推送：
+  - `info 0x56ba` 回 `{u32 gameState,u32 fightTimes,u32 alreadyBuyTimes,
+    u32 canBuyTimes,u32 currentLevel,u32 challengeState}`（严格按
+    `sc_practiceland_info` 读取顺序 +0x18/+0x1c/+0x24/+0x20/+0x28/+0x2c）。
+  - `buy 0x56be` 请求 `u32 param`，回 `{u32 status[,u32 fightTimes,
+    u32 alreadyBuyTimes,u32 canBuyTimes]}`（status==1 才读 3 个计数；客户端买
+    次数弹窗 `PM_LayerBuyChance` 用配表 id=5）。
+  - `challenge_level 0x56c0` 请求 `u32 level`，回 `{u32 status[,u32 fightTimes]}`；
+    status==1 时写入新 `fightTimes` 并把 `challengeState` 设为刚请求的 level
+    （cs 先存 manager+0x38），status==2 弹文案 21000152；
+    `PM_LayerPracticelandMain::onServerMsgRecv` 收到 `0x56c0` status=1 后发
+    `mapinfo 0x56c2`。
+  - `mapinfo 0x56c3` 回 `PM_PracticelandMap::Read` = `{u32 score,u32 scoreMulti,
+    u32 currentSlot,u32 step,u32 alreadyBuyStep,u32 canBuyStep,
+    u16 rewardCount,rewardCount×PM_RewardView,u16 slotCount,
+    slotCount×PM_PracticelandSlot}`。
+  - `PM_RewardView::readRewardTemplateValue` = `{u8 kind,u32 value}`：kind 1..5
+    分别内置固定币种 20007 金币 / 20008 钻石 / 20006 徽章 / 20005 训练师经验 /
+    20004 宠物经验，`value` 为数量；kind 6 道具、kind 7 精灵，
+    `value=(typeID<<16)|count`。
+  - `PM_PracticelandSlot::Read` = `{u32 id,u32 state,u32 eventType,
+    u16 monsterCount,monsterCount×u32 monsterTypeID,u16 rewardCount,
+    rewardCount×PM_RewardView}`；state 0/1/2 分别为雾格/可交互事件/已清理，
+    eventType 0..8 对应 `practiceland_event`。
+  - `step_buy 0x56c5` 请求 `u32 param`，回 `{u32 status[,u32 step,
+    u32 alreadyBuyStep,u32 canBuyStep]}`（status==1 才读 3 个计数；客户端弹窗
+    用配表 id=6）。
+  - `move 0x56c7` 请求 `{u32 slotId,u32 flag}`（事件确认 `makerSureMove` 传
+    flag，地图直选传 0），回 `{u32 result,u32 currentSlot,u32 step,u32 score,
+    u16 slotCount,slotCount×PM_PracticelandSlot,u16 fightFlag
+    [,sc_fight_request]}`；`sc_practiceland_move` 只接受 result 1 或 6，
+    result==1 且带战斗时把 `showFightReward=1`；`fightFlag==1` 时读
+    `TK_NetStructFight::sc_fight_request` 并将战斗场景类型 `+0x1c` 置 0x1b
+    （复用 M46 战斗结构）；result 1/6 之外整帧忽略。
+  - `fight 0x56c9` 请求空，回 `{u32 status,u32 field,u16 rewardFlag
+    [,PM_RewardInfo],u16 fightFlag[,sc_fight_request]}`；status==1 才读后续
+    （`field` 被读入但未使用），rewardFlag==1 读 `PM_RewardInfo::create`，
+    fightFlag==1 读 `sc_fight_request` 并 push `TK_SceneGame`（战斗类型
+    0x1b）；`cs_practiceland_fight` 静态 callers=0（全 readable 仅定义，无 UI
+    调用点）。
+  - `exit 0x56cb` 请求空、无应答体；`sc_practiceland_exit` 只把 manager
+    `challengeState(+0x2c)` 清 0；`PM_LayerPracticelandMap::onServerMsgRecv`
+    收到 `0x56cb` 创建 `PM_LayerPracticelandExit`。结算界面完全由客户端读 map
+    状态计算：`score/scoreMulti/step` 显示，旧积分=
+    `role.practiceland_score - scoreMulti*score - step*10`、本次所得=
+    `scoreMulti*score + step*10`，`rewardView` 逐项显示；因此服务端必须在
+    `0x56cb` 前先推新 `practiceland_score`（`0x56bc` 或现有 `0x27c0`）并刷新
+    mapinfo，协议本身没有结算字段。
+  - 推送 `0x56bc` = `{u32 practiceScore}`，`sc_role_update_practice_score` 写
+    `TK_RoleData::setPracticelandScore(+0xa4)`；现有 wallet push `0x27c0` 也写
+    同一字段（服务端 `kScRoleUpdatePracticeland=0x27c0`）。
+- 入口/可达性：`xml/functions:129` type=829「修行之地」level=55 vip=1
+  activateccbi=`gui_guide_trainplace`；`xml/courtmoudle:24` type=829
+  sprite=`obj_entrance_trainplace.ccbi` unlocklv=55；`xml/function_rule:120`
+  type=829 10 条中文规则；`PM_FunctionManager::init` 注册
+  `PM_PracticelandInterface` 于 0x33d，`allowShow()=1`、
+  `createEntryDialog()=0`，`onEntryClicked` 注册 `0x56ba` 并立即发
+  `cs_practiceland_info`；`TK_SceneLoading::initDataOnFrame` 在启动时创建
+  manager/RegisterProto 并预发 `cs_practiceland_info`。
+  `PM_PracticelandInterface::createFunctionDialog` 按 `challengeState` 分流：
+  0→`PM_LayerPracticelandMain`，非 0→`PM_LayerPracticelandMap`；
+  `onServerMsgRecv` 收 `0x56ba` 后若 `challengeState!=0` 则注册 `0x56c3` 并补发
+  `cs_practiceland_mapinfo`，否则 `replaceMainSceneSubLayer`。当前 `info` stub
+  全 0 → `challengeState=0`、`fightTimes=0`、`currentLevel=0`，主界面不生成
+  可用关卡（`getMaxLevel()` 读 manager+0x4c，不在 info 6 个字段里），
+  `challenge_level` stub 恒 status=0 不回写 `fightTimes`，故连地图入口都无法从
+  真实 UI 进入；即便直发也为空状态。
+- 客户端状态机：主界面 `PM_LayerPracticelandMain::onResetWnd` 用
+  `getCurrentLevel/getMaxLevel` + `practiceland` 战力显示 current-4..current+1
+  范围（下一关战力不高于队伍战力时扩到 current+2）的关卡单元；
+  `PM_NodePracticelandLevelUnit::onButtonClick1` 对 level>current+1 弹
+  21000145、对 `fightTimes==0` 走 `this+0x300` 回调、对
+  level==current+1 直接发 `challenge_level(level)`、对更低关弹 21000138 确认后
+  由 `onConfirmChallenge` 发；`PM_LayerPracticelandMain::onButtonClick3` 打开
+  `PM_LayerBuyChance(id=5)`，确认发 `cs_practiceland_buy`；`onButtonClick1`
+  打开 `PM_LayerPracticelandShop`，`onButtonClick2` 打开
+  `PM_LayerFunctionRule(0x33d)`。地图 `PM_LayerPracticelandMap::init` 遍历
+  `getNode(1)` 的格子子节点按槽位 id 建 `PM_NodePracticelandSlot`，遍历
+  `getNode(2)` 的连线节点把 `tag/100` 与 `tag%100` 作为两端构建相邻图
+  `std::map<int,vector<int>>`（布局/连线来自客户端 CCBI，不在服务端配表）；
+  `onSelectSlot` 只允许当前格相邻且 state/step 合法目标，`moveToSlot` 做 BFS
+  路径动画并逐格消费步数，`onMoveEnd` 对 state==1 弹
+  `PM_NodePracticelandEvent`、对 state==2 自动发 `cs_practiceland_move(...,0)`；
+  事件节点按 eventType 显示 `practiceland_event` 名称/图标/怪物图标和战力，
+  确认按钮 `makerSureMove` 发 `cs_practiceland_move(slotId,flag)`；`tick` 每 5 秒
+  刷新当前格提示 `2111000x`。地图 `onButtonClick3` 打开
+  `PM_LayerBuyChance(id=6)` 发 `cs_practiceland_step_buy`，`onButtonClick1`
+  打开 61000 商店，`onButtonClick2` 打开规则，`onButtonClick4` 切换 rewardView
+  页签，`onButtonClick5` 二次确认后 `cs_practiceland_exit`。结算
+  `PM_LayerPracticelandExit::init` 用 `gui_train_over.ccbi`，当前格 eventType==2
+  （BOSS）播 "win" 否则 "lose"；`onResetWnd` 按上述公式显示分数和
+  `rewardView`；关闭按钮回到 0x33d 界面。`PM_LayerPracticelandShop` 用
+  `gui_shop_trainplace.ccbi` 和通用商城控件加载 `shop 61000`，监听 `0x29ea` /
+  `0x56bc`（刷新修行积分 Label）/ `0x29d1`。
+- 本地配表：`xml/practiceland`（3 行表头 TSV，15 行 id 1..15 `name/power`，
+  power 依次 50000,300000,1000000,5000000,10000000,100000000,1000000000,
+  10000000000,30000000000,100000000000,300000000000,1000000000000,
+  3000000000000,6000000000000,10000000000000）；`xml/practiceland_event`
+  （9 行 id 0..8：禁地守卫/战斗/BOSS/宝箱/小宝箱/生命药水/修行积分/积分加倍/
+  随机奖励，仅 name/icon）；`xml/allbuy` id=5 costType=20008
+  costArray=`500,1000`（次数）、id=6 costType=20008
+  costArray=`100,100,200,200,400,400,400,400,800,800,800,800,800,800,800,
+  800,1600,1600,1600,1600,1600,1600,1600,1600,1600,1600`（步数，26 档）；
+  costType 20008 = `item/item` 20008 钻石；`xml/shop/shop` ShopId=61000
+  修行商店列出 60001,60070,60002,60003,60004,60005,60006,60071,60072；
+  `xml/shop/goods` 这 9 行全部 MoneyType=14（修行积分）、GoodsType=0，
+  Price/BuyNum 依次 200/5、200/20、500/3、650/3、100/20、2000/2、3000/2、
+  13000/3、15000/3（金币*1M、洗炼石、5星精灵蛋、5星装备箱、传奇材料盒、
+  4星速度装备礼盒、特性礼盒、高级特性礼盒、集成芯片）；
+  `xml/description/currency` Type=14=修行积分（icon `pic_trainscore.png`）；
+  `xml/item/item` 20132 Type=19 修行积分 Stack=999999（Desc 可兑换奖励），
+  `item/itemsource` 20132；`decompose_book` 158 处 20132 奖励（69 处
+  `rewardtype=1 itemtid=20132 num=800`、89 处 `rewardtype=1 itemtid=20132
+  num=15000`）只是既有产出/兑换展示；`xml/dictionary/pokemen_des`
+  有「完成1次修行之地」文本。没有事件效果/宝箱随机池与数量、积分增减/加倍
+  倍率、步数/次数奖励、棋盘网格/相邻边/初始槽位状态、守卫/BOSS 战斗阵容、
+  每日重置与购买上限等表。
+- 服务端现状与冻结原因：`generated_handlers.cpp` 9724–9831 共 8 条全为
+  generated stub（注册 18318–18325）：`buy/step_buy` 回 4 个 0（status=0）、
+  `challenge_level` 回 2 个 0、`exit` 无体、`fight` 回 `2×u32+2×u16` 全 0、
+  `info` 回 6 个 0、`mapinfo` 回 `6×u32+2×u16` 全 0（空 reward/slot）、
+  `move` 回 `4×u32+2×u16` 全 0（result=0 客户端不认，且空 slot/无战斗）；无
+  `0x56bc` 推送、无 map/slot 状态、无 `sc_fight_request`。Role 仅有
+  `practiceland_point`（schema 已含，field 58，push `0x27c0`），`OnShopBuy` 对
+  `kCurrencyPracticeland(14)` 已支持扣费/回推钱包，`catalog` 可读 61000 商城
+  配置，但整个玩法状态机、棋盘生成、事件结算、战斗接入和次数/步数购买全部
+  缺失；核心数值/棋盘/战斗配表缺失且 `challenge_level` stub 阻断进图，单玩家
+  无法用真实数据闭环，故 8 条全部保留 generated stub，无代码/schema 改动
+  （仍 v85），`vertical_slice` 575 / `persistence_check` 538 / `stub_report`
+  407/849 不变。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。

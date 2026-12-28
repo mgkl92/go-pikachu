@@ -133,7 +133,17 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 34 已完成 `PM_GoldenMinerManager` 技巧大师赛（黄金矿工）14 条 + 3 推送 + 充值回调
+- **A3b 进展**：切片 35 已完成 `PM_PracticelandManager` 修行之地 8 条请求 + 推送
+  `0x56bc sc_role_update_practice_score` 取证冻结（请求 `0x56b9 info/0x56bd buy/
+  0x56bf challenge_level/0x56c2 mapinfo/0x56c4 step_buy/0x56c6 move/0x56c8 fight/
+  0x56ca exit`，应答 `0x56ba/0x56be/0x56c0/0x56c3/0x56c5/0x56c7/0x56c9/0x56cb`
+  全为 request+1；入口 type 829/0x33d 55 级可达；配表仅 `practiceland` 15 行
+  关卡名/战力、`practiceland_event` 9 行事件名/图标、`allbuy` id5/6 价格与
+  `shop 61000` 9 行积分商品，缺棋盘布局/事件效果/积分与奖励/怪物阵容/次数与
+  步数状态，服务端 8 条全为 generated stub（`9724–9831` 注册 `18318–18325`）且
+  `challenge_level` 回 0 阻断进图，8 条保留 generated stub，移入 §6，无代码/
+  schema 改动，基线 575/538/407-849 不变，见 `M18_GROWTH.md` §4.38），叠加此前
+  切片 34 已完成 `PM_GoldenMinerManager` 技巧大师赛（黄金矿工）14 条 + 3 推送 + 充值回调
   `0x29ed` 取证冻结（请求 `0x4b65 time/0x4b67 info/0x4b69 exchange/0x4b6b startmatch/
   0x4b6f cancelmatch/0x4b72 gameinfo/0x4b75 catch/0x4b78 task/0x4b7b commit_task/
   0x4b7d rank/0x4b80 reward/0x4b83 gaming/0x4b86 pay_reward/0x4b88 quit`，应答
@@ -325,7 +335,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   （`0x5bcd/0x5bcf/0x5bd1/0x5bd3/0x5bd5`，schema v83 四表 + v82→v83 迁移，
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
-  `PM_PracticelandManager` 等）
+  `PM_PuzzleManager` 等）
   按入口/结算证据重新排序；3v3 其余刷新/战斗/调序/自己战报/回放写接口仍留在
   A3b-core 待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
@@ -1307,3 +1317,96 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     次数/排行/任务/奖励表。玩法是跨玩家匹配实时对战 + 全服每日最高分排行 +
     多类奖励发放，缺全部奖励与状态表且单玩家无闭环，14 条保留 generated stub，
     无代码/schema 改动（仍 v85），575/538/407-849 不变。
+
+- `PM_PracticelandManager` 修行之地 8 条（请求 `0x56b9 info→0x56ba`、
+  `0x56bd buy→0x56be`、`0x56bf challenge_level→0x56c0`、
+  `0x56c2 mapinfo→0x56c3`、`0x56c4 step_buy→0x56c5`、
+  `0x56c6 move→0x56c7`、`0x56c8 fight→0x56c9`、`0x56ca exit→0x56cb`，另推送
+  `0x56bc sc_role_update_practice_score`；切片 35 冻结）：
+  - 入口：`xml/functions:129` type=829（0x33d，55 级、VIP1）激活 ccbi
+    `gui_guide_trainplace`，`xml/courtmoudle:24` 主城入口
+    `obj_entrance_trainplace.ccbi` unlocklv=55，`xml/function_rule:120` 10 条中文
+    规则；`PM_FunctionManager::init` 注册 `PM_PracticelandInterface` 于 0x33d，
+    `allowShow()=1`、`createEntryDialog()=0`，`onEntryClicked` 注册 `0x56ba`
+    并发 `info`，`TK_SceneLoading::initDataOnFrame` 启动即建 manager 并发
+    `cs_practiceland_info`。`createFunctionDialog` 按 `challengeState` 分流
+    0→`PM_LayerPracticelandMain` / 非 0→`PM_LayerPracticelandMap`，
+    `PM_PracticelandInterface::onServerMsgRecv` 收 0x56ba 后 `challengeState!=0`
+    才注册 0x56c3 并补发 mapinfo，否则替换主场景子层。当前 `info` stub 全 0 →
+    `challengeState=0`、`fightTimes=0`、`currentLevel=0`，主界面无可挑战关卡且
+    `challenge_level` stub 恒 status=0 不回写 `fightTimes`，真实 UI 无法进图。
+  - 线序（8 组均为 request+1，`frame.hpp::ResponseCommandFor` 无需新增映射；
+    `protocol.yaml` 6746–6814 仅顶层裸字段，漏嵌套循环/`PM_RewardView`/
+    `PM_RewardInfo`/条件尾随 `sc_fight_request`/推送）：`info` 回
+    `{u32 gameState,u32 fightTimes,u32 alreadyBuyTimes,u32 canBuyTimes,
+    u32 currentLevel,u32 challengeState}`；`buy` 请求 `u32` 回
+    `{u32 status[,u32 fightTimes,u32 alreadyBuyTimes,u32 canBuyTimes]}`；
+    `challenge_level` 请求 `u32 level` 回 `{u32 status[,u32 fightTimes]}`
+    （status=1 置 `challengeState=level`，status=2 文案 21000152）；
+    `mapinfo` 回 `PM_PracticelandMap::Read` = `{u32 score,u32 scoreMulti,
+    u32 currentSlot,u32 step,u32 alreadyBuyStep,u32 canBuyStep,u16 rewardCount,
+    count×PM_RewardView,u16 slotCount,count×PM_PracticelandSlot}`；
+    `PM_RewardView` = `{u8 kind,u32 value}`（kind 1..5 固定 20007/20008/20006/
+    20005/20004 币种，6 道具/7 精灵时 `value=(typeID<<16)|count`）；
+    `PM_PracticelandSlot` = `{u32 id,u32 state,u32 eventType,u16 monsterCount,
+    count×u32 monsterTypeID,u16 rewardCount,count×PM_RewardView}`（state 0/1/2 =
+    雾格/可交互/已清理，eventType 0..8）；`step_buy` 请求 `u32` 回
+    `{u32 status[,u32 step,u32 alreadyBuyStep,u32 canBuyStep]}`；`move` 请求
+    `{u32 slotId,u32 flag}` 回 `{u32 result,u32 currentSlot,u32 step,u32 score,
+    u16 slotCount,count×PM_PracticelandSlot,u16 fightFlag[,sc_fight_request]}`
+    （客户端只接受 result 1/6，result=1 带战斗时置 `showFightReward=1`，
+    `sc_fight_request` 战斗类型 0x1b）；`fight` 请求空回 `{u32 status,u32 field,
+    u16 rewardFlag[,PM_RewardInfo],u16 fightFlag[,sc_fight_request]}`（status=1
+    才读后续，静态 callers=0）；`exit` 请求空无应答体，仅清
+    `challengeState=0`，结算由客户端读 map 的 score/scoreMulti/step/rewardView
+    与 role 积分算出旧积分=`roleScore-scoreMulti*score-step*10`、所得=
+    `scoreMulti*score+step*10`，服务端须先推 `0x56bc`/`0x27c0` 并刷新 mapinfo；
+    `0x56bc` = `{u32 practiceScore}` 写 `TK_RoleData+0xa4`（现有 `0x27c0` 同字段）。
+  - 客户端状态机：主界面按 `getCurrentLevel/getMaxLevel` 与 `practiceland` 战力
+    列出 current-4..current+1 范围关卡（下一关战力不高于队伍战力时扩到
+    current+2）；`PM_NodePracticelandLevelUnit::onButtonClick1` 对
+    level>current+1 弹 21000145、`fightTimes==0` 走回调、level==current+1 直接发
+    `challenge_level`、更低关弹 21000138 确认后发；`onButtonClick3` 用
+    `PM_LayerBuyChance(id=5)` 发 `buy`，`onButtonClick1` 开
+    `PM_LayerPracticelandShop`，`onButtonClick2` 开规则。地图
+    `PM_LayerPracticelandMap::init` 从 CCB 格子节点按槽位 id 建
+    `PM_NodePracticelandSlot`、从连线节点 `tag/100` 与 `tag%100` 建相邻图
+    `std::map<int,vector<int>>`（布局/连线在 CCBI，不在配表）；`onSelectSlot`
+    校验相邻与步数，`moveToSlot` BFS 路径并逐格耗步，`onMoveEnd` 对 state=1 弹
+    `PM_NodePracticelandEvent`、state=2 发 `move(...,0)`；事件确认
+    `makerSureMove` 发 `move(slotId,flag)`；`onButtonClick3` 用
+    `PM_LayerBuyChance(id=6)` 发 `step_buy`，`onButtonClick5` 确认后
+    `cs_practiceland_exit`；`onServerMsgRecv` 收 0x56c3 刷分数/倍率、0x56c5 刷
+    步数、0x56c7 重绘并延迟 1.5s 播雾效、0x56cb 建 `PM_LayerPracticelandExit`；
+    结算层用 `gui_train_over.ccbi`，当前格 eventType==2（BOSS）播 "win" 否则
+    "lose"，按上式显示积分与 `rewardView`；商店层用 `gui_shop_trainplace.ccbi`
+    加载 shop 61000 并监听 0x29ea/0x56bc/0x29d1。
+  - 本地配表：`xml/practiceland` 15 行 id 1..15 仅 `name/power`（power
+    50000,300000,1000000,5000000,10000000,100000000,1000000000,10000000000,
+    30000000000,100000000000,300000000000,1000000000000,3000000000000,
+    6000000000000,10000000000000）；`xml/practiceland_event` 9 行 id 0..8 仅
+    `name/icon`（禁地守卫/战斗/BOSS/宝箱/小宝箱/生命药水/修行积分/积分加倍/
+    随机奖励）；`xml/allbuy` id=5 costType=20008 `costArray=500,1000`、id=6
+    costType=20008 `costArray=100,100,200,200,400,400,400,400,800,800,800,800,
+    800,800,800,800,1600,1600,1600,1600,1600,1600,1600,1600,1600,1600`（26 档）；
+    costType 20008 = 20008 钻石；`xml/shop/shop` ShopId=61000「修行商店」9 商品
+    60001,60070,60002,60003,60004,60005,60006,60071,60072，`shop/goods` 全为
+    MoneyType=14 修行积分、GoodsType=0，Price/BuyNum 依次 200/5、200/20、
+    500/3、650/3、100/20、2000/2、3000/2、13000/3、15000/3；
+    `description/currency` Type=14 修行积分（`pic_trainscore.png`），
+    `item/item` 20132 Type=19 修行积分 Stack=999999，`decompose_book` 158 处
+    20132 奖励（69×800、89×15000）。缺少棋盘布局/相邻边/初始槽位状态、
+    事件效果与宝箱随机池/数量、积分与加倍倍率、守卫/BOSS 战斗阵容、
+    每日重置/免费次数/购买次数与步数上限等机读数值。
+  - 服务端现状与冻结结论：`generated_handlers.cpp` 9724–9831 共 8 条全为
+    generated stub（注册 18318–18325）：`buy/step_buy` 写 4 个 0（status=0）、
+    `challenge_level` 写 2 个 0、`exit` 无体、`fight` 写 `2×u32+2×u16` 全 0、
+    `info` 写 6 个 0、`mapinfo` 写 `6×u32+2×u16` 全 0（空 reward/slot）、
+    `move` 写 `4×u32+2×u16` 全 0（result=0 客户端不认）；无 `0x56bc` 推送、无
+    map/slot/次数/步数状态、无 `sc_fight_request`；`Catalog`/`world.cpp` 未接入
+    8 条请求，`frame.hpp`/`main.cpp`/vertical_slice/persistence_check 无本玩法
+    断言。Role 仅有 `practiceland_point`（schema 已含，field 58、push 0x27c0），
+    `OnShopBuy` 对 `kCurrencyPracticeland(14)` 已支持扣费/回推钱包，可读 shop
+    61000 配置，但玩法本体数值/棋盘/战斗配表全部缺失且 `challenge_level` stub
+    阻断进图，单玩家无法用真实数据闭环；8 条保留 generated stub，无代码/schema
+    改动（仍 v85），575/538/407-849 不变。
