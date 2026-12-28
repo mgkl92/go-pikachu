@@ -357,6 +357,12 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > 描述与邮件 1225/1226 文案，缺突破等级/属性/消耗/技能解锁/主分榜与每日
 > 奖励档位配表，排行领奖依赖跨玩家全服数据且 `ger` 无 breakLevel/突破属性列），
 > 无代码/schema 改动、无新增持久化 phase，仍 **schema v85 / 538 条断言**。
+> M54 A3 切片 34 完成 `PM_GoldenMinerManager` 技巧大师赛（黄金矿工）14 条 + 3 推送
+> + 充值回调 `0x29ed` 取证冻结（仅 `technic_match` 1 行单局参数、
+> `technic_match_game` 4 行静态 ccbi、`technic_match_recharge` 7 行充值档位，
+> 缺活动时钟/匹配对手/每日次数兑换/成就任务/局后与排行奖励/充值到账/邮件发奖
+> 状态，入口 `0x62ee` stub 空列表且 `time` 全 0），无代码/schema 改动、无新增
+> 持久化 phase，仍 **schema v85 / 538 条断言**。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

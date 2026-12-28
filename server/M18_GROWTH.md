@@ -2691,6 +2691,158 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 
 ---
 
+## 4.37 技巧大师赛（黄金矿工）冻结（M54 A3 切片 34）
+
+- 结论：`PM_GoldenMinerManager` 14 条请求（`0x4b65 cs_goldenminer_time→0x4b66`、
+  `0x4b67 cs_goldenminer_info→0x4b68`、
+  `0x4b69 cs_goldenminer_exchange→0x4b6a`、
+  `0x4b6b cs_goldenminer_startmatch→0x4b6c`、
+  `0x4b6f cs_goldenminer_cancelmatch→0x4b70`、
+  `0x4b72 cs_goldenminer_gameinfo→0x4b73`、
+  `0x4b75 cs_goldenminer_catch→0x4b76`、
+  `0x4b78 cs_goldenminer_task→0x4b7a`、
+  `0x4b7b cs_goldenminer_commit_task→0x4b7c`、
+  `0x4b7d cs_goldenminer_rank→0x4b7f`、
+  `0x4b80 cs_goldenminer_reward→0x4b82`、
+  `0x4b83 cs_goldenminer_gaming→0x4b85`、
+  `0x4b86 cs_goldenMiner_pay_reward→0x4b87`、
+  `0x4b88 cs_goldenMiner_quit`（无应答体，客户端按同号注册空
+  `sc_goldenMiner_quit`））加 3 条推送（`0x4b6d matchsuccess`、
+  `0x4b74 gamescore`、`0x4b77 gameend`）以及充值回调 `0x29ed` 取证完成，
+  判定冻结：入口依赖主界面小游戏列表 `0x62ee cs_planeExplore_mini_game_show`
+  的 gameType=4 行（`PM_LayerPopMiniGameUnit::onResetWnd/onClickGoFunc`），
+  当前 `0x62ee` stub 返回空列表导致入口不显示，且 `sc_time` 全 0 使
+  `isShowTime()` 恒假；玩法本体是 120 秒双人匹配实时抓取道具对战 + 每日最高
+  积分累加全服排行 + 排名/局后/任务/充值奖励与邮件，依赖跨玩家匹配与对手快照、
+  全服排行和发奖状态，且 `xml/technic_match` 仅 3 张只含单局参数/静态 UI/
+  充值档位的表，缺活动时钟、匹配与对手生成、每日次数/兑换、成就任务、局后与
+  排行奖励档位、充值到账、邮件与发奖去重，单玩家无法闭环；14 条保留 generated
+  stub，登记 `M54_CLOSURE_SCOPE.md` §6。
+- 响应路由与线序：`PM_GoldenMinerManager::registerMsg` 在
+  `TK_SceneLoading::initDataOnFrame` 注册 17 个入站 cmd 并启动即发
+  `cs_goldenminer_time`/`cs_goldenminer_gaming`；`onServerMsgRecv @0x13df220`
+  按 cmd 分派 17 个 `sc_*`（`PM_LayerGoldenMinerAchievement`/
+  `PM_LayerGoldenMinerGame` 也各自注册同 cmd 处理 task/catch/gameinfo）。
+  `frame.hpp::ResponseCommandFor` 缺 4 组 +2 非连续映射
+  （`0x4b78→0x4b7a`、`0x4b7d→0x4b7f`、`0x4b80→0x4b82`、`0x4b83→0x4b85`）与
+  `0x4b88 quit` 的同号应答，3 条推送及 `0x29ed` 未建模；`protocol.yaml`
+  3936–4057 仅记 14 条请求的裸字段，漏掉全部嵌套循环、条件负载与
+  `PM_RewardInfo`：
+  - `time` 回 `{u32 startTime,u32 endTime,u32 showEndTime,u8 gameId}`（写入
+    +0x40/+0x44/+0x48/+0x4c；`isShowTime` 判
+    `startTime<=serverTime<=showEndTime`，主界面倒计时按
+    `endTime`/`showEndTime` 切换活动期与展示期）。
+  - `info` 回 `{u32 todayBestScore,u8 rate,u16 count}`；`exchange` 请求
+    `{u8 type,u8 count}`（入场券 type=1/碎片 type=2，客户端均传 count=1）回
+    `{u8 status[,u16 count]}`（status=1 更新 +0x1e）。
+  - `startmatch` 请求空回 `{u8 status}`（1/4 进入匹配，2→文案 80710003，
+    3→40000042，5→80810006）；`cancelmatch` 回 `{u8 status}`（1 复首页）；
+    `gaming` 回 `{u16 count,count×{u16 cmdType,u8 state}}`，客户端逐行若
+    `cmdType==1 && state==1` 立即补发 `cancelmatch`。
+  - 推送 `matchsuccess` 回 `{u32 todayBestScore,u8 rate,
+    PM_GoldenMinerOther}`，`PM_GoldenMinerOther::Read` = `{u32 todayBestScore,
+    u8 rate,string name,u32 head,u8 isMale,u8 title,u16 level,u16 specialId,
+    u32 trainerID,u32 equipSkin}`；客户端 `showMatchSuccess` 后 2 秒由
+    `FUN_016c84a0` 发 `gameinfo`。
+  - `gameinfo` 回 `{u32 gameEndTime,string name,u16 rowCount,
+    rowCount×{u8 line,u16 boxCount,boxCount×{u32 boxId,u16 boxTypeId}},
+    u32 otherEndScore}`（`boxType` 由 `boxTypeId` 匹配 `itemId1..6` 派生 1..6，
+    `line` 写入 `boxLine-1`，末尾 `otherEndScore` 非 0 时客户端标记 Android
+    机器人并作为模拟对手均分；空表也会创建 `PM_LayerGoldenMinerGame`）。
+  - `catch` 请求 `{u8 line,u32 boxId}`（客户端写 `boxLine+1`）回
+    `{u8,u8,u32 boxId,u16 effectType,u16 addScore,u32 buffValue}`；客户端
+    Game 层 `sc_goldenminer_catch` 按 `effectType` 累分/计数/施加
+    `speed_up/down`、`flow_up/down` 或特殊 buff，`protocol.yaml` 未记效果语义。
+  - 推送 `gamescore` 为 `{u32 otherScore}`（仅非 Android 对手时写入
+    `PM_GoldenMinerOther::showScore`）；`task` 回 `{u16 count,count×{u16 taskId,
+    u8 taskType,u16 taskArg,u32 curValue,u32 maxValue,u8 state,
+    PM_RewardInfo reward}}`；`commit_task` 请求 `{u16 taskId}` 回
+    `{u8 status[,u16,PM_RewardInfo]}`（status=1 才读奖励）。
+  - `rank` 回 `{u16 count,count×rankRow[,rankRow self]}`（count=0 时仍读 1 行
+    自己），`rankRow={u16 rank,string playerName,u32 serverId,u32 head,
+    u8 isMale,u8 title,u16 level,u32 value}`；`reward` 回
+    `{u16 count,count×{u16 start,u16 end,PM_RewardInfo}}`；`pay_reward` 回
+    `{u16 count,count×{u16 price×10,u16 skip,PM_RewardInfo}}`
+    （`PM_GoldenMinerRecharge::Read` 把首 u16 除 10 后作为价格）。
+  - 推送 `gameend` 为 `{u8 result,u32 gameScore,PM_RewardInfo reward}`
+    （result 0/1/2 分别负/胜/平），客户端弹
+    `PM_LayerGoldenMinerGameEndReward` 并在确认（`param_2==0x20`）时发
+    `cs_goldenminer_info`、清空对手并关闭；`quit 0x4b88` 无应答体，Game 关闭
+    确认的 `FUN_016bf80c` 发 `cs_goldenMiner_quit`+`cs_goldenminer_info` 后
+    清对手、关闭并投 `GoldenMinerRestart` 事件。
+  - 充值推送 `0x29ed` 由 `TK_ShopManager::cs_shop_set_pay_type`（`0x29ec`，
+    参数 `0x69`、`recharge`）触发，负载 `{u32 status,u32 param}`；
+    `PM_LayerGoldenMinerRecharge::onServerMsgRecv` 在 status=1 时用选中行
+    `technic_match_recharge` 的 `recharge/payid` 调 `TK_SDKManager::setSpPay`，
+    无服务端到账/发奖路径。
+  - `PM_RewardInfo::Read` = `{u32 coin,u32 roleExp,u32 gerExp,u32 gold,
+    u32 reputation,u16 itemCount,itemCount×{u16 itemTypeID,u16 itemLevel,
+    u8 itemRank,u16 itemNum},u16 gerCount,gerCount×{u16 gerQuality,
+    u16 gerLevel,u16 gerTypeID}}`。
+- 入口可达性：`TK_SceneLoading::initDataOnFrame` 创建
+  `PM_GoldenMinerManager`（加载 `xml/technic_match/technic_match.xb` 0xb0 /
+  `technic_match_game.xb` 0xb1 / `technic_match_recharge.xb` 0xb2）、
+  `registerMsg` 并发送 `cs_time/cs_gaming`；主界面小游戏
+  `PM_LayerPopMiniGameUnit` 读取 `PM_CrossFogManager` 的 `0x62ee` 列表，
+  gameId=4 时创建 `PM_LayerGoldenMinerEntrance`，点击
+  `PM_FunctionManager::taskFunctionJump(0x37a)` 校验 `isShowTime()` 与
+  `level>=100 || vip>=3`（否则提示 40000042/80710005）后发
+  `cs_goldenminer_info`+`cs_goldenMiner_pay_reward`，`0x4b68` 到达时
+  `PM_LayerGoldenMinerEntrance::onServerMsgRecv` 创建
+  `PM_LayerGoldenMinerMain`；当前 `0x62ee` stub 返回 count=0、`time` 全 0，
+  入口不可见且直跳被 `isShowTime` 拦截。
+- 客户端状态机：`PM_LayerGoldenMinerMain` 用 `info` 的今日最高分/倍率/次数与
+  `time` 的活动/展示时钟渲染；`onMatchClicked`→`startmatch` 切匹配态，
+  `onCancelClicked`/`onCloseClick`→`cancelmatch`；匹配成功推送后 2 秒拉
+  `gameinfo`，创建 `PM_LayerGoldenMinerGame`，用 `gameEndTime` 倒计时、按
+  `line`/`boxCount`/`boxId`/`boxTypeId` 布置箱子数组、按 `other` 渲染对手；
+  每帧在 state=1 时跑 `updateRobot`（仅整块 Android 对手按
+  `robot_time_min/max` 与 `point/probability` 配模拟分数）、`updateItems`
+  （箱子横移/碰撞，抓取时发 `cs_goldenminer_catch`）、`updateEffect`
+  （buff 过期、结束切 state=2 并刷对手分）；`PM_LayerGoldenMinerReward`
+  分排行/奖励两页读 `rank`/`reward`，奖励行按 `start-end` 区间显示
+  `PM_RewardInfo`；`PM_LayerGoldenMinerAchievement` 用 task 行渲染 4 类任务
+  （type 1 用 `itemId5/itemId6` 配置匹配 taskArg、type 2 的 taskArg
+  0x65..0x69 映射文案、type 3/4 特殊文案）并在 state=1 时可提交；
+  `PM_LayerGoldenMinerExchange` 读背包 21659/21660 数量与
+  `exchange`/`exchange_chip` 配值发 exchange；`PM_LayerGoldenMinerRecharge`
+  用 `technic_match_recharge` 7 行渲染档位并监听 `0x29ed`。
+- 本地配表：`xml/technic_match/technic_match` 1 行 34 列（`time=120`、
+  `player_speed=350`、`item_speed1..4=50/60/70/80`、`angle=30`、`speed=40`、
+  `min=96`、`max=300`、`double=10`、`speed_up/down=5000` 与时间 20、
+  `flow_up/down=3000` 与时间 20、`boom=192`、`garbage_point=1`、
+  `robot_time_min/max=2/5`、`point="0,1,10,15,20,25,30,50"`、
+  `probability="500,1500,2000,3000,1800,600,400,200"`、`exchange=1`、
+  `exchange_chip=40`、`itemId1..6=1001,1002,1003,1021,1011,1031`），仅单局
+  物理/概率与兑换消耗参数；`technic_match_game` 4 行（id 41..44，仅 main/
+  scene/itemId1..6/rod 的 ccbi 路径）；`technic_match_recharge` 7 行（id 1..7，
+  `payid=21110..21116`、`recharge=6/30/50/100/200/500/1000`、赠送钻石
+  60/300/500/1000/2000/5000/10000、赠送入场券 2/10/18/40/98/258/588 与档位图）。
+  `xml/function_rule` type 890 只有中文规则（120 秒对局、积分定胜负、胜/平计
+  每日最高分、每天仅记 1 次最高分并累加进全服排行、每日 1 次免费、
+  21659/21660 兑换次数、每局固定发放入场券碎片、活动结束清次数保留券/碎片、
+  3 积分道具/特殊道具/残渣/炸弹与 5 种 20 秒 buff、参与次数里程碑特殊奖励、
+  结束后 1 天展示期）；`xml/functions` 无 890 入口行；`xml/item/item`
+  21659 入场券 / 21660 入场券碎片（均 Type=19），`item/itemsource` 只有通用
+  Type=305；`xml/email_system` tid 1244/1245/1266 仅排行结算/对局结算/充值
+  奖励文案。全库无成就任务表、局后结算奖励表、排行档位奖励表、充值奖励表和
+  活动时钟/次数/匹配/邮件发奖状态。
+- 服务端现状与冻结原因：`generated_handlers.cpp` 5870–6022 共 14 条全为
+  generated stub（注册 18028–18041）：`time` 回 `{0,0,0,0}`、`info` 回全 0、
+  `exchange` 回 status=0、`startmatch` 回 status=0、`cancelmatch` 回 status=0、
+  `gaming` 回 `{0,0,0}`、`gameinfo` 回 0/空串/0 行、`catch` 回 6 个 0、
+  `task/rank/reward/pay_reward` 回空列表、`commit_task` 回 status=0、
+  `quit` 无体；无任何 0x4b6d/0x4b74/0x4b77 推送与 `0x29ed` 支付回调；
+  `frame.hpp`/`world.cpp`/`catalog.*`/`main.cpp`/`vertical_slice.py`/
+  `persistence_check.py` 未接入，Catalog/Role/repository 无技巧大师赛状态。
+  玩法核心是跨玩家匹配 + 实时对局 + 每日最高分累加全服排行 + 排行/局后/
+  任务/充值奖励，缺全部奖励与状态配表且单玩家无法构造真实对手/排行/发奖，
+  故 14 条全部保留 generated stub，无代码/schema 改动（仍 v85），
+  `vertical_slice` 575 / `persistence_check` 538 / `stub_report` 407/849
+  不变。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。
