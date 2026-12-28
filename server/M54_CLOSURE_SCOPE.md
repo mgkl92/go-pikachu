@@ -133,7 +133,15 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 17 已完成 `PM_MapHallsManager` 道馆系统 9 条取证冻结
+- **A3b 进展**：切片 18 已完成 `PM_3v3MatchInterface` 三条展示查询取证冻结
+  （`0x34bd cs_team_pk_info → 0x34c0 sc_team_pk_close` + push `0x34be
+  sc_team_pk_open`、`0x34c6 → 0x34c7 cs_team_rank`、`0x34c9 → 0x34ca
+  cs_team_record`）：跨玩家赛季/总排行/他人战报流，缺赛季时间、匹配队伍、
+  积分金币经验公式、排名奖励与购买价格配置，且 `role_info` 字段 48..50 恒 0、
+  `0x27b0/0x27b1/0x27b2` 与同 owner 写接口全部未实现，只能返回空表或编造数据，
+  移入 §6 延期冻结（无代码/schema 改动，`vertical_slice` 572 /
+  `persistence_check` 535 / `stub_report` 402/854 不变，见 `M18_GROWTH.md`
+  §4.21）。切片 17 已完成 `PM_MapHallsManager` 道馆系统 9 条取证冻结
   （`0x5eec/0x5eed`、`0x5eee/0x5eef`、`0x5ef0/0x5ef1`、`0x5ef2/0x5ef3`、
   `0x5ef4/0x5ef5`、`0x5ef6/0x5ef7`、`0x5ef8→0x28cb`、`0x5ef9/0x5efa`、
   `0x5efb/0x5efc`）：协议/入口可确认但配表仅 `xml/halls` 8 条展示字段，缺馆主/
@@ -148,8 +156,9 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `M18_GROWTH.md` §4.19）。切片 15 已完成 `PM_SpecialTrainingManager` 精灵特训 5 条
   （`0x5bcd/0x5bcf/0x5bd1/0x5bd3/0x5bd5`，schema v83 四表 + v82→v83 迁移，
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
-  `M18_GROWTH.md` §4.18）。下一刀候选顺序：`PM_3v3MatchInterface`
-  → 极限战/爬塔（已登记不可达）→ KingRace 余量。
+  `M18_GROWTH.md` §4.18）。下一刀候选顺序：极限战/爬塔（已登记不可达）
+  → KingRace 余量；3v3 其余刷新/战斗/调序/自己战报/回放写接口仍留在 A3b-core
+  待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
   largefight、WorldKing、公会战、xbattle/mbattle、爬塔、极限战等可进入玩法，
   按“能进入 → 能打 → 能结算 → 能回放/持久化”收口；
@@ -321,3 +330,48 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     全部不写空 handler，保留 generated stub；无代码/schema 改动（仍 v84），
     `vertical_slice` 仍 572 PASS、`persistence_check` 仍 535 PASS、
     `stub_report --no-log` 仍 402/854。
+
+- `PM_3v3MatchInterface` 三条展示查询（`0x34bd cs_team_pk_info → 0x34c0
+  sc_team_pk_close`（另 push `0x34be sc_team_pk_open`）、`0x34c6 cs_team_rank →
+  0x34c7 sc_team_rank`、`0x34c9 cs_team_record → 0x34ca sc_team_record`，切片 18
+  冻结）：
+  - 入口为 function/court type 206（45 级）；`onLoadingScene`、主城入口
+    `PM_NodeEntranceIndexUnit`、`PM_RefreshManager::function3v3` 与
+    `createFunctionDialog` 发 `0x34db + 0x34bd`，面板页签 2/3/4 分别发
+    `0x34c6/0x34cc/0x34c9`（10 秒节流）。`0x34bd` 的客户端应答 id 是非连续的
+    `0x34c0`，同时存在主动 push `0x34be`。
+  - 线序：`sc_team_pk_close(0x34c0)` = `u128 selfFightPower, u32 selfScore,
+    u32 selfRank, u32 nextTimestamp, u16 memberCount, memberCount×
+    PM_3v3MatchMember{u32 roleID,u128 fightPower,u8 sex,u8 title,u32 head,
+    u16 level,string name,u8 vip}`；`sc_team_pk_open(0x34be)` = `u128
+    selfFightPower,u32 selfRank,u32 selfScore,u8 refreshSelf,u8 refreshOther,
+    u16 myCount+members,u16 enemyCount+members,u32 colosTime`；`sc_team_rank
+    (0x34c7)` = `u32 selfRank,u16 count,count×PM_3v3RankMember{u32 roleID,
+    u128 fightPower,u8 sex,u8 title,u32 head,u16 level,string name,u32 score,
+    u32 rank,u8 vip}`（客户端读后反转数组）；`sc_team_record(0x34ca)` = `u16
+    count,count×PM_1v3Record{u8 isWin,u32 time,string winName,string godName,
+    u16 idCount,idCount×u64}`。`protocol.md` 0x34be 字段列表有误、0x34c0/34c7/
+    34ca 未展开成员行，须以反编译 reader 为准。
+  - `0x34c9` 是页签 4 的“他人战报”流（`PM_3v3ReportUnit::showPageOtherRecord`），
+    u64 列表用于 `0x34d3 cs_team_fight_replay` 回放；页签 3 自己的战报是独立的
+    `0x34cc → 0x34cd PM_3v3Record` 与 `0x34d5` 回放。
+  - 配表缺口：`xml/3v3Match` 仅 3 个 Pileum/11 个 Background/3 个 Order 图片键，
+    `PM_3v3MatchConfig` 只取排行角标与背景；`xml/function_rule` type 206 只有
+    中文说明（45 级、2 天开放 1 天休、15 次每小时回 1、钻石买次数、KOF 残血
+    保留、胜方金币经验、每击败 1 人 +1 积分、赛季末邮件发徽章、可拖拽顺序），
+    无赛季 epoch、匹配/队伍规则、积分金币经验公式、排名奖励表或购买价格表；
+    `xml/email_system` tid 1071 仅邮件文案占位，无奖励内容；`xml/role_vip_config`
+    只有 `pvpteampkmax` 购买上限（0/3/5/…/35），无价格/数量；
+    `xml/union/union_technology` 108000.. 只有“增加3V3积分赛金币产出”文字描述。
+  - 状态缺口：`world.cpp` 的 `role_info` 字段 48/49/50（teamPkTimes/buyTimes/
+    nextTimeTamp）恒为 0；`0x27b1/0x27b2 cs_role_teampktimes_info` 与
+    `0x27b0 sc_role_update_teamPkTimes` 无实现/推送源，且 `cs_role_buy_energy`
+    未特判 type 8（会被当作体力购买次数）；`PM_3v3MatchInterface` 其余写接口
+    `0x34c1/0x34c3/0x34cc/0x34cf/0x34db` 与回放 `0x34d3/0x34d5` 均为
+    generated stub，Role/repository/catalog 无 3v3 赛季/积分/排名/队伍/战报/
+    回放存储。
+  - 冻结结论：三条均为跨玩家 3v3 赛季与纯排行/他人战报展示查询，本地只能返回
+    空表或编造数据，无法形成真实闭环；按规则不写空 handler，保留 generated
+    stub 并登记延期。同 owner 其余写接口仍在 A3b-core 待整体设计。无代码/schema
+    改动（仍 v84），`vertical_slice` 572 / `persistence_check` 535 /
+    `stub_report --no-log` 402/854 不变。

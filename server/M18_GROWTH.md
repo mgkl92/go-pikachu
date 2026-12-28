@@ -1166,6 +1166,69 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   `M54_CLOSURE_SCOPE.md` §6。无代码/schema 改动，`vertical_slice` 572 /
   `persistence_check` 535 / `stub_report --no-log` 402/854 不变。
 
+## 4.21 3V3 积分赛展示查询冻结（M54 A3 切片 18）
+
+- 入口与可达性：`xml/functions` 与 `xml/courtmoudle` 的 3V3 入口为 function/court
+  type 206、`unlocklv=45`（`vip="1"`）；`PM_FunctionManager` 创建
+  `PM_3v3MatchInterface`，其 `onLoadingScene`、`PM_NodeEntranceIndexUnit::
+  onResetWnd`、`PM_RefreshManager::function3v3` 与 `createFunctionDialog` 都先发
+  `0x34db cs_team_new_status` 与 `0x34bd cs_team_pk_info`；面板页签 1/2/3 分别由
+  `PM_3v3MatchMain::onPage2Clicked/onPage3Clicked/onPage4Clicked` 以 10 秒节流发
+  `0x34c6 cs_team_rank` / `0x34cc cs_team_self_record` / `0x34c9 cs_team_record`。
+  ctor 加载 `xml/3v3Match` 并注册 0x34be/34c0/34c2/34c4/34c7/34ca/34cd/34d0/
+  34d1/34d2/34d4/34d6/34dc 回调。
+- 协议（按 `SerBuffer` 读取顺序而非 `protocol.md` 的扁平列表）：
+  - `0x34bd cs_team_pk_info` 空请求，客户端请求对象把应答 id 设为 **0x34c0**
+    （`request+3`）；另有服务器主动推送 `0x34be sc_team_pk_open`。`0x34c0
+    sc_team_pk_close` 把本地 `open` 置 0，随后读 `u128 selfFightPower, u32
+    selfScore, u32 selfRank, u32 nextTimestamp, u16 memberCount, memberCount×
+    PM_3v3MatchMember`。`0x34be sc_team_pk_open` 置 `open=1`，读 `u128
+    selfFightPower, u32 selfRank, u32 selfScore, u8 refreshSelf, u8
+    refreshOther, u16 myCount+members, u16 enemyCount+members, u32 colosTime`。
+    `protocol.yaml/md` 对 0x34be 的字段列表多出重复 u32/u8，对 0x34c0 等漏掉
+    count 后的成员行，实现时必须以反编译 reader 为准。
+  - 成员行 `PM_3v3MatchMember::read` 为 `u32 roleID, u128 fightPower, u8 sex,
+    u8 title, u32 head, u16 level, string name, u8 vip`（纯玩家资料，不含精灵/队伍
+    数据）；`PM_3v3MatchMember2` 只多读 `u8 isDead`。
+  - `0x34c6 cs_team_rank` → `0x34c7 sc_team_rank`：读取 `u32 selfRank, u16
+    count, count×PM_3v3RankMember`，行序 `u32 roleID, u128 fightPower, u8 sex,
+    u8 title, u32 head, u16 level, string name, u32 score, u32 rank, u8 vip`；
+    客户端读完后 `reverseObjects`。请求仅在页签 2 且距上次 >10 秒时发出。
+  - `0x34c9 cs_team_record` → `0x34ca sc_team_record`：读取 `u16 count,
+    count×PM_1v3Record`，行序 `u8 isWin, u32 time, string winName, string
+    godName, u16 idCount, idCount×u64`。这是页签 4 的“他人战报”流
+    （`showPageOtherRecord`），与页签 3 的自己战报 `0x34cc cs_team_self_record →
+    0x34cd PM_3v3Record` 分离；行尾 u64 列表就是回放 id，点击回放走
+    `PM_3v3ReportUnit::cs_team_fight_replay 0x34d3`（自己战报走 0x34d5）。
+- 配表取证：`xml/3v3Match` 仅 3 个 Pileum、11 个 Background、3 个 Order
+  图片资源，`PM_3v3MatchConfig` 只按 rank 键取角标/背景；`xml/function_rule`
+  functionType 206 仅是一段中文规则（45 级开放、开放 2 天休息 1 天、初始 15 次
+  每小时回 1、可用钻石购买次数、KOF 制且胜者残血保留、胜方获金币经验、每击败
+  1 个对手得 1 积分、赛季结束按积分排名邮件发徽章、战前可拖拽顺序），没有可
+  机读的赛季起始时间、匹配/队伍规则、积分与金币经验公式、段位/排名奖励表、
+  购买次数价格表。`xml/email_system` tid 1071 只有标题/正文模板（`@(0)@` 排名、
+  `@(1)@` 积分占位），不含奖励内容表；`xml/role_vip_config` 只有 `pvpteampkmax`
+  各 VIP 的购买上限（0/3/5/7/…/35），无单次价格/数量；`xml/union/union_technology`
+  108000.. 仅描述“增加3V3积分赛的金币产出”，无当前可解析数值。`xml/commonconfig`
+  与其余 396 张表中没有任何 3v3 赛季/排行/战报/奖励表。
+- 服务端现状缺口：`world.cpp` 写 `role_info` 字段 48/49/50（`setTeamPkTimes`/
+  `setTeamPkBuyTimes`/`setNextTeamPkTime`）恒为 0；`0x27b1
+  cs_role_teampktimes_info → 0x27b2 sc_role_teampktimes_info` 仍是 generated
+  stub（应答布局 `u8 timesOnce, u16 limit, u16 count, count×u16 costs`），
+  `0x27b0 sc_role_update_teamPkTimes` 没有推送源；`cs_role_buy_energy` 服务端
+  只特判 type 7，其余按体力购买次数继续走 `role_buyenergy` 价格表，客户端
+  3V3 用的 type 8 会被误当体力次数；`PM_3v3MatchInterface` 的 8 条请求
+  (`0x34c1/0x34c3/0x34c6/0x34c9/0x34cc/0x34cf/0x34db` 与 `PM_3v3ReportUnit`
+  的 `0x34d3/0x34d5`) 全部是 generated stub；Role/repository/catalog 无任何
+  3v3 赛季、积分、排名、队伍、战报或回放存储。
+- 冻结结论：`0x34bd/0x34c6/0x34c9` 是跨玩家 3v3 赛季状态、总排行榜与他人战报
+  回放流的纯展示查询；单机单账号且缺赛季/奖励/匹配/战报配置与任何写接口时，
+  只能返回空表或编造数据，无法形成真实可验收闭环。三条按规则冻结并移入
+  `M54_CLOSURE_SCOPE.md` §6，不写空 handler、保留 generated stub；同 owner
+  其余写接口（刷新/战斗/调序/自己战报/回放等）仍留在 A3b-core 待整体设计，本次
+  不改动。无代码/schema 改动（仍 v84），`vertical_slice` 572 /
+  `persistence_check` 535 / `stub_report --no-log` 402/854 不变。
+
 ---
 
 ## 5. 缺口（下一刀）

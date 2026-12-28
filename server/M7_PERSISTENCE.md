@@ -278,6 +278,10 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > M54 A3 切片 17 完成 `PM_MapHallsManager` 道馆系统 9 条取证冻结（依赖联盟大赛
 > 馆主/首席/学徒跨角色状态与未配置的挑战/每日收益，无状态写入），无代码/schema
 > 改动、无新增持久化 phase，仍 **schema v84 / 535 条断言**。
+> M54 A3 切片 18 完成 `PM_3v3MatchInterface` 三条展示查询取证冻结（`0x34bd` 赛季/
+> 队伍状态、`0x34c6` 纯排行、`0x34c9` 他人战报流；服务端无赛季/排名/队伍/战报
+> 配置与存储，`role_info` teamPk 字段与 `0x27b0/0x27b1/0x27b2` 亦未实现），无代码/
+> schema 改动、无新增持久化 phase，仍 **schema v84 / 535 条断言**。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |
