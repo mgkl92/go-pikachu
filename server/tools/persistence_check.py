@@ -9704,9 +9704,10 @@ def main() -> int:
         md81_bad_get = Reader(md81.call(
             0x4D5F, struct.pack(">I", 999)).payload).u8()
 
-        # Mirage (type 50000) bypasses the normal/alpha star gate, supports the
-        # shadow detail path (mirror=1, pos=0..7), and keeps the slot/subtype
-        # checks. Claim tasks 3/5/7/9 to cover normal, alpha and shadow kinds.
+        # Mirage (type 50000): main formation refresh shows alpha kind1 medals
+        # with mirror=0; shadow team members (getIsHaveFreeMedalMir kind=2) use
+        # shadow kind2 medals and ShadowDetail sends mirror=1. The mirage ger
+        # must have been placed in role.mirage_team (cs_mirage_standup).
         md81_claims = {}
         for tid in (3, 4, 5, 7, 9):
             rr = Reader(md81.call(0x4D5F, struct.pack(">I", tid)).payload)
@@ -9723,9 +9724,13 @@ def main() -> int:
         md81_mirage_normal = Reader(md81.call(
             0x4D68, struct.pack(">QQBBB", md81_uids[43005], md81_mirage_uid,
                                 2, 1, 0)).payload).u8()
+        md81_slot_trans = Reader(md81.call(
+            0x4D6A, struct.pack(">QB", md81_uids[43009], 1)).payload).u8()
         md81_mirage_slot_conflict = Reader(md81.call(
-            0x4D68, struct.pack(">QQBBB", md81_uids[43004], md81_mirage_uid,
-                                2, 1, 0)).payload).u8()
+            0x4D68, struct.pack(">QQBBB", md81_uids[43009], md81_mirage_uid,
+                                1, 1, 0)).payload).u8()
+        md81_subtype_trans = Reader(md81.call(
+            0x4D6A, struct.pack(">QB", md81_uids[43007], 1)).payload).u8()
         md81_mirage_subtype = Reader(md81.call(
             0x4D68, struct.pack(">QQBBB", md81_uids[43007], md81_mirage_uid,
                                 4, 1, 0)).payload).u8()
@@ -9734,19 +9739,33 @@ def main() -> int:
                                 8, 1, 0)).payload).u8()
         md81_mirage_shadow_trans = Reader(md81.call(
             0x4D6A, struct.pack(">QB", md81_uids[43004], 2)).payload).u8()
+        md81_mirage_shadow_unlisted = Reader(md81.call(
+            0x4D68, struct.pack(">QQBBB", md81_uids[43004], md81_mirage_uid,
+                                4, 1, 1)).payload).u8()
+        md81_mirage_shadow_mirror0 = Reader(md81.call(
+            0x4D68, struct.pack(">QQBBB", md81_uids[43004], md81_mirage_uid,
+                                4, 1, 0)).payload).u8()
+        md81_standup = Reader(md81.call(
+            0x4DC1, struct.pack(">BQ", 1, md81_mirage_uid)).payload).u8()
         md81_mirage_shadow_wear = Reader(md81.call(
             0x4D68, struct.pack(">QQBBB", md81_uids[43004], md81_mirage_uid,
                                 4, 1, 1)).payload).u8()
         md81_mirage_unwear = Reader(md81.call(
             0x4D68, struct.pack(">QQBBB", md81_uids[43004], md81_mirage_uid,
                                 4, 0, 1)).payload).u8()
+        md81_normal_shadow_mirror1 = Reader(md81.call(
+            0x4D68, struct.pack(">QQBBB", md81_uids[43004], md81_ger_uid,
+                                0, 1, 1)).payload).u8()
+        md81_normal_shadow_mirror0 = Reader(md81.call(
+            0x4D68, struct.pack(">QQBBB", md81_uids[43004], md81_ger_uid,
+                                0, 1, 0)).payload).u8()
         md81_mirage_rows = medal_infos(md81)
         md81_mirage_by_item = {row["item"]: row for row in md81_mirage_rows}
         md81.close()
         failures += not step(
             "normal pos 7 alpha wears on star 8, normal is refused with status "
-            "2, an unknown task id returns 1 and mirage type 50000 accepts "
-            "pos 0 / alpha / shadow mirror=1",
+            "2, an unknown task id returns 1, mirage gers accept alpha best "
+            "with mirror=0, shadow kind2 needs mirror=1 on a mirage-team member",
             md81_ger_count >= 1 and md81_get1 == 0 and md81_get2 == 0
             and md81_uid1 > 0 and md81_uid2 > 0
             and md81_alpha_trans == 0 and md81_alpha_wear == 0
@@ -9757,18 +9776,29 @@ def main() -> int:
             and md81_mirage_uid > 0
             and md81_claims == {3: (0, 3), 4: (0, 4), 5: (0, 5),
                                 7: (0, 7), 9: (0, 9)}
-            and md81_mirage_pos0 == 0
+            and md81_mirage_pos0 == 2
             and md81_mirage_alpha == 0 and md81_mirage_alpha_wear == 0
-            and md81_mirage_normal == 0
-            and md81_mirage_slot_conflict == 1 and md81_mirage_subtype == 2
+            and md81_mirage_normal == 2
+            and md81_slot_trans == 0 and md81_mirage_slot_conflict == 1
+            and md81_subtype_trans == 0 and md81_mirage_subtype == 2
             and md81_mirage_pos8 == 2
-            and md81_mirage_shadow_trans == 0 and md81_mirage_shadow_wear == 0
+            and md81_mirage_shadow_trans == 0
+            and md81_mirage_shadow_unlisted == 2
+            and md81_mirage_shadow_mirror0 == 2
+            and md81_standup == 0
+            and md81_mirage_shadow_wear == 0
             and md81_mirage_unwear == 0
-            and md81_mirage_by_item.get(43002, {}).get("ger") == md81_mirage_uid
+            and md81_normal_shadow_mirror1 == 2
+            and md81_normal_shadow_mirror0 == 2
+            and md81_mirage_by_item.get(43002, {}).get("ger") == 0
             and md81_mirage_by_item.get(43002, {}).get("slot") == 0
             and md81_mirage_by_item.get(43003, {}).get("kind") == 1
             and md81_mirage_by_item.get(43003, {}).get("slot") == 1
-            and md81_mirage_by_item.get(43005, {}).get("slot") == 2
+            and md81_mirage_by_item.get(43003, {}).get("ger") == md81_mirage_uid
+            and md81_mirage_by_item.get(43005, {}).get("slot") == 0
+            and md81_mirage_by_item.get(43005, {}).get("ger") == 0
+            and md81_mirage_by_item.get(43007, {}).get("kind") == 1
+            and md81_mirage_by_item.get(43007, {}).get("ger") == 0
             and md81_mirage_by_item.get(43004, {}).get("kind") == 2
             and md81_mirage_by_item.get(43004, {}).get("ger") == 0
             and md81_mirage_by_item.get(43004, {}).get("slot") == 0,
@@ -9779,8 +9809,11 @@ def main() -> int:
             f"{md81_mirage_alpha_wear} normal={md81_mirage_normal} "
             f"slot/subtype/pos8={md81_mirage_slot_conflict}/"
             f"{md81_mirage_subtype}/{md81_mirage_pos8} "
-            f"shadow={md81_mirage_shadow_trans}/{md81_mirage_shadow_wear}/"
-            f"{md81_mirage_unwear} rows={md81_mirage_by_item}")
+            f"shadow={md81_mirage_shadow_trans}/"
+            f"{md81_mirage_shadow_unlisted}/{md81_mirage_shadow_mirror0}/"
+            f"{md81_standup}/{md81_mirage_shadow_wear}/{md81_mirage_unwear} "
+            f"normal_shadow={md81_normal_shadow_mirror1}/"
+            f"{md81_normal_shadow_mirror0} rows={md81_mirage_by_item}")
 
         print("phase 82: M46f mega 第 5 槽觉醒/重铸消耗")
         m82_acct = account + "aw82mega"

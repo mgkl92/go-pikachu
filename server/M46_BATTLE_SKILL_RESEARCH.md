@@ -2994,3 +2994,17 @@ M46g 当时验证基线（临时高端口 + `/tmp` 新库）：`vertical_slice.p
 `M54_CLOSURE_SCOPE.md` §6。测试：`vertical_slice` 576 PASS，
 `persistence_check` 539 PASS（phase 79/81 + v85→v86 fixture），`stub_report`
 408-848（测试钩子 0xF005 计入 implemented）。
+
+### 8.37 M46j：mirror/shadow 奖章穿戴约束（无 schema 改动）
+
+`PM_LayerMedalChooseShadowDetail::onWearClick/onDownClick` 固定发
+`cs_medal_wear(pos=0..7, mirror=1)`；`PM_NodeMedalChooseDetail::onWearClick`
+幻影分支循环发 `mirror=0`，普通分支固定 `pos=7, mirror=0`。
+`getIsHaveFreeMedalMir(param)` 比较 `p_medal_info+0x36` (`kind`)：
+mirage 主阵容（`refreshMirMedalInfo`）只列 `kind==1` alpha；
+`PM_LayerTeamShadowMedal`/`isHaveFreeMedalByGerUId` 只列 `kind==2` 暗影，其目标
+精灵来自 `role.mirage_team`（槽 1..7）。`OnMedalWear` 据此校验：`mirror!=0`
+要求 `kind==2` 且精灵在 `role.mirage_team`；`mirror==0` 且 mirage 精灵要求
+`kind==1`；普通精灵沿用 star 门槛并拒绝 `kind==2`，不匹配统一回 `status 2`。
+`vertical_slice.py` 577 PASS、`persistence_check.py` 539 PASS、`--self-test` 与
+ctest 通过；schema 仍 v86，无 stub 变化。

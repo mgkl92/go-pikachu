@@ -17893,6 +17893,27 @@ def run(port: int, account: str) -> bool:
         f"pos8/255={md_pos_eight}/{md_pos_max} "
         f"missing={md_missing_medal}/{md_missing_ger}")
 
+    # M46j: mirror/shadow scope. Shadow detail sends mirror=1 for a shadow
+    # kind2 medal on a mirage-team member; normal detail sends mirror=0 and
+    # only shows kind0 (star != 8) or kind1 (star == 8); mirage formation
+    # refresh shows kind1. A shadow medal on a normal spirit fails both.
+    md_shadow_trans = Reader(md.call(0x4D6A, struct.pack(
+        ">QB", md_slot_medals[43021], 2)).payload).u8()
+    md_shadow_mirror0 = Reader(md.call(0x4D68, struct.pack(
+        ">QQBBB", md_slot_medals[43021], md_ger_uid, 0, 1, 0)).payload).u8()
+    md_shadow_mirror1_normal = Reader(md.call(0x4D68, struct.pack(
+        ">QQBBB", md_slot_medals[43021], md_ger_uid, 0, 1, 1)).payload).u8()
+    md_shadow_restore = Reader(md.call(0x4D6A, struct.pack(
+        ">QB", md_slot_medals[43021], 0)).payload).u8()
+    failures += not step(
+        "shadow kind2 needs mirror=1 on a mirage-team member: a normal spirit "
+        "rejects kind2 with mirror=0 and mirror=1 (status 2)",
+        md_shadow_trans == 0 and md_shadow_mirror0 == 2
+        and md_shadow_mirror1_normal == 2 and md_shadow_restore == 0,
+        f"trans={md_shadow_trans} mirror0={md_shadow_mirror0} "
+        f"mirror1_normal={md_shadow_mirror1_normal} "
+        f"restore={md_shadow_restore}")
+
     # Formations depend only on worn medal items: removing one required medal
     # moves formation 2 back to inactive, re-wearing it restores the buff.
     md_combo_uid6 = md_slot_medals[43006]

@@ -3552,6 +3552,42 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
 增加 `medal_progress` 持久化、v85→v86 迁移与 v54 旧库 fixture，phase 81 补
 伤害后领奖）；`stub_report` 408-848（新增测试钩子 0xF005 计入 implemented，无客户端协议变化）。
 
+
+## 4.45 M46j：mirror/shadow 奖章穿戴约束
+
+客户端反编译证据（`PM_MedalManager`、`PM_LayerMedalChooseShadow*`、
+`PM_NodeMedalChooseDetail`、`PM_LayerFormationGerEquip`）：
+
+- 奖章种类 `p_medal_info+0x36`（`kind`）对应图鉴 `type-1`：0 普通、1 alpha、
+  2 暗影。`refreshMedalInfo` 对普通精灵按 `getIsHaveFreeMedal(star==8)` 选
+  kind0（star!=8）或 kind1（star==8）；`refreshMirMedalInfo` 对幻影精灵调用
+  `getIsHaveFreeMedalMir(param=1, ...)`，只承认空闲的 **kind1** alpha 奖章；
+  `PM_LayerTeamShadowMedal/onResetWnd` 与 `PM_TeamShadowManager::
+  isHaveFreeMedalByGerUId` 调用 `getIsHaveFreeMedalMir(2, ...)`，只承认空闲的
+  **kind2** 暗影奖章。
+- 暗影详情页 `PM_LayerMedalChooseShadowDetail::onWearClick/onDownClick` 固定发
+  `cs_medal_wear(..., pos=0..7, mirror=1)`；普通详情页 `onDownClick` 固定
+  `pos=7, mirror=0`；幻影formation分支 `PM_NodeMedalChooseDetail::onWearClick`
+  扫描 0..7 槽并循环发 `mirror=0`。`TeamShadow` 面板的`gerId` 来自
+  `PM_TeamShadowManager::getTeamMemberByIndex`，即 `role.mirage_team` 槽位 1..7。
+- 状态码语义不变：`status 2`（80890005“该徽章不能穿戴在该位置”）覆盖种类/范围
+  不匹配。
+
+服务端 `World::OnMedalWear` 落地：
+
+- `mirror != 0`：仅接受 `medal.kind == 2` 且目标精灵在 `role.mirage_team`
+  (槽 1..7) 中，否则 `status 2`；
+- `mirror == 0` 且目标为 mirage 精灵（`GerProto::is_mirage`）：仅接受
+  `kind == 1`；
+- `mirror == 0` 且普通精灵：沿用 star 门槛（`kind0` 需 star!=8、`kind1` 需
+  star==8），`kind2` 直接 `status 2`。卸下路径保持原有归属校验，不受 mirror
+  约束影响。
+- 无 schema 变化（仍 v86）。测试：`vertical_slice.py` 新增 1 条 shadow kind2
+  在普通精灵 mirror=0/1 均返回 2（576→**577 PASS**）；`persistence_check.py`
+  phase 81 改为 mirage 只收 alpha kind1（mirror=0）、shadow kind2 需先
+  `cs_mirage_standup 0x4DC1` 入幻影队伍再 mirror=1 穿戴、未入队/普通精灵
+  mirror=1 均拒绝，断言数保持 539 PASS。
+
 ---
 
 ## 5. 缺口（下一刀）

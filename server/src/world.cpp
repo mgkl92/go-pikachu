@@ -6605,14 +6605,35 @@ void World::OnMedalWear(SessionState* session, SerBuffer* in, SerBuffer* out) {
         const GerProto* ger_proto =
             catalog_ == nullptr ? nullptr : catalog_->FindAnyGer(ger->type_id);
         const bool is_mirage = ger_proto != nullptr && ger_proto->is_mirage;
-        // The normal detail page hardcodes slot 7 (PM_LayerFormationGerEquip::
-        // onMedalClick / refreshMedalInfo); shadow detail and the mirage
-        // formation refresh scan slots 0..7 (observed on device: normal wear
-        // sends pos=7 mirror=0, shadow wear sends pos=0..7 mirror=1). Normal
-        // medals fit star < 8 spirits and alpha medals fit star 8, while mirage
-        // spirits (xml/mirgeneral) have no star gate.
-        if (!is_mirage && medal->kind == 0 && ger->star == 8) status = 2;
-        if (!is_mirage && medal->kind == 1 && ger->star != 8) status = 2;
+        // The normal detail page hardcodes slot 7 (PM_NodeMedalChooseDetail::
+        // onWearClick/onDownClick); shadow detail (PM_LayerMedalChooseShadow
+        // Detail) and the mirage formation refresh scan slots 0..7. Client
+        // gating evidence: normal detail picks kind 0 for star != 8 and kind 1
+        // for star == 8; mirage formation refresh (refreshMirMedalInfo) asks
+        // getIsHaveFreeMedalMir(kind=1, ...), so mirage spirits use alpha
+        // medals; TeamShadow (getIsHaveFreeMedalMir(kind=2, ...)) uses shadow
+        // medals and its detail page sends mirror=1 for a member of
+        // role.mirage_team. Reject any medal/scope mismatch with status 2
+        // ("该徽章不能穿戴在该位置").
+        bool in_mirage_team = false;
+        for (uint8_t slot = Role::kMirageTeamMinSlot;
+             slot <= Role::kMirageTeamMaxSlot; ++slot) {
+          if (role->mirage_team[slot] == ger->id) {
+            in_mirage_team = true;
+            break;
+          }
+        }
+        if (mirror != 0) {
+          if (medal->kind != 2 || !in_mirage_team) status = 2;
+        } else if (is_mirage) {
+          if (medal->kind != 1) status = 2;
+        } else if (medal->kind == 0) {
+          if (ger->star == 8) status = 2;
+        } else if (medal->kind == 1) {
+          if (ger->star != 8) status = 2;
+        } else {
+          status = 2;
+        }
         if (status == 3) {
           status = 0;
           for (const Medal& other : role->medals) {
@@ -6642,7 +6663,6 @@ void World::OnMedalWear(SessionState* session, SerBuffer* in, SerBuffer* out) {
       }
     }
   }
-  (void)mirror;
   out->WriteU8(status);
   out->WriteU64(uid);
   out->WriteU64(ger_uid);

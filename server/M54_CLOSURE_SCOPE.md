@@ -115,7 +115,9 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 - `0x4D61` 真实触发源：type 17/21 万/亿伤害任务已接入战斗累计伤害与 schema v86
   `medal_progress`，未达标拒领、显示进度变化才推 0x4D61（`M18_GROWTH.md` §4.44、
   `M46_BATTLE_SKILL_RESEARCH.md` §8.36）；其余 21 条任务类型无对应服务端累计点，
-  登记 §6 冻结；mirror/shadow 服务端约束、组合战斗实际 buff 仍待复核；
+  登记 §6 冻结；mirror/shadow 约束已按客户端分支落地（`M18_GROWTH.md` §4.45、
+  `M46_BATTLE_SKILL_RESEARCH.md` §8.37：mirror=1 仅 shadow kind2 + 幻影队伍成员，
+  mirage 主阵容 kind1、普通精灵 star 门槛）；组合战斗实际 buff 仍待复核；
 - 升级/分解成本与 `skill5` 未覆盖语义（`skill5` 残留 1001/1002/1007/1009/
   1010/17348/27348 已于 M46c-18 补齐，见 `M18_GROWTH.md` §4.43）；
 - 5% 无视无敌、诅咒未接管主动技能（5% 无视无敌与 37141/47139 修养生息、

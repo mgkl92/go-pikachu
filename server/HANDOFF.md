@@ -14,7 +14,7 @@
 SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项全部验收，不可达项已留证**。
 当前 schema **v86**，构建/自测/ctest 全绿：
 
-- `vertical_slice.py`：**576 PASS**（M46g 收口新增 1 条 0x4D61 真实进度/推送断言）
+- `vertical_slice.py`：**577 PASS**（M46j 新增 mirror/shadow 穿戴约束断言）
 - `persistence_check.py`：**539 PASS**（M46g 收口 schema v86 新增 `medal_progress`，phase 79/81 与 v85→v86 fixture，共 539 条断言；
   `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46g 奖章（含复核 phase 81）、M46i
   天赋树/训练师专精、M47 幻影队伍、M48 职业修为/战斗技能与 M49a 战斗接入、
@@ -628,6 +628,10 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   mirror/shadow 约束、组合战斗 buff、升级/分解成本）；低优先幻影奖章面板
   0x4DBD seed。
 
+- M46j mirror/shadow 约束（§8.37，`M18_GROWTH.md` §4.45）：`cs_medal_wear`
+  `mirror=1` 仅允许 `kind2` 暗影奖章且精灵在 `role.mirage_team`；`mirror=0` 的
+  mirage 精灵仅收 `kind1` alpha、普通精灵沿用 star 门槛并拒绝 kind2；不匹配回
+  `status 2`。`vertical_slice` 577 / `persistence_check` 539，schema 仍 v86。
 **已知不可达/阻塞（不再反复消耗，除非有新入口证据）**：
 
 - A2 `Proto_soulEquip` 融合/洗练/重铸/萃取链 7 条（`0x60E1/0x60E3/0x60E5/0x60E7/
