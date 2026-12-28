@@ -15,8 +15,8 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
 当前 schema **v86**，构建/自测/ctest 全绿：
 
 - `vertical_slice.py`：**577 PASS**（M46j 新增 mirror/shadow 穿戴约束断言）
-- `persistence_check.py`：**541 PASS**（M46g 收口 schema v86 新增 `medal_progress`，phase 79/81 与 v85→v86 fixture；M54 A4 phase 139
-  新增新号闭环与 SIGKILL 恢复断言；另含 `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46i
+- `persistence_check.py`：**543 PASS**（M46g 收口 schema v86 新增 `medal_progress`，phase 79/81 与 v85→v86 fixture；M54 A4 phase 139
+  新增新号闭环与 SIGKILL 恢复断言，phase 140 新增 v84→v86 连续迁移保留经济状态断言；另含 `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46i
   天赋树/训练师专精、M47 幻影队伍、M48 职业修为/战斗技能与 M49a 战斗接入、
   M13 13.7 战报/回放持久化）
 - `stub_report.py --no-log`：408 implemented / 848 stubs
@@ -693,8 +693,10 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   不另立协议；奖章 up/break/destroy 成本无客户端调用点保持现状。
 - M54 A4 新号 E2E/arm64 回归（`M18_GROWTH.md` §4.49）：协议级 phase 139 覆盖
   新号 login → 免费抽精灵/装备 → 上阵 → 经验果 → 副本 30001/30002 → 星箱奖励 →
-  商店购买 → 装备/强化 → 再战 → SIGKILL 恢复（`persistence_check` 541 PASS，
-  schema v86）；arm64 原客户端在 fresh DB 上跑通新号 `armfresh` 主城 → 免费扭蛋
+  商店购买 → 装备/强化 → 再战 → SIGKILL 恢复（`persistence_check` 543 PASS，
+  schema v86）；phase 140 额外验证 v84→v86 连续迁移保留该角色经济状态并重建
+  `role_bounty_*`/`medal_progress`；A4 覆盖审计矩阵见 `M54_CLOSURE_SCOPE.md` §4。
+  arm64 原客户端在 fresh DB 上跑通新号 `armfresh` 主城 → 免费扭蛋
   5 连（`0x2ef1` 产出 3023）→ 第 1 章 30001 战斗 3 星胜利结算（exp/gold=12，
   星数 3/6，能量 119/120），全程 548 请求 / 226 命令 / 113 个既有非闭环桩命中。
   注意 `m5_launch.sh` 强制加载场景跳过 `cs_account_login`，fresh DB 需先用协议

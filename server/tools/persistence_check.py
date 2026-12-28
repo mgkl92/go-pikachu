@@ -225,6 +225,11 @@ What the check owns:
      equip/reinforce (0x2973/0x297C), and another win -- then SIGKILLs and
      verifies the currencies, both spirits, formation, item_equip rows, item
      level, dungeon attempts and star-box bitmask survive from SQLite.
+  49. A4 near-current migration (phase 140, schema v84 -> v86): drop only the
+     v85 bounty tables and v86 medal_progress from the phase-139 database, set
+     user_version=84, restart and verify the binary recreates all four tables
+     while preserving the A4 role's role/item/ger/item_equip/item_level/
+     formation/dungeon_clear/dungeon_attempt rows and protocol snapshot.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -22400,6 +22405,169 @@ def main() -> int:
             f"rows={e2e_re_rows}/{e2e_re_rows_ok} rest={e2e_re_rest} "
             f"star_box={e2e_re_star_box} db_version={e2e_db_version} "
             f"db_gers={e2e_db_gers} db_equips={e2e_db_equips}")
+
+        print("\nPhase 140: A4 near-current migration v84 -> v86 keeps economy state")
+        mig_pre = login(args.port, e2e_acct)
+        drain_pushes(mig_pre)
+        mig_pre_snap = role_snapshot(mig_pre)
+        mig_pre_bag = dict(bag_items(mig_pre))
+        mig_pre_gers = {rec["ger_id"]: rec for rec in ger_records(mig_pre)}
+        mig_pre_equips = sorted(
+            (row["item_id"], row["ger_id"], row["pos"])
+            for row in item_equips(mig_pre))
+        mig_pre_levels = bag_levels(mig_pre)
+        mig_pre_rows, mig_pre_rows_ok = ger_pos_entries(mig_pre)
+        mig_pre_rest = battle_info_rest(mig_pre, CHAPTER_ID, DUNGEON_1)
+        mig_pre_star = battle_info_star_rewarded(mig_pre, CHAPTER_ID)
+        mig_pre.close()
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        mig_role_id = con.execute(
+            "SELECT id FROM role WHERE account_id=(SELECT id FROM account "
+            "WHERE name=?)", (e2e_acct,)).fetchone()[0]
+        mig_role_row = con.execute(
+            "SELECT * FROM role WHERE id=?", (mig_role_id,)).fetchone()
+        mig_item_rows = con.execute(
+            "SELECT * FROM item WHERE role_id=? ORDER BY item_id",
+            (mig_role_id,)).fetchall()
+        mig_ger_rows = con.execute(
+            "SELECT * FROM ger WHERE role_id=? ORDER BY id",
+            (mig_role_id,)).fetchall()
+        mig_equip_rows = con.execute(
+            "SELECT * FROM item_equip WHERE role_id=? "
+            "ORDER BY item_id,pos", (mig_role_id,)).fetchall()
+        mig_level_rows = con.execute(
+            "SELECT * FROM item_level WHERE role_id=? ORDER BY item_id",
+            (mig_role_id,)).fetchall()
+        mig_form_rows = con.execute(
+            "SELECT * FROM role_formation WHERE role_id=? ORDER BY pos",
+            (mig_role_id,)).fetchall()
+        mig_clear_rows = con.execute(
+            "SELECT * FROM dungeon_clear WHERE role_id=? ORDER BY dungeon_id",
+            (mig_role_id,)).fetchall()
+        mig_attempt_rows = con.execute(
+            "SELECT * FROM dungeon_attempt WHERE role_id=? ORDER BY dungeon_id",
+            (mig_role_id,)).fetchall()
+        mig_progress_before = con.execute(
+            "SELECT battle_damage FROM medal_progress WHERE role_id=?",
+            (mig_role_id,)).fetchone()
+        for table in ("role_bounty_unit", "role_bounty_tier",
+                      "role_bounty_state", "medal_progress"):
+            con.execute(f"DROP TABLE {table}")
+        con.execute("PRAGMA user_version=84")
+        con.commit()
+        con.close()
+
+        server.start()
+        con = sqlite3.connect(args.db)
+        mig_version = con.execute("PRAGMA user_version").fetchone()[0]
+        mig_tables = sorted(row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+            "('role_bounty_unit','role_bounty_tier','role_bounty_state',"
+            "'medal_progress')"))
+        mig_progress_after = con.execute(
+            "SELECT COUNT(*) FROM medal_progress WHERE role_id=?",
+            (mig_role_id,)).fetchone()[0]
+        mig_bounty_counts = (
+            con.execute("SELECT COUNT(*) FROM role_bounty_state WHERE role_id=?",
+                        (mig_role_id,)).fetchone()[0],
+            con.execute("SELECT COUNT(*) FROM role_bounty_tier WHERE role_id=?",
+                        (mig_role_id,)).fetchone()[0],
+            con.execute("SELECT COUNT(*) FROM role_bounty_unit WHERE role_id=?",
+                        (mig_role_id,)).fetchone()[0],
+        )
+        mig_role_row2 = con.execute(
+            "SELECT * FROM role WHERE id=?", (mig_role_id,)).fetchone()
+        mig_item_rows2 = con.execute(
+            "SELECT * FROM item WHERE role_id=? ORDER BY item_id",
+            (mig_role_id,)).fetchall()
+        mig_ger_rows2 = con.execute(
+            "SELECT * FROM ger WHERE role_id=? ORDER BY id",
+            (mig_role_id,)).fetchall()
+        mig_equip_rows2 = con.execute(
+            "SELECT * FROM item_equip WHERE role_id=? "
+            "ORDER BY item_id,pos", (mig_role_id,)).fetchall()
+        mig_level_rows2 = con.execute(
+            "SELECT * FROM item_level WHERE role_id=? ORDER BY item_id",
+            (mig_role_id,)).fetchall()
+        mig_form_rows2 = con.execute(
+            "SELECT * FROM role_formation WHERE role_id=? ORDER BY pos",
+            (mig_role_id,)).fetchall()
+        mig_clear_rows2 = con.execute(
+            "SELECT * FROM dungeon_clear WHERE role_id=? ORDER BY dungeon_id",
+            (mig_role_id,)).fetchall()
+        mig_attempt_rows2 = con.execute(
+            "SELECT * FROM dungeon_attempt WHERE role_id=? ORDER BY dungeon_id",
+            (mig_role_id,)).fetchall()
+        con.close()
+
+        mig_post = login(args.port, e2e_acct)
+        drain_pushes(mig_post)
+        mig_post_snap = role_snapshot(mig_post)
+        mig_post_bag = dict(bag_items(mig_post))
+        mig_post_gers = {rec["ger_id"]: rec for rec in ger_records(mig_post)}
+        mig_post_equips = sorted(
+            (row["item_id"], row["ger_id"], row["pos"])
+            for row in item_equips(mig_post))
+        mig_post_levels = bag_levels(mig_post)
+        mig_post_rows, mig_post_rows_ok = ger_pos_entries(mig_post)
+        mig_post_rest = battle_info_rest(mig_post, CHAPTER_ID, DUNGEON_1)
+        mig_post_star = battle_info_star_rewarded(mig_post, CHAPTER_ID)
+        mig_post.close()
+
+        failures += not step(
+            "a v84 database migrates to schema v86, recreates all three "
+            "role_bounty tables plus medal_progress and resets progress to 0",
+            mig_version == SCHEMA_VERSION
+            and mig_tables == ["medal_progress", "role_bounty_state",
+                               "role_bounty_tier", "role_bounty_unit"]
+            and mig_progress_before is not None
+            and mig_progress_before[0] > 0
+            and mig_progress_after == 0
+            and mig_bounty_counts == (0, 0, 0),
+            f"version={mig_version} tables={mig_tables} "
+            f"progress={mig_progress_before}->{mig_progress_after} "
+            f"bounty_counts={mig_bounty_counts}")
+
+        failures += not step(
+            "the v84->v86 migration keeps the A4 role row, items, spirits, "
+            "equipment, levels, formation and dungeon progress intact",
+            mig_role_row2 == mig_role_row
+            and mig_item_rows2 == mig_item_rows
+            and mig_ger_rows2 == mig_ger_rows
+            and mig_equip_rows2 == mig_equip_rows
+            and mig_level_rows2 == mig_level_rows
+            and mig_form_rows2 == mig_form_rows
+            and mig_clear_rows2 == mig_clear_rows
+            and mig_attempt_rows2 == mig_attempt_rows
+            and mig_post_snap["coin"] == mig_pre_snap["coin"]
+            and mig_post_snap["gold"] == mig_pre_snap["gold"]
+            and mig_post_snap["badge"] == mig_pre_snap["badge"]
+            and mig_post_snap["level"] == mig_pre_snap["level"]
+            and mig_post_snap["exp"] == mig_pre_snap["exp"]
+            and mig_post_bag == mig_pre_bag
+            and mig_post_gers == mig_pre_gers
+            and mig_post_equips == mig_pre_equips
+            and mig_post_levels == mig_pre_levels
+            and mig_post_rows_ok and mig_post_rows == mig_pre_rows
+            and mig_post_rest == mig_pre_rest
+            and mig_post_star == mig_pre_star,
+            f"role_eq={mig_role_row2 == mig_role_row} "
+            f"item_eq={mig_item_rows2 == mig_item_rows} "
+            f"ger_eq={mig_ger_rows2 == mig_ger_rows} "
+            f"equip_eq={mig_equip_rows2 == mig_equip_rows} "
+            f"level_eq={mig_level_rows2 == mig_level_rows} "
+            f"form_eq={mig_form_rows2 == mig_form_rows} "
+            f"clear_eq={mig_clear_rows2 == mig_clear_rows} "
+            f"attempt_eq={mig_attempt_rows2 == mig_attempt_rows} "
+            f"snap={mig_pre_snap} -> {mig_post_snap} "
+            f"bag={mig_pre_bag} -> {mig_post_bag} "
+            f"equips={mig_pre_equips} -> {mig_post_equips} "
+            f"levels={mig_pre_levels} -> {mig_post_levels} "
+            f"rows={mig_pre_rows} -> {mig_post_rows} "
+            f"rest={mig_pre_rest}->{mig_post_rest} "
+            f"star={mig_pre_star}->{mig_post_star}")
 
     finally:
         server.stop()

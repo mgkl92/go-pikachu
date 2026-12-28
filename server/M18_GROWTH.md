@@ -3665,7 +3665,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   `cs_item_reinforce`（金币 9532→9519，level 2）→ 再战 30001。SIGKILL 重启后断言
   currencies、2 只精灵的 level/exp、编队行、`item_equip` 行、`item_level`、副本
   restTimes=28、星箱 bitmask、`PRAGMA user_version=86`、`ger`/`item_equip` 表行数
-  全部一致；全套 `persistence_check` 541 PASS。
+  全部一致；全套 `persistence_check` 543 PASS。
 - **arm64 原客户端回归**：fresh DB 先用协议登录建角色（`armfresh`，role 1），
   再用 `build/libgame_fix28.so` + `tools/m5_launch.sh` 冷启动，日志确认
   `M5 PASS (error get=0)` 且进入 `PM_LayerHome`。跳过首启引导后：
@@ -3677,6 +3677,15 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
 - 日志统计：548 requests、226 distinct cmds、113 个 stub 命中（活动/排行/
   展示等既有桩，新号闭环链路无 stub 命中），100 个 implemented handler 命中；
   schema 保持 v86，未改代码。
+- **近版本迁移 fixture（phase 140）**：复用 phase 139 的新号经济状态，仅
+  删除 v85 `role_bounty_*` 三表与 v86 `medal_progress` 并把 `user_version`
+  回拨到 84，重启后验证连续迁移到 86、四张表重建、`medal_progress` 归零
+  （迁移前 1242），同时 `role`/`item`/`ger`/`item_equip`/`item_level`/
+  `role_formation`/`dungeon_clear`/`dungeon_attempt` 行和协议快照全部保留。
+- **A4 覆盖审计**：背包/装备、邮件、商店、抽卡、任务、分解、合成、出售、
+  奖励回流、SIGKILL/重启、旧库迁移均已在 `vertical_slice.py` 与
+  `persistence_check.py` 有既有断言；审计矩阵见 `M54_CLOSURE_SCOPE.md` §4，
+  本次只补近版本连续迁移组合缺口，不重复堆同类断言。
 - 工具约束：`m5_launch.sh` 强制 loading 跳过 `cs_account_login`，fresh DB 需先
   通过协议登录建立首个角色，否则 `EnsureRoleBound` 无角色可绑（测试路径限制，
   非生产登录问题）。证据截图/日志存 `/tmp`，不提交。

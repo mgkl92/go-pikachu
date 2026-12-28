@@ -2,7 +2,7 @@
 
 > 目标：在进入服务器/客户端代码整理前，把“主流程可进入的养成 + 核心战斗 + 经济闭环”
 > 全部做成真实协议、真实状态与持久化断言；其它活动/跨服/排行长尾只登记，不阻塞冻结。
-> 基线（当前）：schema **v86**，`vertical_slice` **577 PASS**，`persistence_check` **541 PASS**,
+> 基线（当前）：schema **v86**，`vertical_slice` **577 PASS**，`persistence_check` **543 PASS**,
 > `stub_report --no-log` **408 implemented / 848 stubs**。
 >
 > 说明：`callers` 来自 `reverse/code/readable/<owner>/<name>.c` 的静态调用数量，
@@ -411,7 +411,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `cs_battle_star_reward` 星箱 → 商店购买（扣 500 金币）→ 训练师/精灵装备 →
   强化（扣 13 金币）→ 再战；SIGKILL 后断言 currencies、精灵等级/经验、编队、
   `item_equip`、`item_level`、`dungeon` 剩余次数 28、星箱 bitmask、`user_version=86`
-  与数据库行数全部保留（`persistence_check` 541 PASS）。
+  与数据库行数全部保留（`persistence_check` 543 PASS）。
 - **arm64 原客户端回归已跑通新号闭环**：在 schema v86 fresh DB + 临时服务
   （12462）上，用原客户端 `build/libgame_fix28.so` 与 `m5_launch.sh` 进入主城
   （`M5 PASS (error get=0)`），跳过引导后完成免费扭蛋 5 连（`0x2ef1` id=1，
@@ -422,8 +422,31 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 - **注意**：`m5_launch.sh` 的强制 loading 路径不发 `cs_account_login`，fresh DB
   需先经协议登录创建角色，`EnsureRoleBound` 才能把客户端会话绑定到角色；这属于
   测试工具强制路径约束，不是生产登录流程缺陷。
-- **待完成**：既有断言覆盖审计（拆分「回归覆盖」与「新增」）、更近日版本旧库
-  迁移 fixture 复核、以及完整 A4 退出证据归档。
+- **回归覆盖审计已完成**（2026-12-28）：各 A4 领域的代表断言如下，均为
+  既有回归覆盖，不重复新增同类断言；新增测试仅补近版本迁移组合缺口：
+
+  | 领域 | `vertical_slice` 代表覆盖 | `persistence_check` 代表阶段 |
+  |---|---|---|
+  | 背包/装备/物品 | `cs_item_*` / 装备穿戴强化 / 背包刷新块 | phase 8 / 59 / 71 / 86 / 90–122 |
+  | 邮件 | `cs_mail_*` 收发/批量领取/删除块 | phase 8 / 18 / 19 |
+  | 商店 | `cs_shop_*` 金币/钻石/竞技场商店块 | phase 8 / 17 / 58 / 139 |
+  | 抽卡 | `cs_box_*` 免费/付费/旧版/传奇扭蛋块 | phase 47 / 48 / 54 / 56 / 139 |
+  | 任务 | `cs_task_*` / 活跃度箱 / 日常计数块 | phase 27 / 28 / 29 / 31 / 64 / 76 |
+  | 分解 | `cs_item_decompose*` / 分解炉块 | phase 59 |
+  | 合成 | `cs_combine_*` / 随机/72专场/批量/mega/进化块 | combine SIGKILL 回归块 + phase 106 / 107 |
+  | 出售 | M51 `cs_item_sell` / `cs_ger_sell` 块 | phase 86 |
+  | 奖励回流 | 战斗结算/星箱/任务/邮件领取块 | phase 5 / 27 / 139 |
+  | SIGKILL/重启 | `persistence_check` 各阶段 | phase 8 / 11–14 / 17 / 47 / 79 / 86 / 139 / 140 等 |
+  | 旧库迁移 | `LEGACY_SCHEMA` + 各版本回拨 fixture | phase 6 (v1) / 79 (v54/v85) / 138 (v84) / 140 (v84→v86) |
+
+- **近版本迁移 fixture（phase 140）已补**：以 phase 139 的新号经济状态为样本，
+  仅删除 v85 `role_bounty_*` 三表与 v86 `medal_progress` 并回拨
+  `user_version=84`；重启后断言 v84→v86 连续迁移到 86、四张表重建、
+  `medal_progress` 归零（迁移前累计 1242），且 A4 角色的 `role`/`item`/`ger`/
+  `item_equip`/`item_level`/`role_formation`/`dungeon_clear`/`dungeon_attempt`
+  行与协议快照完全保留。`persistence_check` 因此升至 543 PASS。
+- **A4 完成状态**：四项要求均有协议、持久化、SIGKILL、旧库迁移与 arm64 证据；
+  剩余仅按新证据触发的独立 bugfix/回归，不再新增 A4 切片。
 
 估算：**3–5 个切片 / 5–8 人日**。
 
