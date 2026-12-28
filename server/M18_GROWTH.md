@@ -1947,6 +1947,130 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
     `vertical_slice` 575 / `persistence_check` 538 /
     `stub_report --no-log` 407/849 不变。
 
+## 4.30 双子副本冻结（M54 A3 切片 27）
+
+- 范围：`PM_TwinsManager` 14 组请求/应答（`0x3c29 info → 0x3c2a`、`0x3c2b
+  sign → 0x3c2c`、`0x3c2d buy → 0x3c2e`、`0x3c38 unrequest → 0x3c39`、
+  `0x3c3a war_base_info → 0x3c3b`、`0x3c3c self → 0x3c3d`、`0x3c3e mov →
+  0x3c3f`、`0x3c40 attack → 0x3c41`、`0x3c45 role_dtl → 0x3c46`、`0x3c49
+  mov_stop → 0x3c4a`、`0x3c4e talk → 0x3c53`、`0x3c4f get_talk → 0x3c50`、
+  `0x3c51 get_rank → 0x3c52`、`0x3c56 open_reward_box → 0x3c57`），另有本站
+  推送 `0x3c2f`、`0x3c44 sc_twins_update`、`0x3c54 endwar`；14 条请求均保留
+  generated stub。`0x3c4a` 已注册但 `PM_TwinsManager::onServerMsgRecv` 无
+  对应 case；`0x3c53`/`0x3c57` 由聊天/宝箱层消费。
+- 入口/可达性：
+  - `xml/functions:121` 与 `xml/functions` restrict 表均为 type **709
+    「双子」level 60 vip 1**（`activateccbi=ccbfiles/gui_guide_twins`），
+    `xml/courtmoudle:66` 为 type 709 `sprite=obj_entrance_twins.ccbi`、
+    `unlocklv=60`；`xml/function_rule` 709 有完整中文规则（10 人跨服副本、
+    1 人单排或 2~5 人组队、队长报名、每日 1 次免费 + 钻石购买 1 次且跨天
+    清零、2 阶段 4+2 首领、同专精 100%/异专精 50% 伤害、低血量免疫与
+    双子换位、40 分钟限时、5 档按伤害排名发宝箱）。
+  - 真实客户端入口：`PM_FlyMain::onTwinsClick`、
+    `PM_LayerUnionPlaneSign::onTwinsClick` 与
+    `PM_FunctionManager::taskFunctionJump(0x2c5)`；先查
+    `PM_FunctionConfigure::queryActivatRestrictItemByType(0x2c5)` 的 60 级门槛，
+    通过后发 `cs_twins_info`；未进准备态（`+0x20b==0`）继续发
+    `cs_twins_war_base_info`，已进准备态则由 `PM_ReadyTwinsLayer::create()`
+    以 tag 7 打开；`PM_MatchManager::toShowReadyLayer` case 3 也创建
+    ReadyTwinsLayer。`PM_FlyInterface::getFunctionType()=0x2c4` 是飞机容器，
+    不是双子。
+  - `xml/guandu_map` 的 `moveId=320000 双子岛` 只是海路地图标签
+    （浅红港口↔双子岛↔红莲港口，moveType 1），无 buildingType 709/
+    taskFunctionJump 指向，玩法入口仍是函数面板。
+- 客户端交互/调用点：
+  - `PM_LayerUnionPlaneSign::onStartMatchClick` 在 `iVar5==4`（双子）分支依次
+    发 `goTwinsSign`（`cs_twins_sign(+0x474+1)`）、`cs_twins_unrequest`、
+    `cs_twins_self`；`PM_LayerTwinsSign::onJoinClick` 发 unrequest；
+    `PM_LayerTwinsSign::onAddClick`/`onJoinClick` 经
+    `PM_TwinsManager::goBuy` 发 `cs_twins_buy`。
+  - 场景内：`PM_NodeTwinsSmallBoss::onGoClick` 发 `cs_twins_mov(u8)`；
+    `PM_NodeTwinsAIrCraft::onStopClick` 发 `cs_twins_mov_stop`；
+    `PM_NodeTwinsAIrCraft::onLookClick` 发 `cs_twins_role_dtl(roleID,
+    serverID)`；`PM_LayerTwinsFight::onRabClick/onFightClick` 发
+    `cs_twins_attack(u8)`；`PM_LayerTwinsChat::onCommitClicked` 发
+    `cs_twins_talk(raw string)`；`TK_SceneLoading::initDataOnFrame` 发
+    `cs_twins_get_talk`；`PM_LayerTwinsMain::onDamageClicked` 发
+    `cs_twins_get_rank`；`PM_LayerTwinsReward::onRewardClick0` 固定发
+    `cs_twins_open_reward_box(1)`，`goBuyReward` 发 `(this[0x228])`。
+- 线序（按客户端 `PM_TwinsManager` 读法；请求参数来自各 `cs_twins_*`）：
+  - 请求：`0x3c2b sign [u8]`、`0x3c3e mov [u8]`、`0x3c40 attack [u8]`、
+    `0x3c45 role_dtl [u32 roleID,u32 serverID]`、`0x3c56 open_reward_box
+    [u8]`；`0x3c4e talk` 为**裸字符串**（`strlen + Write`，无 u16 长度前缀，
+    而 generated handler 按 `ReadString` 读 u16 长度，线序与协议表冲突）；
+    其余 `info/buy/unrequest/war_base_info/self/mov_stop/get_talk/get_rank`
+    为空请求。
+  - `0x3c2a sc_twins_info {u16 (+0x214),u16 buyTime,u16 buyLeft,u16,u16 count,
+    count×u32, u8,u8, u16 boxCount, box×{u8 id,u8 status,u8 level},
+    u16 rankCount, PM_Twins_Rank_Del×n(u32 roleID,u32 serverID,u16 level,
+    string name,u64 score,u8 type),u8,u32}`。
+  - `0x3c2c sc_twins_sign {u8 status,u32,u32,u32}`；status 0 把 u32 写到
+    `+0x214`，1..0x16 用文本 id 弹 `TK_Message`；`0x3c2e sc_twins_buy
+    {u8 status,u16 buyTime,u16 buyLeft}`，status 0 更新 `+0x214/+0x20c/+0x210`，
+    否则弹 `20000408/20000409`。
+  - `0x3c3b sc_twins_war_base_info {u8 state,u8,u32,u16 posX×10,
+    u16 posY×10, u16 homeCount, PM_Twins_Home×n(u8 homeID,u16 posX,u16 posY),
+    u16 mineCount, PM_Twins_Mine×n(u8 mineID,u8 attr,u8 state,u8, u16 display,
+    u16 posX,u16 posY,u32 startSec,u64 nowBlood,u64 maxBlood,u16×3,u8),
+    u16 playerCount, PM_Twins_Player×n(u32 roleID,u16 serverID,u8×4,
+    u32 startSec,u128,u64 score,u16 posX,u16 posY,string name,u32 level,
+    u16 speed)}`，并清空重建 Home/Mine/Player 三张 `_Rb_tree` 与地面列表。
+  - `0x3c3d sc_twins_self {PM_Twins_Player_S(u32 roleID,u16 serverID,
+    u8 blood,u8 mineID,u32 startSec,u32 posX,u64 score?),u16}`（`sc_twins_self`
+    读一个 `PM_Twins_Player_S` 后把 roleID/serverID 写 `+0xb4/+0xb0`，再读
+    u16 到 `+0x238`）。
+  - `0x3c3f sc_twins_mov {u8 status}`（`PM_LayerTwinsMain` 把结果写回玩家
+    飞机节点，status 2 弹 `50000108`）；`0x3c41 sc_twins_attack {u8 status,
+    u16, sc_fight body, u16 rewardCount, TK_RewardData×n}`（status 1/2 走
+    战斗场景与结算，3..8 弹提示）。
+  - `0x3c44 sc_twins_update {u16 playerStateCount, PM_Twins_Player_S×n,
+    u16 mineStateCount, PM_Twins_Mine_s×n(u8 mineID,u8 state,u8 attr,u8,
+    u32 startSec,u64 nowBlood,u64 maxBlood,u16 posX,u16 posY,u16×3?)}`
+    （按 role/server 与 mineID 增量更新状态）。
+  - `0x3c46 sc_twins_role_dtl {u16 fairyCount, PM_Carlos_Fairy×n(u32 typeID,
+    u32 nowHp,u32 maxHp,u8 rank,u32 skin), u16, 战报/阵容尾部}`；
+    `0x3c50 sc_twins_get_talk {u16 count, count×PM_Twins_Talk(u32 roleID,
+    string name,string data)}`；`0x3c53 sc_twins_talk {PM_Twins_Talk}`；
+    `0x3c52 sc_twins_rank {u16 count, count×PM_Twins_Rank_Del}`（不经过
+    Manager，`PM_LayerTwinsMain` 收到后开 `PM_LayerTwinsDamage`）。
+  - `0x3c57 sc_twins_open_reward_box {u8 status[,u16 rewardCount,
+    TK_RewardData×n]}`；status 1 才读奖励列表并打开
+    `TK_LayerRewardMore`、把当前宝箱 `PM_Twins_Box_info` 标为已开，
+    否则仅弹错误文案；`0x3c54` 无 payload，清提示、延时 2 秒
+    `PM_LayerTwinsFight::toEnd` 结束战场。
+  - DTO 语义：玩家/矿点/家园坐标均为 `u16/10`；矿点带 `state/attr/
+    nowBlood/maxBlood/startSec/moveTarget/display`；`PM_Twins_Player_S`
+    是 10 人同步最小状态（roleID、serverID、blood、mineID、pos、score），
+    `PM_Twins_Player` 另含 name/level/speed/attr/fly；全部字段由服务端下行，
+    客户端不推导任何战斗/经济数值。
+- 配表/配置缺口：
+  - `PM_TwinsManager` 构造函数调用 `initAirCraftTemplete()`、
+    `initDragonIslandTempLete()`、`initDragonBoxTemplete()` 三个配置加载
+    钩子，三者反编译均为 **8 字节 `return 1` 空函数**，即客户端/数据层零配置
+    表加载；服务端可读目录也无 `xml/twins*`/`*dragon*` 目录，非 `.bin`
+    xml 全文搜索“双子”仅命中 `functions`/`courtmoudle`/`function_rule`/
+    `email_system`（邮件文案 tid 1118–1120）与地图标签 `guandu_map`。
+  - 规则文本中的 10 人匹配、2 阶段 4+2 首领刷新与换位、专精 100%/50%
+    伤害倍率、75%/50%/25% 血量免疫阈值、40 分钟战场时钟、5 档按伤害排名
+    发宝箱、每日 1 次免费 + 1 次钻石购买价格/跨天清零，以及飞机/飞行器
+    属性、矿点血量/产出、家园位置、伤害榜与奖励、聊天/挂机处罚，全部没有
+    机读配表；`xml/functions` 只给等级 60。
+  - 线序中 `0x3c53 sc_twins_talk` 无长度前缀与 `0x3c57` 奖励尾包也缺少
+    官方字段表；`sc_twins_info` 的 `u16×5/u8×2/u8+u32` 只有客户端消费位点
+    没有语义名；`0x3c44` 两段计数的第二段类型只能从 `PM_Twins_Mine_s`
+    反推。
+- 缺口/冻结结论：
+  - 核心循环是 **10 人跨服岛屿战场**：服务端必须生成/同步 10 名玩家与
+    其飞机（`PM_Twins_Player`）、家园/矿点（`PM_Twins_Home/Mine`）、
+    2 阶段 4+2 首领（`PM_Twins_Mine` 血量/状态/换位）、战斗与 40 分钟时钟、
+    5 档伤害排名宝箱与每日次数/钻石购买、跨服聊天的全部状态；单角色
+    Role/repository/catalog 无任何双子战场、次数、宝箱、排名、聊天状态，
+    现有 14 条服务端 generated stub 只会回零值包，无法自洽。
+  - 14 条全部保留 generated stub，不写空 handler；登记
+    `M54_CLOSURE_SCOPE.md` §6。无代码/schema 改动（仍 v85），
+    `vertical_slice` 575 / `persistence_check` 538 /
+    `stub_report --no-log` 407/849 不变。
+
 ---
 
 ## 5. 缺口（下一刀）

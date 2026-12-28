@@ -133,7 +133,17 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 26 已完成 `Proto_maze` 究极之洞（迷宫）10 条取证冻结
+- **A3b 进展**：切片 27 已完成 `PM_TwinsManager` 双子副本 14 条取证冻结
+  （`0x3c29/0x3c2b/0x3c2d/0x3c38/0x3c3a/0x3c3c/0x3c3e/0x3c40/0x3c45/0x3c49/
+  0x3c4e/0x3c4f/0x3c51/0x3c56`，应答 `0x3c2a/0x3c2c/0x3c2e/0x3c39/0x3c3b/
+  0x3c3d/0x3c3f/0x3c41/0x3c46/0x3c4a/0x3c53/0x3c50/0x3c52/0x3c57` 及推送
+  `0x3c2f/0x3c44/0x3c54`；入口 type 709「双子」60 级 / `taskFunctionJump(0x2c5)`，
+  规则为 10 人跨服 2 阶段 4+2 首领/专精 100%-50%/血量免疫换位/40 分钟/
+  5 档伤害排名宝箱，但 `initAirCraftTemplete`/`initDragonIslandTempLete`/
+  `initDragonBoxTemplete` 均为 `return 1` 空实现、无 `xml/twins*` 配表、
+  战场/矿点/玩家/伤害榜/奖励全部由服务端下发，Role 无任何双子状态，14 条
+  保留 generated stub，移入 `M54_CLOSURE_SCOPE.md` §6，无代码/schema 改动，
+  基线 575/538/407-849 不变，见 `M18_GROWTH.md` §4.30）。切片 26 已完成 `Proto_maze` 究极之洞（迷宫）10 条取证冻结
   （`0x61a9/0x61ab/0x61ad/0x61b1/0x61b3/0x61b9/0x61bb/0x61bd/0x61c1/0x61c4`
   对应应答 `0x61aa/0x61ac/0x61ae/0x61b2/0x61b4/0x61ba/0x61bc/0x61be/0x61c2/
   0x61c5` 及 push `0x61b5/0x61b6/0x61b7/0x61b8/0x61bf/0x61c0/0x61c3`；入口为
@@ -212,7 +222,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   （`0x5bcd/0x5bcf/0x5bd1/0x5bd3/0x5bd5`，schema v83 四表 + v82→v83 迁移，
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
-  `PM_TwinsManager`、`PM_FarmerBattleManager` 等）
+  `PM_FarmerBattleManager`、`PM_CrossFogManager` 等）
   按入口/结算证据重新排序；3v3 其余刷新/战斗/调序/自己战报/回放写接口仍留在
   A3b-core 待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
@@ -721,3 +731,48 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     （`p_maze_rank`/`p_maze_reward` 只是线序 DTO，email tid 1222 仅邮件文案）；
     Role/repository/catalog 无任何迷宫状态。10 条保留 generated stub，无代码/
     schema 改动（仍 v85），575/538/407-849 不变。
+
+- `PM_TwinsManager` 双子副本 14 条（`0x3c29/0x3c2b/0x3c2d/0x3c38/0x3c3a/
+  0x3c3c/0x3c3e/0x3c40/0x3c45/0x3c49/0x3c4e/0x3c4f/0x3c51/0x3c56`，应答
+  `0x3c2a/0x3c2c/0x3c2e/0x3c39/0x3c3b/0x3c3d/0x3c3f/0x3c41/0x3c46/0x3c4a/
+  0x3c53/0x3c50/0x3c52/0x3c57`，推送 `0x3c2f/0x3c44/0x3c54`，切片 27 冻结）：
+  - 入口 `xml/functions:121`/restrict 与 `xml/courtmoudle:66` 均为 type 709
+    「双子」level 60（activateccbi `gui_guide_twins`，sprite
+    `obj_entrance_twins.ccbi`）；`function_rule` 709 规则为 10 人跨服副本，
+    1 人单排/2~5 人组队、每日 1 次免费 + 1 次钻石购买跨天清零、2 阶段 4+2
+    首领、同专精 100% 异专精 50% 伤害、75%/50%/25% 血量免疫与换位、40 分钟、
+    5 档伤害排名宝箱。客户端 `PM_FlyMain::onTwinsClick`、
+    `PM_LayerUnionPlaneSign::onTwinsClick`、`taskFunctionJump(0x2c5)` 先查
+    60 级门槛再依次发 `info` 与（未进准备态）`war_base_info`；`guandu_map`
+    的 `moveId=320000 双子岛` 只是海路标签。
+  - 线序（客户端读取）：请求 `sign/mov/attack/open_reward_box` 带 `u8`，
+    `role_dtl` 带 `u32 roleID,u32 serverID`，`talk` 为裸字符串无 u16 长度
+    （与 generated `ReadString` 冲突），其余空请求；`0x3c2a info
+    {u16×5,u16 count+u32×n,u8,u8,u16 boxCount+box(u8 id,u8 status,u8 level),
+    u16 rankCount+PM_Twins_Rank_Del×n(u32 roleID,u32 serverID,u16 level,
+    string name,u64 score,u8 type),u8,u32}`；`0x3c2c sign {u8,u32,u32,u32}`；
+    `0x3c2e buy {u8,u16,u16}`；`0x3c3b war_base_info {u8,u8,u32,u16 posX×10,
+    u16 posY×10,u16 homeCount+PM_Twins_Home×n,u16 mineCount+PM_Twins_Mine×n,
+    u16 playerCount+PM_Twins_Player×n}`（Home/Mine/Player 及矿点血量/属性/
+    坐标/移动全部由服务端下发）；`0x3c3d self {PM_Twins_Player_S,u16}`；
+    `0x3c3f mov {u8}`；`0x3c41 attack {u8,sc_fight,奖励列表}`；
+    `0x3c44 update {u16 playerStateCount+PM_Twins_Player_S×n,
+    u16 mineStateCount+PM_Twins_Mine_s×n}`；`0x3c46 role_dtl
+    {u16 fairyCount+PM_Carlos_Fairy×n,u16,战报尾}`；`0x3c50 get_talk
+    {u16 count+PM_Twins_Talk(u32 roleID,string name,string data)}`；
+    `0x3c52 rank {u16 count+PM_Twins_Rank_Del}`；`0x3c57 open_reward_box
+    {u8 status[,u16 rewardCount+TK_RewardData×n]}`；`0x3c54` 无包体结束战场。
+    `0x3c4a` 已注册但 manager 无 case，`0x3c53` 为聊天广播。
+  - 配表缺口：`PM_TwinsManager` 构造函数三个配置钩子
+    `initAirCraftTemplete`/`initDragonIslandTempLete`/`initDragonBoxTemplete`
+    反编译均为 8 字节 `return 1` 空函数；无 `xml/twins*`/`*dragon*` 目录，
+    “双子”只出现在 `functions`/`courtmoudle`/`function_rule`/`email_system`
+    （邮件 tid 1118–1120）与 `guandu_map` 标签。规则中的 10 人匹配、首领阶段
+    与血量阈值、专精倍率、40 分钟时钟、伤害排名宝箱、每日次数/钻石价格、
+    矿点血量产出、飞机属性与聊天/挂机处罚均无机读表；线序中的 `0x3c53`
+    裸字符串与 `0x3c57` 奖励尾包也无官方字段表。
+  - Role/repository/catalog 无任何双子战场/次数/宝箱/排行/聊天状态；核心循环
+    是 10 人跨服岛屿场景 + 4+2 首领 + 飞机/矿点 + 排名宝箱，服务端必须完整
+    生成并同步所有玩家状态，无法在不编造全部数值与跨服状态的前提下实现；
+    14 条全部保留 generated stub，无代码/schema 改动（仍 v85），
+    575/538/407-849 不变。
