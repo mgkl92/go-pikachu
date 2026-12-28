@@ -375,6 +375,15 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > 入口 type 844/0x34c 65 级可达但 info state=0 阻断进图、info+5/rank+2 非连续
 > 应答未登记），无代码/schema 改动、无新增持久化 phase，仍 **schema v85 /
 > 538 条断言**。
+> M54 A3 切片 37 完成 `PM_ThemeBossManager` 主题BOSS/王者Boss 14 条请求取证
+> 冻结（仅 `themeboss_activity` 9 行展示资源、`themeboss_boss` 1 行骨架路径、
+> `themeboss_donate` 14 行捐献分值、`themeboss_equip` 308 行白名单、
+> `themeboss_qte` 7 行 QTE 分值、`voncher_description` 28 行代金券文案/价格，
+> 缺活动开放/进度目标与 BOSS 血量/QTE 次数/阶段与排行奖励/历史与首杀/全服
+> 排行/代金券钱包与核销，入口依赖 commonconfig 100 级或 VIP3 且 info endTime=0
+> 阻断主界面，13 条保留 generated stub、`discount_ticket_info` 沿用 M44 空券
+> 列表），无代码/schema 改动、无新增持久化 phase，仍 **schema v85 /
+> 538 条断言**。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

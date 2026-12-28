@@ -133,7 +133,23 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 36 已完成 `PM_PuzzleManager` 宝可梦消消乐 11 条请求
+- **A3b 进展**：切片 37 已完成 `PM_ThemeBossManager` 主题BOSS/王者Boss 14 条
+  请求取证冻结（请求 `0x4845 info/0x4849 donate/0x484b qte/0x484d reward/
+  0x484f welcome/0x4851 process_reward_info/0x4853 world_rank/0x4855 log/
+  0x4857 rank_reward_info/0x4859 show_history/0x4895 discount_ticket_info/
+  0x4897 discount_ticket_active/0x4899 discount_ticket_cancel/
+  0x489b discount_ticket_read`，应答全部 request+1，另有两推送
+  `0x4848 sc_titleboss_world`、`0x485c sc_titleboss_first_role_info`；
+  `xml/function_rule:413` type 873/0x369 仅帮助规则，入口按 commonconfig
+  100 级或 VIP3 门控，`info` 的 endTime=0
+  阻断主界面；配表仅 `themeboss_activity` 9 行展示资源、`themeboss_boss`
+  1 行骨架路径、`themeboss_donate` 14 行分值、`themeboss_equip` 308 行白名单、
+  `themeboss_qte` 7 行 QTE 分值、`voncher_description` 28 行代金券文案/价格，
+  缺活动开放与进度/BOSS 血量/QTE 次数/阶段与排行奖励/历史与首杀/全服排行/
+  代金券钱包与核销；服务端 13 条为 generated stub（`11642–11872` 注册
+  `18450–18463`），`discount_ticket_info` 沿用 M44 空列表实现，13 条保留
+  generated stub，移入 §6，无代码/schema 改动，基线 575/538/407-849 不变，
+  见 `M18_GROWTH.md` §4.40），叠加此前切片 36 已完成 `PM_PuzzleManager` 宝可梦消消乐 11 条请求
   取证冻结（请求 `0x59d9 info/0x59df fight_dungeon/0x59e1 enter_dungeon/
   0x59e3 buy_count/0x59e5 buy_step/0x59e7 cube_move/0x59e9 cube_fight/
   0x59eb check/0x59ed rank/0x59f0 stop_game/0x59f4 cube_reward`，应答
@@ -346,7 +362,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   （`0x5bcd/0x5bcf/0x5bd1/0x5bd3/0x5bd5`，schema v83 四表 + v82→v83 迁移，
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
-  `PM_ThemeBossManager` 等）
+  `PM_ZoomMapManager` 等）
   按入口/结算证据重新排序；3v3 其余刷新/战斗/调序/自己战报/回放写接口仍留在
   A3b-core 待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
@@ -1512,3 +1528,108 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     战与关卡解锁、积分与奖励结算及全服排行，关键配表和全部状态缺失且多条
     应答不成帧，单玩家无闭环；11 条保留 generated stub，无代码/schema 改动
     （仍 v85），575/538/407-849 不变。
+
+- `PM_ThemeBossManager` 主题BOSS/王者Boss 14 条（请求 `0x4845 info→0x4846`、
+  `0x484f welcome→0x4850`、`0x4849 donate→0x484a`、`0x484b qte→0x484c`、
+  `0x484d reward→0x484e`、`0x4851 process_reward_info→0x4852`、
+  `0x4853 world_rank→0x4854`、`0x4855 log→0x4856`、
+  `0x4857 rank_reward_info→0x4858`、`0x4859 show_history→0x485a`、
+  `0x4895 discount_ticket_info→0x4896`、
+  `0x4897 discount_ticket_active→0x4898`、
+  `0x4899 discount_ticket_cancel→0x489a`、
+  `0x489b discount_ticket_read→0x489c`；另推 `0x4848 sc_titleboss_world`、
+  `0x485c sc_titleboss_first_role_info`；切片 37 冻结）：
+  - 入口与客户端状态机：`PM_LayerHome::onResetWnd:1316` 无条件创建
+    `PM_NodeThemeBossEntry`，无有效 `activityId(+0xb0)` 时用 commonconfig
+    `themeboss_default_entry=ccbfiles/obj_entrance_themeboss0`；点击按
+    `themeBoss_open_level=100` 或 `themeBoss_open_vip=3` 门控后发
+    `cs_titleboss_rank_reward_info`+`cs_titleboss_info`，`info` 回包
+    `endTime>serverTime` 才开 `PM_LayerMainthemeBoss`。
+    `TK_SceneLoading::initDataOnFrame` 与 `PM_LayerHome::onEnter` 启动即发
+    `cs_titleboss_welcome`：`homeEffectState` 0..3 驱动主城特效
+    `Default Timeline/open/loop/close`，`activityId` 选择
+    `themeboss_activity` 1..9 的入口/主界面/主城 ccb。`xml/function_rule:413`
+    type 873（0x369）仅是主界面按钮 5 的帮助规则（每日精灵出击得分、捐献
+    闲置装备/精灵得分相加、进度满后仍累计排名、奖励含代金券/限定称号/材料、
+    自动过滤已强化/精炼装备与高资质已强化精灵）；`xml/functions` 无 873 行、
+    `xml/activity` 无本玩法行，`xml/courtmoudle:18` type=201「世界BOSS」是另一套
+    `world_boss*`。`titles` 36001–36010 needtype=36 仅按凤凰的怒火积分排名
+    10000/500/500/200/100/50/10/3/1 描述 10 档限定称号，无奖励包配置。
+  - 线序：14 组请求应答全部 request+1，`frame.hpp::ResponseCommandFor` 默认
+    +1 可用、无缺口；`protocol.yaml` 7966–8092 只记扁平字段且漏档位/奖励/
+    属性/日志/券两段行循环，两推送未登记。`info 0x4846` 为 8×u32
+    （endTime、field、progress×100、donateScore、qteScore、qteRemain、qteMax、
+    field）+u16 档位数+`count×{u8 typeId,u32 current,u32 target}`；
+    `welcome 0x4850` 为 `{u32 homeEffectState,u32 activityId}`；
+    `donate 0x484a` 为 `{u32 status[,u32 totalDonateScore]}`；
+    `qte 0x484c` 为 `{u32 status[,u32 pointGain]}`；
+    `reward 0x484e` 为 `{u32 status}`；
+    `process_reward_info 0x4852` 为 `{u32 type,u16 count,count×{u32 id,
+    u32 value,u32 state,PM_RewardInfo reward}}`（type1 存 `+0x78`、type2 存
+    `+0x80`）；`world_rank 0x4854` 为 `{u32 field,u16 selfRank,String selfName,
+    u32,u16 selfServerId,u32 selfScore,u16,u32,u8,u8,u16 count,count×{u16 rank,
+    String name,u32,u16 serverId,u32 score,u16,u32,u8,u8}}`；`log 0x4856` 为
+    `{u16 count,count×{u8 type,String actor,u16 itemCount,itemCount×u32 itemId}}`；
+    `rank_reward_info 0x4858` 为 `{u16 count,count×{u32 rankStart,u32 rankEnd,
+    PM_RewardInfo reward}}`；`show_history 0x485a` 为 `{u32 uid,u16 count,
+    count×{u32,u32 bossId,u32 score,u16 attrCount,attrCount×{u8 attrType,
+    u64 value,u64 value2},u32 startTime,u32 endTime}}`（属性最多显示 6 条）；
+    `first_role_info 0x485c` 为 `{u16 count,count×{String name,u32,u16,u32,u16,
+    u32,u8 titleMapId,u8 sexFlag,u32}}`；`world 0x4848` 推送为 `{u32 progress×100,
+    u16 count,count×{u8 id,u32 current,u32 target}}`；`discount_ticket_info 0x4896`
+    为 `{u32 selectorEcho,u16 activeCount,activeCount×{u64 ticketId,u32 configId,
+    u32,u32,u32,u8 state},u16 usedCount,usedCount×同结构}`，
+    `active 0x4898` 为 `{u64 ticketId,u32 status}`、`cancel 0x489a` 为
+    `{u32 status}`、`read 0x489c` 为 `{u64 ticketId,u32 status}`；
+    `PM_RewardInfo={u32 coin,roleExp,gerExp,gold,reputation,u16 itemCount,
+    itemCount×{u16 itemTypeID,u16 itemLevel,u8 itemRank,u16 itemNum},u16 gerCount,
+    gerCount×{u16 gerQuality,u16 gerLevel,u16 gerTypeID}}`。
+  - 客户端行为：捐献弹层按 `themeboss_donate` 14 行显示 `point×count`，type1
+    用 `getCanDonateItemNum` 过滤 `themeboss_equip` 白名单、模板星级/pink、
+    rank=0、未使用、品质<2 的装备并累加数量，type2 用
+    `TK_GerManager::getGerNumByStar` 统计精灵；`onConfirm` 发
+    `cs_titleboss_donate(id,count)`，成功后客户端仅更新本地档位 current 并自动
+    发 `cs_titleboss_log`。QTE 按随机箭头命中百分比查 `themeboss_qte` 累积阈值
+    （14/28/42/58/72/86/100）得到 id 发 `cs_titleboss_qte`，成功后本地
+    remain-1、score+point 并自动发 log。奖励面板 tab1/tab2 拉
+    `process_reward_info(type)` 并点击发 `cs_titleboss_reward(type,rowId)`；
+    tab3 发 `world_rank(1,1000)`，显示自身上榜行+列表及
+    `rank_reward_info` 档位奖励预览。角色信息/聊天层发
+    `show_history(uid)`，`PM_LayerThemeBossInfo` 展示 6 条属性+积分+起止时间；
+    每日首次收到非空 `first_role_info` 弹 `PM_LayerThemeBossRoleInfo`
+    （`gui_themeboss_show.ccbi`），并用本地 UserDefault `ThemeBossRole` 记当日。
+  - 本地配表：`xml/themeboss/themeboss_activity` 9 行（id 1..9：凤凰的怒火/
+    萌牛闹新年/黑暗の降临/海盗章鱼桶/谜拟丘/冰雪の守护/虎啸迎新春/乘龙破浪/
+    烈兔闹新年，列 `id name ccb boss ccb2 ccb3 ccb4` 全为展示路径）；
+    `themeboss_boss` 1 行（`id=1, spine_ger/37030_4/37030_4.skel`）；
+    `themeboss_donate` 14 行（`id photo type star typeid pink title point red
+    green BLUE`：type1 装备 star2..7+pink、typeid1..7、point 1/2/4/10/20/40/80；
+    type2 精灵 star2..7+pink、typeid11..17、point 1/1/2/4/10/20/40）；
+    `themeboss_equip` 308 行（`itemid typeid`，typeid1..7 分别 12/18/34/40/46/
+    55/103 行，itemid 7111..10924，仅装备白名单）；`themeboss_qte` 7 行
+    （14/16、14/24、14/32、16/40、14/32、14/24、14/16）；
+    `voncher_description` 28 行（`id name item des price1 price2 sort`，id1..7
+    为 6/30/50/100/200/500/1000 元直充券 37001..37007，id8..28 为 30..1000 元
+    满减券 37008..37028，仅文案/道具 ID/原价与折后价）；commonconfig
+    `themeboss_default_entry`、`themeBoss_open_level=100`、`themeBoss_open_vip=3`。
+    缺活动开放时间/服务器选中活动、BOSS 血量与进度目标/折算、QTE 每日次数上限
+    与重置、阶段/排行奖励数值与档位、历史记录与首杀名单、全服排行、捐献日志
+    落库、代金券获取/钱包/有效期/支付核销联动。
+  - 服务端现状与冻结结论：`generated_handlers.cpp` 11642–11872 共 14 条，
+    除 `0x4895` 由 `world.cpp:25456 World::OnTitlebossDiscountTicketInfo`
+    （M44）返回空券列表 `{u32 0,u16 0,u16 0}` 外，其余 13 条全为 generated stub
+    （dispatcher 18450–18463）：`info` 写 12 个标量 0（缺档位行且 endTime=0
+    阻断主界面）、`welcome` 写 2×u32 0、`donate/qte` 写 `{u32 0,u32 0}`、
+    `reward` 写 `{u32 0}`、`process_reward_info` 写 `{u32 0,u16 0,u32 0,u32 0,
+    u32 0}`（缺 `PM_RewardInfo`）、`world_rank` 写 29 个扁平 0/空串（记录块
+    展开错误）、`log` 写 `{u16 0,u8 0,"",u16 0,u32 0}`、`rank_reward_info`
+    写 `{u16 0,u32 0,u32 0}`（缺 `PM_RewardInfo`）、`show_history` 写 11 个
+    标量 0（缺属性/记录）、`active/cancel/read` 写 2/1/2 个 0。
+    `Role`/`Catalog`/`repository` 与 schema v85 无 themeboss/代金券字段或表，
+    `world.hpp` 仅有 M44 的 `kCmdTitlebossDiscountTicketInfo`，
+    `frame.hpp`/`main.cpp`/`vertical_slice` 只有 30a3 空券断言、
+    `persistence_check` 无本玩法 phase；玩法需服务端维护活动时钟/进度/BOSS
+    血量、捐献校验扣除与积分、QTE 次数与分值、阶段/排行奖励、全服排行、历史/
+    首杀与代金券钱包及充值核销，关键配表与全部状态缺失且多条应答不成帧，
+    单玩家无闭环；13 条保留 generated stub，无代码/schema 改动（仍 v85），
+    575/538/407-849 不变。
