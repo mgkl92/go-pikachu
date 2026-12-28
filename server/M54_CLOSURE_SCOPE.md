@@ -145,7 +145,25 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 
 > 注：`TK_NodeHuLao` 是客户端历史内部类名，`PM_LLTowerInterface`（type 202「铃铃塔」）仅是受 `getIsHulaoOnLine` 控制的旧限时活动入口，`function_rule` 无对应规则、当前服务端也无活动状态，属于当前《去吧皮卡丘》不可进入的残留，直接忽略。另一组内部类 `TK_LayerHuaRong` / `TK_NodeHuaRong` 对应 type 203 当前玩法「无尽深渊」（`function_rule` 705 与 `huarong_*` 配表），不按旧名「华容道」处理。
 
-- **A3b 进展**：切片 42 已完成暗影竞技场（`xml/function_rule` 规则 10001；
+- **A3b 进展**：切片 43 已完成跨服公会战（`xml/functions` type 405，规则文本称
+  「最强公会赛」，内部类 `TK_UnionWarDataManager` / `TK_LayerUnionWar` /
+  `TK_LayerUnionWarMain`）与公会副本（`xml/functions` type 408，内部类
+  `TK_UnionChapterData` / `TK_UnionChapterConfig` /
+  `TK_LayerUnionChapterMain`）17 条请求取证冻结（公会副本 7 条：
+  `0x35a0 open_state/0x35a3 boss_info/0x35a6 attack_boss/0x35a8
+  select_instance/0x35aa reward_info/0x35ac get_reward/0x35af
+  buy_attack_time`，应答为对应 +1 的 `0x35a1/0x35a4/0x35a7/0x35a9/0x35ab/
+  0x35ad/0x35b0`；跨服公会战 10 条：`0x3585 info/0x3587 sign/0x358c
+  fighter_info/0x358e attack/0x3590 result/0x3593 get_fight_record_list/
+  0x3597 replay/0x3599 get_fighter_history/0x35b2 get_fighter/0x35b4
+  select_fighter`，另有未登记推送 `0x359a` 历史战绩、`0x359b` 战况星级、
+  `0x359c` 报名状态；入口为公会主面板子节点，公会副本客户端要求公会≥2 级而
+  服务端公会等级恒 1，跨服公会战要求 ≥20 人公会与跨服匹配；配表仅
+  `union_dungeon` 40 副本×8 boss（占位名、无血量/阵容/奖励）与
+  `unionwar_report_richbox`，缺次数/价格/奖励/Boss 数值与公会战赛季/匹配/
+  排行/战报表；schema v86 仅有基础 `guild`/`guild_member` 无任何副本或公会战
+  状态，17 条保留 generated stub，移入 §6；无代码/schema 改动，基线
+  577/543/408-848 不变，见 `M18_GROWTH.md` §4.54），叠加此前切片 42 已完成暗影竞技场（`xml/function_rule` 规则 10001；
   当前 `xml/functions`/`courtmoudle` 无入口，客户端内部类
   `PM_ShadowPvpManager` / `PM_ShadowPvpMain`）取证冻结（12 个已登记
   `cs_mirageRank_*` 请求命令 = 12 条 generated stub 记录；请求
@@ -434,10 +452,11 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
   `PM_ZoomMapManager` 等）
-  按入口/结算证据重新排序（下一候选
-  `TK_UnionChapterData`/`TK_UnionWarDataManager`；暗影竞技场（规则 10001）已在
-  切片 42 冻结，无尽深渊 type 203 已在切片 41 冻结；`PM_BountyManager` 已在
-  切片 21 实现赏金 5 条；`TK_NodeHuLao` 旧活动直接忽略）；3v3 其余
+  按入口/结算证据重新排序（下一候选 `PM_WorldKingInterface`；
+  `TK_UnionChapterData`/`TK_UnionWarDataManager` 已在切片 43 冻结，
+  暗影竞技场（规则 10001）已在切片 42 冻结，无尽深渊 type 203 已在
+  切片 41 冻结；`PM_BountyManager` 已在切片 21 实现赏金 5 条；
+  `TK_NodeHuLao` 旧活动直接忽略）；3v3 其余
   刷新/战斗/调序/自己战报/回放写接口仍留在 A3b-core 待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
   largefight、WorldKing、公会战、xbattle/mbattle、爬塔、极限战等可进入玩法，
@@ -1994,6 +2013,62 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     12 条全为 generated stub（`generated_handlers.cpp:10879-11046`，注册
     `18399-18410`），vertical_slice/persistence_check 零命中；12 条保留 stub
     并移入延期，无代码/schema 改动，基线 577/543/408-848 不变。
+
+- 跨服公会战与公会副本（`xml/functions` type 405「跨服公会战」/ 规则 405
+  「最强公会赛」与 type 408「公会副本」；内部类 `TK_UnionWarDataManager` /
+  `TK_LayerUnionWar` / `TK_LayerUnionWarMain` 与 `TK_UnionChapterData` /
+  `TK_UnionChapterConfig` / `TK_LayerUnionChapterMain`；切片 43 冻结）：
+  - 入口：两项均不在 `xml/courtmoudle`，而是 `TK_LayerUnionMain::init` 内的
+    子节点（`TK_NodeUnionWarEntry` query 0x195 / `TK_NodeUnionChapterEntry`
+    query 0x198），门槛 30 级；`TK_NodeUnionChapterEntry::onEntranceClicked`
+    还要求 `hasUnion` 且公会等级 ≥2，服务端 `Guild.level` 恒 1 且无升级路径，
+    入口直接不可达。跨服公会战规则 405 要求成员 ≥20、会长/副会长报名、
+    选 20 人跨服随机匹配（2 天一周期）。
+  - 公会副本协议：`0x35a0 open_state`→`0x35a1 {u16 count+count×{u32
+    chapterID,u32 status},u32 attackTimes,u32 buyPrice,u32 buyPriceTimes,
+    u32 buyLeftTimes,u32 currentChapterID,u8 haveReward}`；
+    `0x35a3 boss_info`→`0x35a4 {u32 chapterID,u16 count+count×{u32
+    bossIndex,u64 maxHP,u64 curHP}}`（yaml 只记 u32,u16）；`0x35a6
+    attack_boss {u32}`→`0x35a7 {u8 status}`；`0x35a8 select_instance
+    {u32}`→`0x35a9 {u8 status}`；`0x35aa reward_info`→`0x35ab {u8 state,
+    u16 count+count×{String,u32,TK_RewardData,u8},TK_RewardData,u16 count2+
+    count2×{u32 roleID,String roleName,u32 killNum,u64 damage}}`（yaml 只记
+    u8,u16,u16）；`0x35ac get_reward` 客户端实写单个 u32 下标（yaml 记两个
+    u32）→`0x35ad {u8 status,1 时 family_instance_reward}`（yaml 只记 u8）；
+    `0x35af buy_attack_time {u8}`→`0x35b0 {u8 status,1 时 u32 attackTimes}`。
+  - 跨服公会战协议：`0x3585 info`→`0x3586 {u8 status,1 时 u16+u8 state+
+    u8 isSign+u16 signNeedNum+u16 period+6×u32 五段时间/scoreCount+5×u16
+    getStars/attackTimes/attackTimesUsed/defendTimes/defendTimesUsed+
+    u32 nowRank+3×u16 winScore/eqScore/loseScore}`；`0x3587 sign` 客户端实写
+    `u16 count+count×u32`（yaml 记空）→`0x3588 {u8 status}`；`0x358c
+    fighter_info`→`0x358d` 左右两侧各一组 `u16 count+count×{u32 familyID,
+    u32 serverID,String,u32 star,u32 worldRank,u16 fighterCount+count×{u32
+    roleID,String,u8 familyTitle,u8 isJoinWar,u8 attackTimes,u8 defineTimes,
+    u8 roleStar,u32 head,u8 title,u8 isMale,u16 level,u128 fighterPower}}`
+    （yaml 只扁平一项）；`0x358e attack {u32 serverID,u32 familyID,u32
+    roleID}`→`0x358f {u8 status,1 时 u64+u8+sc_fight_request}`（yaml 只记
+    u8）；`0x3590 result`→`0x3591 {u8 status,1 时 u16 count+count×{u8
+    fightResult,u16 winStar,u16 emStar,u32 nowRank,u32 oldRank,u32
+    enemyServerID,String}}`；`0x3593 get_fight_record_list`→`0x3594 {u8
+    status,1 时 u16 count+count×{u8 winStar,u8 result,3×String,u64 recordUID,
+    u32 attackRoleID,u32 defenderRoleID}}`（yaml 只记 u8）；`0x3597 replay
+    {u64 recordUID}`→`0x3598 sc_fight_request`（yaml 记空）；
+    `0x3599 get_fighter_history {u32}` 客户端应答号自设 0x3599，而管理器注册
+    0x359a 由 `TK_LayerUnionWarMain` 读 `u16 count+count×record`；`0x35b2
+    get_fighter`→`0x35b3 {u16 count+count×u32}`（yaml 只记一项）；
+    `0x35b4 select_fighter` 客户端实写 `u16 count+count×u32`（yaml 记空）
+    →`0x35b5 {u8 status}`；未登记推送 `0x359a` 历史列表、`0x359c {u8
+    isSign}`、`0x359b {u32,u32,u16,u8+可选 record}`。
+  - 配表/冻结：`xml/union/union_dungeon` 40 副本×8 boss（320 行、101 个唯一
+    boss id，仅 id/name/ico/description 占位，无血量/等级/阵容/技能/奖励），
+    `union_level_exp` 8 级阈值但服务端公会等级恒 1，`unionwar_report_richbox`
+    仅战报富文本；缺全部分配/次数/购买价格/奖励/Boss 数值、公会副本共享状态、
+    公会战五段时间/匹配/参战名单/星级积分/排行奖励/战报。schema v86 仅有
+    `guild`/`guild_member` 与基础公会命令，无任何 unionchapter/unionwar 状态；
+    17 条全为 generated stub（`generated_handlers.cpp:16907-16987` 注册
+    `18836-18842`、`17384-17544` 注册 `18878-18887`），vertical_slice/
+    persistence_check 对 familyfight/unionchapter/unionwar 零命中；17 条保留
+    stub 并移入延期，无代码/schema 改动，基线 577/543/408-848 不变。
 
 - A3a 残留冻结（M46m，`M18_GROWTH.md` §4.48、`M46_BATTLE_SKILL_RESEARCH.md`
   §8.40）：

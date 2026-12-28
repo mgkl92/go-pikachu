@@ -4004,6 +4004,143 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
 
 ---
 
+## 4.54 跨服公会战与公会副本冻结（M54 A3 切片 43）
+
+- 结论：当前 `xml/functions:16` type 405「跨服公会战」（规则 405 文本称
+  「最强公会赛」）与 `xml/functions:22` type 408「公会副本」对应的 17 个已登记
+  请求命令（`TK_UnionWarDataManager` 10 条 + `TK_UnionChapterData` 7 条）全部
+  未实现。两组入口配置与协议线序基本可还原，但前者依赖 ≥20 人公会、跨服匹配
+  与整套赛季/战斗/排行状态，后者要求公会≥2 级（服务端公会等级恒为 1 且无升级
+  链路）且缺 Boss 血量/阵容/奖励/次数与共享副本状态；按 M54 口径取证冻结并
+  移入 §6，不写空 handler；无代码/schema 改动。
+- 入口/客户端链路：两项均不在 `xml/courtmoudle`（该表仅 `courtmoudle:48`
+  type 406 公会商店），而是挂在公会主面板 `TK_LayerUnionMain::init`
+  （`gui_main_union.ccbi`）内的 `TK_NodeUnionWarEntry` /
+  `TK_NodeUnionChapterEntry` 子节点；`PM_UnionFunctionInterface` 对应
+  `getFunctionType = 0x193`（403 公会），节点分别按 `queryFunctionItemByType(0x195)`
+  = 405 与 `0x198` = 408 检查 30 级门槛。`TK_NodeUnionChapterEntry::onEntranceClicked`
+  还要求 `PM_FamilyInfo::hasUnion` 且 `getLevel() >= 2`，否则提示；当前服务端
+  `Guild.level` 只有默认 1、`world.cpp` 没有任何提升公会等级的写入路径，因此
+  公会副本入口在现有服务端数据下直接不可进入。跨服公会战节点在
+  `TK_NodeUnionWarEntry::onEntranceClicked` 先发 `cs_family_fight_info` 与
+  `cs_familyfight_get_fighter`，由 `TK_NodeUnionWarEntry::onServerMsgRecv` 按
+  `preBeginTime/preEndTime/randomEndTime/battleTime/resultTime` 五段时间进入
+  报名/等待/开战/结算/结果界面，并在 `isSign` 时发 `cs_family_fight_result`；
+  规则 405 要求成员数 ≥20、会长/副会长报名、挑选 20 人参赛、跨服随机匹配。
+- 请求/应答——公会副本（`protocol.yaml:11690-11751`，7 条）：
+  - `0x35a0 cs_familyfight_instance_open_state`（空请求）→ `0x35a1`：
+    `u16 count + count×{u32 chapterID,u32 status}` + `u32 attackTimes` +
+    `u32 buyPrice` + `u32 buyPriceTimes` + `u32 buyLeftTimes` +
+    `u32 currentChapterID` + `u8 haveReward`。
+  - `0x35a3 cs_familyfight_instance_boss_info`（空请求）→ `0x35a4`：
+    `u32 chapterID` + `u16 count + count×{u32 bossIndex,u64 maxHP,u64 curHP}`
+    （`protocol.yaml` 只记 `u32,u16`，缺 Boss 血量行）。
+  - `0x35a6 cs_familyfight_attack_boss {u32 bossIndex}` → `0x35a7 {u8 status}`
+    （1 扣次数，2..6 对应 50000092..95 等提示）。
+  - `0x35a8 cs_familyfight_select_instance {u32 chapterID}` → `0x35a9 {u8 status}`
+    （1 更新当前副本并提示 50000096，2..4 提示 50000097..99）。
+  - `0x35aa cs_familyfight_instance_reward_info`（空请求）→ `0x35ab`：
+    `u8 state` + `u16 count + count×{String name,u32 index,TK_RewardData,u8 isopen}`
+    + `TK_RewardData extraReward` + `u16 count2 +
+    count2×{u32 roleID,String roleName,u32 killNum,u64 damage}`
+    （`protocol.yaml` 只记 `u8,u16,u16`，形状严重不符）。
+  - `0x35ac cs_familyfight_instance_get_reward`：客户端函数接收两个 u32 但
+    实际只写入了第二个（`onExrewardClick` 传 `(0,1000)`，`onOpenClick` 传
+    `(chapterID,index)`，线上请求实际是单个 `u32` 奖励下标，
+    `protocol.yaml` 记两个 `unsigned int` 有误）→ `0x35ad {u8 status}`，
+    status=1 时再附 `family_instance_reward{String,u32,TK_RewardData,u8}`；
+    2..6 为错误提示。（`protocol.yaml` 只记 `u8`，缺成功奖励体。）
+  - `0x35af cs_familyfight_bug_attack_time {u8 count}`（函数名沿用客户端
+    “bug” 拼写，语义为购买攻打次数）→ `0x35b0 {u8 status}`，status=1 时
+    再读 `u32 attackTimes`；2..4 为提示。
+- 请求/应答——跨服公会战（`protocol.yaml:12084-12175`，10 条）：
+  - `0x3585 cs_family_fight_info`（空请求）→ `0x3586`：`u8 status`；
+    status=1 后依次 `u16`（未消费的占位字段）、`u8 state`、`u8 isSign`、
+    `u16 signNeedNum`、`u16 period`、`u32 preBeginTime`、`u32 preEndTime`、
+    `u32 randomEndTime`、`u32 battleTime`、`u32 resultTime`、
+    `u32 scoreCount`、`u16 getStars`、`u16 attackTimes`、
+    `u16 attackTimesUsed`、`u16 defendTimes`、`u16 defendTimesUsed`、
+    `u32 nowRank`（写入 u16）、`u16 winScore`、`u16 eqScore`、
+    `u16 loseScore`；status 2/3/4 为 20000164/65/66 提示。
+  - `0x3587 cs_family_fight_sign`：客户端实际请求为 `u16 count +
+    count×u32 roleID` 参赛名单（`protocol.yaml` 记空请求有误）→ `0x3588 {u8 status}`
+    （1 置 isSign，其余清空本地选择，status<4 另有文案）。
+  - `0x358c cs_family_fighter_info`（空请求）→ `0x358d`：`u8 status`；
+    status=1 后左右两侧各一组 `u16 count + count×{u32 familyID,u32 serverID,
+    String familyName,u32 star,u32 worldRank,u16 fighterCount +
+    fighterCount×{u32 roleID,String roleName,u8 familyTitle,u8 isJoinWar,
+    u8 attackTimes,u8 defineTimes,u8 roleStar,u32 head,u8 title,u8 isMale,
+    u16 level,u128 fighterPower}}`；`protocol.yaml` 扁平列表只覆盖每侧
+    1 个 union + 1 个 fighter，未体现两层循环；status 2..5 为
+    20000167..170 提示。
+  - `0x358e cs_family_fight_attack {u32 serverID,u32 familyID,u32 roleID}`
+    → `0x358f`：客户端 `TK_LayerUnionFightDetail::onServerMsgRecv` 读
+    `u8 status`，status=1 后继续读 `u64`、`u8` 与完整
+    `TK_NetStructFight::sc_fight_request` 并进入 `TK_SceneGame`
+    （`protocol.yaml` 只记 `u8`，缺战斗体；管理器自身的 `sc_family_fight_attack`
+    只消费 status 后弹提示/忽略）。
+  - `0x3590 cs_family_fight_result`（空请求）→ `0x3591`：`u8 status`；
+    status=1 后 `u16 count + count×{u8 fightResult,u16 winStar,u16 emStar,
+    u32 nowRank,u32 oldRank,u32 enemyServerID,String enemyName}`；
+    status=6 为 20000171，其余状态为 20000172 起文案。
+  - `0x3593 cs_family_get_fight_record_list`（空请求）→ `0x3594`：读
+    `u8 status`，status=1 后 `u16 count + count×record`；`record` 为
+    `{u8 winStar,u8 result,String,String,String,u64 recordUID,u32 attackRoleID,
+    u32 defenderRoleID}`（`protocol.yaml` 只记 `u8`，缺列表）。
+  - `0x3597 cs_family_fight_replay {u64 recordUID}`（`protocol.yaml` 记
+    `unsigned long` 未区分位宽）→ `0x3598`：直接是完整
+    `TK_NetStructFight::sc_fight_request` 回放帧并进入 `TK_SceneGame`
+    （`protocol.yaml` 记空响应有误）。
+  - `0x3599 cs_familyfighte_get_fighter_history {u32 roleID}`（空响应字段）：
+    客户端把期待应答号仍设为 `0x3599`（与请求同号），而管理器实际注册
+    `0x359a`，由 `TK_LayerUnionWarMain::onServerMsgRecv` 消费
+    `u16 count + count×record`；管理器 `sc_familyfighte_get_fighter_history`
+    为空实现。该响应当前未进 `protocol.yaml` 应答侧。
+  - `0x35b2 cs_familyfight_get_fighter`（空请求）→ `0x35b3`：
+    `u16 count + count×u32 roleID` 已选参战名单（`protocol.yaml` 只记
+    `u16,u32` 单项）。
+  - `0x35b4 cs_familyfight_select_fighter`：客户端实际请求为 `u16 count +
+    count×u32 roleID`（`protocol.yaml` 记空请求有误）→ `0x35b5 {u8 status}`
+    （1..3 提示）。
+  - 另有未登记推送/应答：`0x359a` 历史战绩列表（`u16 count + count×record`）、
+    `0x359c {u8 isSign}`，以及 `0x359b` 战况更新
+    `{u32 roleID,u32 targetRoleID,u8 flag,u16 starDelta}`（第二 u32 匹配
+    当前战斗目标时，`TK_LayerUnionFightDetail` 还会续读一条 `record`；
+    `TK_UnionWarDataManager::sc_familyfight_update_star_info` 同时更新参战者
+    roleStar 与 defineTimes）。
+- 配表/数值缺口：`xml/union/union_dungeon` 仅 40 个副本 × 8 个 boss 行 =
+  320 行、101 个不重复 boss id，字段只有 `id/boss_name/boss_ico1/description`
+  （描述为“哈哈哈N”“啦啦啦N”占位），无 Boss 血量/等级/阵容/技能与本关奖励；
+  `TK_UnionChapterConfig::init` 只加载这一张表，`TK_UnionChapterData` 构造只
+  注册 7 个应答、不加载任何奖励/次数/价格表；`xml/union/union_level_exp` 有
+  1..8 级经验阈值但服务端没有公会经验/升级实现（`Guild.level` 恒 1），
+  `xml/union/unionwar_report_richbox` 只是战报富文本 id 映射，被
+  `TK_UnionWarDataManager::initReord` 加载；规则 405 仅文本（每 2 天一轮、
+  开服第 3 天 12:00-24:00 报名、次日 8:00-24:00 战斗、公会 ≥20 人、会长/副
+  会长选 20 名参战者、初始 1000 分、按夺星差计分），规则 408 仅文本（会长/
+  副会长指定目标跨天生效、副本顺序解锁、8 个精英关卡、每人每日固定攻打次数
+  可钻石购买、通关后享副本宝藏、新成员也可领当日奖励）。缺公会副本 Boss HP/
+  数值/奖励内容/宝藏奖励、每日次数与购买价格/上限/重置、目标选择与副本状态
+  机，以及跨服公会战的匹配/五段时间配置/参战 20 人与资格/积分与星级结算/
+  跨服对手阵容/战报回放/排行与奖励表。
+- 服务端/冻结结论：schema v86 有 `guild`/`guild_member` 与 `role.union_coin`
+  （以及公会创建/加入/踢人/膜拜等基础命令），但没有公会等级成长、公会副本
+  共享状态（当前/已选副本、Boss 血量/伤害榜/每日领取）或公会战赛季/匹配/
+  参战名单/战报，也没有 `union_dungeon` 之外的相关配表加载。17 条命令全部落在
+  `src/generated_handlers.cpp:16907-16987`（公会副本 7 条，注册
+  `18836-18842`）与 `17384-17544`（跨服公会战 10 条，注册 `18878-18887`），
+  均为 generated stub；其中 `instance_get_reward` 桩按 2 个 u32 读请求与真实
+  单 u32 线序不符，`boss_info`/`reward_info`/`attack`/`replay`/`fight_record_
+  list`/`fighter_info` 均缺核心列表或战斗体。`vertical_slice`/
+  `persistence_check` 对 `familyfight/unionchapter/unionwar` 零命中。
+  公会副本受客户端公会 ≥2 级门槛（服务端恒 1 级）与缺失配表/共享状态阻断，
+  跨服公会战受 ≥20 人公会与跨服匹配/赛季状态阻断，均无法在单服单玩家形成
+  真实闭环；17 条保留现状并移入 §6，不写空 handler。基线维持
+  `vertical_slice` 577 / `persistence_check` 543 /
+  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。
