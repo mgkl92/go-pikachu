@@ -2478,6 +2478,125 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 
 ---
 
+## 4.35 友谊比拼冻结（M54 A3 切片 32）
+
+- 结论：`PM_FriendshipCompetitionManager` 21 条 `cs_friendshipCompetition_*` 命令
+  仅做协议/入口/配表/客户端状态机取证后冻结，全部保留 generated stub，不写空
+  handler；无代码/schema 改动（仍 v85），`vertical_slice` 575 /
+  `persistence_check` 538 / `stub_report --no-log` 407/849 不变，登记
+  `M54_CLOSURE_SCOPE.md` §6。
+- 21 组请求/应答 + 2 条推送（5 组应答不连续：`0x58ad→0x58b0` +3、
+  `0x58b5→0x58b7` +2、`0x58c4→0x58c6` +2、`0x58c7→0x58c9` +2、
+  `0x58ce→0x58d0` +2；`frame.hpp::ResponseCommandFor` 均未登记，generated 按
+  `request+1` 会回错 5 个 cmd）：
+  - 团/任务/奖励：`0x58ad info`（空参）`→0x58b0` 回
+    `{u32 teamId,u32 leaderUid,u16 memberCount,memberCount×(u32 uid,string name,
+    u32 headID,u8 sex,u32 serverID,u32 dailyPoints,u32 totalPoints,u128 fightPower,
+    u16 level,u32 skinID,u8 成员状态,u8 序号,u8 营地等级,u16 营地帐篷ID,u8 尾标记),
+    u32 personalDaily,u32 personalTotal,u32 teamTotal,u16 taskCount,taskCount×
+    {u16 taskId,u32 progress,u8 committed},u32 startTime,u32 endTime,u32 campCoin,
+    u8×4}`（无本人成员时服务端仍写 3 个 u32 跳过值；`campCoin` 写入
+    `PM_FriendshipCampManager::setCampCoin`）；`0x58b1 create`（空参）`→0x58b2`
+    回 `u8 status`（0 成功重拉 `info`，1..4 弹错误）；`0x58c1 commit_task` 请求
+    `{u16 taskId}` `→0x58c2` 回 `u8 status`（0 重拉 `info`，1/2 提示）；
+    `0x58c4 reward` 请求 `{u8 tab=1..4}` `→0x58c6` 回
+    `{u8 tab,u16 count,count×{u32 id,u32 state,PM_RewardInfo}}`（客户端按 1..4
+    清对应页签数组并重建奖励节点）。
+  - 组队/好友/消息：`0x58b5 all_team` 请求 `{u8 page}` `→0x58b7` 回
+    `{u8 type,u16 count,count×{u32 teamId,u32 field1,string name,u32 teamPoints,
+    u8 memberCount}}`；`0x58b8 search` 请求 `{u32 teamId}` `→0x58b9` 回
+    `{u16 count,count×{同队伍行}}`；`0x58ba join` 请求 `{u32 teamId}` `→0x58bb`
+    回 `u8 status`（0 成功并减待处理计数，1..6/其他错误）；`0x58bc invite` 请求
+    `{u32 uid}` `→0x58bd` 回 `u8 status`；`0x58be answer` 请求 `{u16 msgId,
+    u8 accept}` `→0x58bf` 回 `{u8 status,u16 msgId}`（0 成功重拉 `info` 并移除
+    该消息）；`0x58dd kick_info` 请求 `{u32 uid}` `→0x58de` 回
+    `{u32 uid[,u8 flag,u32 value,u8 day,u8 count1,u8 count2]}`（写入成员
+    `+0x58/+0x60/+0x64/+0x65/+0x66`）；`0x58df kick` 请求 `{u32 uid}`
+    `→0x58e0` 回 `{u8 status,u32 uid}`（0 成功，1..4 错误）。
+  - 里程碑/悬赏奖励：`0x58c7 bountyTask_info`（空参）`→0x58c9` 回
+    `{u32 personalValue,u32 teamValue,u16 personalCount,count×{u16 id,
+    u32 threshold,PM_RewardInfo,u8 state},u16 teamCount,count×{同上},
+    u32 limitStart,u32 limitEnd}`（两组条目阈值分别对比个人/团队友谊值，
+    `limitStart/End` 供 `isOpenLimit`/`countdownLimit`）；
+    `0x58ca bountyTask_commit` 请求 `{u8 group(1/2),u16 taskId}` `→0x58cb` 回
+    `{u8 status[,u8 group,u16 taskId,PM_RewardInfo]}`（成功层读 `group/taskId`
+    并弹奖励：protocol.yaml 漏 `PM_RewardInfo`）。
+  - Boss/时空秘境：`0x58cc boss_red`（空参）`→0x58cd` 回 `{u8 redDot}`；
+    `0x58ce boss_info`（空参）`→0x58d0` 回 `{u8 status,u16 rate,
+    u32 monsterTypeID,u16 monsterRank,u64 curHp,u64 maxHp,u8 boxStatus,
+    u8 leftFightCount,u16 activeCount,activeCount×{u32 uid,u8 active},
+    PM_RewardInfo reward,u32 consumeRepeatFlag,u16 personalRate,u16 maxRate}`；
+    `0x58d1 boss_open`（空参）`→0x58d2` 回 `u8 status`（0 置 Boss
+    `status=2`，1/2 弹提示）；`0x58d3 boss_active`（空参）`→0x58d4` 回
+    `{u8 status[,u32 uid,u8 active,u16 rate,u8 boxStatus]}`（更新成员激活表、
+    `rate` 与箱子状态）；`0x58d5 boss_fight`（空参）`→0x58d6` 回
+    `{u8 status[,sc_fight_request 结构,PM_RewardInfo]}`（status=0 进
+    `TK_SceneGame` 并带奖励列表）；`0x58d7 boss_box`（空参）`→0x58d8` 回
+    `{u8 status[,PM_RewardInfo]}`（status=0 展示宝箱奖励）；
+    `0x58d9 boss_give` 请求 `{u32 uid}` `→0x58da` 回
+    `{u8 status[,u8 leftFightCount]}`；`0x58db boss_view_other` 请求 `{u32 uid}`
+    `→0x58dc` 回 `{TK_DataTeamCompare,u32,u8}`（`PM_LayerFriendShipBossMain::
+    displayCompare` 消费，打开 `PM_LayerSecretPlacePlayerInfo`）。
+  - 推送：`0x58b4 sc_msg` 回 `{u16 count,count×{u16 id,u8 type,string text,
+    u32 time}}`（重置消息数组并置未读位）；`0x58c0 sc_notice` 回
+    `{u8 type,u8 param}`（`type==1` 弹提示并重发 `info`）；客户端主界面另监听
+    未建模 `0x58c3`（弹提示并 `taskFunctionJump(0x12d)`）。
+- 入口/可达性：`xml/activity` 第 19 行 `activity_id=18`「友谊比拼」
+  （`node_id=1`）；`PM_NodeActivityEntryAll::onResetWnd` 取配置类型 `0x12` 创建
+  `PM_NodeFriendshipCompetitionEntrance`，`PM_LayerHome::onResetWnd` 也按
+  `getPM_ActivityCfgByID(0x12)` 创建入口；`TK_SceneLoading::initDataOnFrame`
+  启动即发 `0x58ad info`，入口 `onClick` 再发 `0x58c7 bountyTask_info`、
+  `0x58cc boss_red`、`0x58ad info` 并注册 `0x58b0`；入口/主界面可见性由
+  `isOpen()` 用 `info` 下发的 `startTime/endTime` 与 `serverTime` 判定。当前
+  `0x58b0` stub 全 0 / 结构错位导致窗口为 0，`isOpen()` 恒 false，入口隐藏，
+  且 `0x58ad/0x58b5/0x58c4/0x58c7/0x58ce` 五组应答 id 均错位。
+- 客户端状态机：`PM_LayerFriendshipCompetition::onResetWnd` 在
+  `teamId==0` 时显示建团/搜索入口，有团时按 `info` 成员/任务/个人与团队友谊值/
+  倒计时渲染，任务进度合计读取 `friendship_competition.xml` 的 `task_value`；
+  `PM_NodeFriendshipCompetitionEntrance` 红点为消息/未提交任务/`boss_red` 组合；
+  建团 `PM_NodeFriendshipCompetitionHead::confirmCreate` 发 `create`，
+  `PM_NodeFriendshipCompetitionTask::onCommitClick` 在进度达标且未提交时发
+  `commit_task`，`PM_LayerFriendshipCompetitionSearch` 发 `all_team/search/join`，
+  `PM_NodeFriendshipCompetitionFriend` 发 `invite`，
+  `PM_NodeFriendshipCompetitionMsg` 确认/忽略发 `answer`，
+  `PM_LayerFriendshipCompetitionKick` 发 `kick_info/kick`，
+  `PM_LayerFriendshipCompetitionReward` 四页签发 `reward`，
+  `PM_LayerFriendshipCompetitionLimit` 两列里程碑发 `bountyTask_info/commit`，
+  `PM_LayerFriendShipBossMain` 发 `boss_open/active/fight/box/give/view_other`，
+  `PM_LayerSecretPlacePlayerInfo` 再接 `boss_give`；营地入口走相邻
+  `PM_FriendshipCampManager`（17 条同样全为 generated stub，不在本切片）。
+- 本地配表：`xml/friendship_competition` 仅 7 行任务（3 行表头、尾部坏字节）：
+  task 1001..1061 / type 100..106，覆盖每日登录、挑战修行之地、开启大冒险、
+  钓鱼、时空要塞副本、充值、捕捉精灵，列只有描述文案/次数 `1`/友谊值
+  1–5/图标，无任务奖励、每日奖励阈值、队伍人数上限、6 小时 CD、赛季时长或
+  结算表；`xml/secretplace_boss` 10 行 boss 1..10（名/图标/资源/描述）无
+  HP/技能/掉落/次数/奖励表，规则 840（友谊比拼 9 条：不定期开放、必须成团
+  才开任务、每日 0 点重置、每日达标邮件奖励、好友/世界邀请、离队/被踢 6h
+  CD 且扣团队友谊值保留个人、个人/团队友谊值越高赛季奖励越高、最后一天
+  不可踢人）与 865（时空秘境：全队共享伤害进度、每人消耗轮回印记激活阵眼
+  每人 +30% 最高 300%、队长开启法阵、每人每日 2 次可赠送队友、活动结束
+  重置且未领宝箱消失、Boss 免控且第 11 回合秒杀）只有中文说明；
+  `xml/email_system` tid 1193/1194/1195/1219/1220 仅每日/个人/团队/个人营地/
+  团队营地奖励邮件文案，无附件/领奖状态；`xml/medal/medal_handbook_list`
+  6 行引用个人/团队奖励称号 43004/43008，`xml/item/item` 仅有 21211 营地币
+  Type 19 与 43004/43008 勋章 Type 143；`xml/camp/*` 7 张表属相邻营地面板
+  静态配置，不含赛季奖励或 Boss 数值。
+- 服务端现状与冻结原因：`generated_handlers.cpp` 21 条全为 generated stub
+  （`4965–5253`，注册 `17963–17983`），`info` 写 31 个标量 0（缺真实成员/
+  任务循环与团队状态）、`create/commit_task/kick/boss_view_other` 不写应答体、
+  `boss_box/boss_fight` 只写 status=0 缺 `PM_RewardInfo` 与战斗结构、
+  `boss_info` 写 14 个标量 0 与客户端 8 字段+激活名单+`PM_RewardInfo`+3 尾字段
+  结构不符、其余回全 0 空表/伪成功；`protocol.yaml` 漏 `PM_RewardInfo`、
+  两列悬赏循环、队伍/成员/任务循环语义，`frame.hpp` 未登记 5 组非连续应答，
+  `0x58b4/0x58c0/0x58c3` 推送未建模；Catalog/Role/repository/world.cpp 无任何
+  友谊比拼状态。该玩法是 10 人跨账号团队 + 全服排行 + 每日多系统任务 + 两列
+  里程碑奖励 + 共享 Boss/时空秘境 + 营地币 + 赛季邮件发奖，缺活动时钟/队伍
+  CD/任务奖励/Boss 数值/奖励档位与附件/发奖去重，且相邻营地 17 条、保卫营地
+  9 条也全是 stub，无法构造单玩家闭环；21 条保留 generated stub，冻结登记
+  `M54_CLOSURE_SCOPE.md` §6。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。

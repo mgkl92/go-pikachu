@@ -347,6 +347,11 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > 用时排行/邮件发奖文字，缺场次/目标鱼排期、咬钩概率、排名奖励与邮件发奖
 > 状态且普通钓鱼 9 条也全是 stub），无代码/schema 改动、无新增持久化
 > phase，仍 **schema v85 / 538 条断言**。
+> M54 A3 切片 32 完成 `PM_FriendshipCompetitionManager` 友谊比拼 21 条取证冻结
+> （`xml/friendship_competition` 仅 7 行任务文案/次数/友谊值，规则 840/865 与
+> 邮件 1193/1194/1195/1219/1220 仅文字，缺活动时钟、10 人团/CD、每日任务奖励、
+> Boss 数值、两列里程碑奖励档位与发奖状态且营地 17 条也全是 stub），无代码/
+> schema 改动、无新增持久化 phase，仍 **schema v85 / 538 条断言**。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |
