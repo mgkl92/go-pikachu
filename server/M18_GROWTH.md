@@ -3634,6 +3634,27 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   （英雄行动 30 次）；4 条闪避光环元数据（家族/数值/Dodge mask）与 CastSkill
   团队加成（含 `is_divine` 跳过、已有 dodge 累加）。无协议/schema 改动。
 
+
+## 4.48 M46m：A3a 残留冻结登记（诅咒主动技能重定向 / 幻影奖章面板）
+
+- **38075 诅咒主动技能重定向**：skill 文本为“被诅咒的单位只会攻击自己的队友，
+  持续 2 回合（无队友时不生效）”。引擎已实现完整动作替换：拥有 `is_curse`
+  且己方有存活队友时，跳过主动技能/决斗，随机对一名己方队友 `basic_attack`
+  （`defender_team` 指向己方），2 回合自然到期；无存活队友时按文本回退正常
+  行动（M46m 补种子断言 3503）。客户端只回放服务端战斗日志，不提供主动技能
+  目标重定向规则；若把必杀/AOE 也改打队友，会反向影响治疗/增益目标选择，
+  且无官方线序/回放证据，故主动技能重定向按冻结规则登记 M54 §6。
+- **0x4DBD 幻影奖章面板**：`cs_mirage_gerlist 0x4DBD` 已在 M47 实现
+  （`OnMirageGerList`，schema v58 `role_mirage_team`）；成员块 `extraCount`
+  内层在客户端 `sc_miriage_gerlist`/`sc_mirage_standup` 中只创建零初始化占位
+  对象、无任何 `SerBuffer::Read`，`PM_LayerTeamShadowMedal` 只读这些未上线字段，
+  因此服务端恒发 `extra=0` 即完整语义，不需要也不新增独立幻影奖章协议/关联，
+  在 M54 §6 登记说明。
+- **升级/分解/销毁成本**：客户端无 `cs_medal_up/break/destroy` 调用点
+  （M46 §8.32 取证），成本与等级上限保留既有实现并登记 M54 §6 为未经官方
+  抓包验证项，不写新猜测分支。
+- 无协议/schema 改动，`vertical_slice` 577 / `persistence_check` 539 不变。
+
 ---
 
 ## 5. 缺口（下一刀）

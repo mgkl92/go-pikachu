@@ -8438,6 +8438,43 @@ int SelfTest() {
            "formation 3 armor +1000 now mitigates physical damage");
   }
 
+  // M46m: 38075 curse falls back to normal targeting when no ally is alive.
+  {
+    pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+    pkq::BattleTeam player;
+    player.camp = 0;
+    pkq::BattleActor cursed_source = actor_of(100, 1, 100, 1, 0);
+    cursed_source.skill_slots[6] = 38075;
+    player.Add(cursed_source);
+    player.Add(actor_of(5000, 1, 1, 2, 0));
+    pkq::BattleTeam enemy;
+    enemy.camp = 1;
+    pkq::BattleActor killer = actor_of(1000000000, 1000, 80, -1, 1);
+    enemy.Add(killer);
+    const pkq::BattleResult result =
+        pkq::ResolveTeamBattle(player, enemy, 3503, 0, 0, &skill_catalog);
+    bool cursed_hit_player = false;
+    for (const pkq::BattleLogEntry& e : result.log) {
+      if (e.round == 2 && e.actor == 1 && e.actor_slot == -1 &&
+          e.target_slot == 2 && e.damage > 0) {
+        cursed_hit_player = true;
+      }
+    }
+    expect(cursed_hit_player,
+           "38075 curse without a living ally falls back to normal targeting");
+  }
+
   // --- HTTP front end, contract measured from the shipped client ------------
   const std::string login_request =
       "GET /&devid=pkqtest001&version=9.7.1&qdevid=abc HTTP/1.1\r\n"

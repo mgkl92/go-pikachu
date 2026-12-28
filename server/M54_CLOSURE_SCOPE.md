@@ -119,11 +119,13 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `M46_BATTLE_SKILL_RESEARCH.md` §8.37：mirror=1 仅 shadow kind2 + 幻影队伍成员，
   mirage 主阵容 kind1、普通精灵 star 门槛）；组合战斗实际 buff 已复核并对齐（护甲/法抗减伤见 `M46_BATTLE_SKILL_RESEARCH.md` §8.38）；
 - 升级/分解成本与 `skill5` 未覆盖语义（`skill5` 残留 1001/1002/1007/1009/
-  1010/17348/27348 已于 M46c-18 补齐，见 `M18_GROWTH.md` §4.43）；
+  1010/17348/27348 已于 M46c-18 补齐，见 `M18_GROWTH.md` §4.43；奖章
+  升级/分解/销毁无客户端调用点，成本维持现状并冻结登记 §6）；
 - 5% 无视无敌、诅咒未接管主动技能（5% 无视无敌与 37141/47139 修养生息、
   37139/47138 K.O 已于 M46c-17 补齐，见 `M18_GROWTH.md` §4.42；神之领域 9 变体与
   全神贯注闪避光环见 §4.47；诅咒主动技能重定向无官方证据，按冻结规则登记 §6）；
-- 低优先幻影奖章面板 `0x4DBD`（可延期，但需在冻结清单标注）。
+- 低优先幻影奖章面板 `0x4DBD`（`cs_mirage_gerlist` 已在 M47 实现；成员奖章
+  子列表无 wire 字段，`extra=0` 即完整，已登记 §6 说明不另立协议）。
 
 估算：**3–5 个切片 / 4–7 人日**。
 
@@ -1732,3 +1734,19 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     `world.hpp`/`frame.hpp`/`main.cpp`/`vertical_slice`/`persistence_check`
     零命中；依赖多人共享 Boss/排行与完整活动战斗，单玩家无真实闭环；9 条保留
     generated stub，无代码/schema 改动（仍 v85），575/538/407-849 不变。
+
+- A3a 残留冻结（M46m，`M18_GROWTH.md` §4.48、`M46_BATTLE_SKILL_RESEARCH.md`
+  §8.40）：
+  - `38075` 炼炎诅咒主动技能目标重定向：skill 文本只写“被诅咒的单位只会攻击
+    自己的队友，持续 2 回合（无队友时不生效）”；引擎已把诅咒单位整回合替换为
+    随机普攻己方队友（无队友回退正常行动，自测 3503 锁定）。客户端只回放服务端
+    战斗日志、不提供目标重定向规则，若把必杀/AOE 改打队友会反转治疗/增益语义
+    且无官方回放证据，故只保留现有普攻队友语义，不扩展主动技能重定向。
+  - `0x4DBD` 幻影奖章面板：`cs_mirage_gerlist 0x4DBD` 已由 M47
+    `OnMirageGerList` 实现（schema v58 `role_mirage_team`）；`sc_miriage_gerlist`
+    `sc_mirage_standup` 成员块内层 `extraCount` 在客户端无任何 `SerBuffer::Read`，
+    `PM_LayerTeamShadowMedal` 读取的 `+0x28/+0x2c/+0x30` 恒零，服务端恒发
+    `extra=0` 已覆盖全部可观察语义，不新增独立幻影奖章协议/持久化。
+  - `cs_medal_up` / `cs_medal_break` / `cs_medal_destroy` 成本：客户端反编译
+    静态 callers=0（M46 §8.32），无真机/官方响应可取证；保留现有图纸扣费、
+    等级上限 100、break 返 1 张图纸的实现，不写新猜测分支，待有入口证据再调整。
