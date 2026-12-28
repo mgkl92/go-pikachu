@@ -58,6 +58,7 @@
 | `role_formation` (v53) | role_id, pos（1..8，1-based）, ger_id（0 = 故意空槽）；PK `(role_id,pos)` | M46b-3 `cs_ger_standup 0x28A7` / `cs_ger_move_pos 0x28A9` / `cs_ger_unload 0x28ED` 成功后置 `Role::formation_dirty` 并 `SaveRole` 同事务 DELETE + INSERT 8 行；`LoadRoleBy*` 读回并 `NormalizeFormation` 清理失效/重复精灵，无行时按旧 MVP 前 6 只 fallback；v52→v53 迁移按 `ger.id` 顺序 seed 前 6 槽 | 阶段 77 |
 | `ger`.**awake_skills/awake_resets** (v54) | TEXT：`awake_skills` 为 5 槽逗号分隔 skill id，`awake_resets` 为 `slot:id,id;...` 的待选重铸列表，默认空串（读回 0/空） | M46f 第二阶段 `cs_awake_ger 0x5079` / `cs_awake_recast_ger 0x507B` / `cs_awake_exchange_skill 0x507D` / `cs_awake_cancel_skill 0x5080` 成功后修改 `Ger` 并 `SaveRole`；`SaveGers` 写两列（消化同名精灵同时 DELETE 失踪行），`LoadGers` 解码，`sc_ger_info` awake 行按槽输出 active skill 与候选 id；v53→v54 条件 ADD COLUMN | 阶段 78 |
 | `medal` / `medal_state` / `medal_task` (v55) | `medal(id,role_id,item_id,kind,slot,ger_id,attr_value,level)` + 索引 `idx_medal_role`；`medal_state(role_id,item_id)` 图鉴已见；`medal_task(role_id,task_id)` 已领任务 | M46g `cs_medal_get 0x4D5F` / `active 0x4D64` / `wear 0x4D68` / `trans 0x4D6A` / `up 0x4D6C` / `break 0x4D6E` / `destroy 0x4D70` 成功后修改 `Role` 并 `SaveRole`；`LoadMedals`/`SaveMedals` 按缺删增量写各行、回填自增 id，`LoadMedalStates`/`SaveMedalStates` 与 `LoadMedalTasks`/`SaveMedalTasks` 同步整表；迁移用 `CREATE TABLE IF NOT EXISTS` + `CREATE INDEX IF NOT EXISTS`（v54→v55 兼容回拨 fixture） | 阶段 79 |
+| `medal_progress` (v86) | `role_id` PK, `battle_damage`（u64 累计玩家方战斗伤害，0 删行） | M46g 收口：`BattleResult::player_damage` 经 `World::RecordBattleDamage` 累加，`SaveMedalProgress` 在 `SaveRole` 同事务 upsert/删行，`LoadMedalProgress` 读回；`cs_medal_get_list 0x4D5D` 对 type 17/21 换算万/亿并 cap 到 need，`cs_medal_get 0x4D5F` 未达标回 1，`0x4D61` 仅显示进度变化时推送；v85→v86 幂等 `CREATE TABLE IF NOT EXISTS`（v54 旧库 fixture 一并重建） | 阶段 79 / v85→v86 fixture |
 | `role_talent` / `role_talent_meta` (v56) | `role_talent(role_id, talent_id, now_active, cooldown_until)` PK `(role_id, talent_id)`；`role_talent_meta(role_id, study_buy_times)` | M46i `cs_talent_study 0x390C` / `cs_talent_undo 0x390E` / `cs_talent_cooldown 0x3910` / `cs_role_buy_energy 0x2779` type 7 成功后修改 `Role` 并 `SaveRole`；`LoadTalents` 读回（跳过 `now_active=0` 行），`SaveTalents` 按 `talents_dirty` 整表 DELETE+INSERT 并 upsert meta；迁移用 `CREATE TABLE IF NOT EXISTS`（v55→v56 兼容回拨 fixture） | 阶段 80 |
 | `role_trainer` (v57) | `role_id` PK, `trainer_id` u32, `special_id` u16 (`0` = 未选，`1001..1004` = trid 1..4；读回非法值归 0) | M46i 训练师专精 `cs_trSpecial_info 0x3B61` → `{u16 special_id,u32 trainer_id,u32 0}`、`cs_trSpecial_select 0x3B63` 接受合法 1001..1004 后写 `Role::trainer_special_id`、`cs_trSpecial_clear 0x3B65` 清零，均置 `trainer_dirty` 并 `SaveRole`；`SaveTrainer` 有值 upsert、归零则 DELETE，`LoadTrainer` 读回；迁移为幂等 `CREATE TABLE IF NOT EXISTS`（v56→v57 兼容回拨 fixture） | 阶段 83 |
 | `role_mirage_team` (v58) | `role_id`, `slot` (1..7 有效), `ger_id`；PK `(role_id,slot)` | M47 幻影队伍 `cs_mirage_standup 0x4DC1` / `cs_mirage_unload 0x4DC3` / `cs_mirage_move_pos 0x4DC5` 成功后改 `Role::mirage_team[8]`、置 `mirage_team_dirty` 并 `SaveRole`；`SaveMirageTeam` 整表 DELETE+INSERT 仅写己有幻影槽，`LoadMirageTeam` 清理越界/非己有/重复值；`cs_mirage_gerlist 0x4DBD` 只读；v57→v58 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 84 |
@@ -391,6 +392,11 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > 与 `taskFunctionJump(0x356)` 可达但 `time` 全 0、`role_big_map_key` 恒 0、
 > `info` 空列表阻断异兽玩法，9 条保留 generated stub），无代码/schema 改动、
 > 无新增持久化 phase，仍 **schema v85 / 538 条断言**。
+> M46g 收口（`0x4D61` 真实进度）将 schema 升至 v86，新增幂等
+> `medal_progress(role_id,battle_damage)` 表 + v85→v86 迁移；phase 79 增加
+> `123456789` 累计伤害落库、SIGKILL 后 type 17/21 进度 `888`/`1` 与 reload
+> 断言、v85 回拨删表后重建进度归零、v54 旧库一并重建 `medal_progress`；
+> phase 81 在领 type 17/21 任务前先注入真实伤害。断言共 **539 条**；schema v86；`stub_report` 408-848（含测试钩子 0xF005）。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

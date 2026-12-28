@@ -3518,6 +3518,40 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 `--self-test` 全通过；`vertical_slice` 575 / `persistence_check` 538 /
 `stub_report` 407-849 保持不变。
 
+## 4.44 M46g 收口：0x4D61 奖章任务真实进度与 schema v86
+
+`xml/medal/medal_handbook_list` 的 26 条任务里，type 17 条件文本为“累计造成
+N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、43005 8888 万、
+43009 888 亿、43013 8888 亿、43017 15000 亿）。本轮把这两类任务接入真实
+战斗累计，其余 21 条任务在服务端尚无对应系统累计点，继续按冻结规则登记：
+
+- **战斗累计**：`BattleResult::player_damage` 在 `ResolveBattle` /
+  `ResolveTeamBattle` 结算时累加 `actor == 0` 的全部 HP 伤害日志；所有
+  world 战斗入口（特训、双打、赏金、副本、世界 Boss、竞技场、免费 PvP、
+  真实 PvP、道馆、家园魔藤/家园 Boss、公会膜拜、飞机矿、龙穴）在结算后调用
+  `World::RecordBattleDamage(session, result.player_damage)`；回放重算不累计。
+- **持久化（schema v86）**：`Role::medal_battle_damage` + `medal_progress_dirty`，
+  新增幂等表 `medal_progress(role_id PK, battle_damage INTEGER)`；`SaveRole`
+  同事务 upsert/删零行，`LoadMedalProgress` 读回，v85→v86 迁移用
+  `CREATE TABLE IF NOT EXISTS`（v85 回拨 fixture 与 v54 旧库 fixture 均验证）。
+- **真实进度**：`cs_medal_get_list 0x4D5D` 对 type 17/21 输出
+  `min(need, raw/10000)` 或 `min(need, raw/100000000)`，其余类型保持合成
+  `need`；`cs_medal_get 0x4D5F` 对 type 17/21 未达 `need` 返回 status 1，
+  不再允许未达标任务领奖。
+- **0x4D61 推送**：仅当该 type 首个任务行的显示进度变化时推送
+  `{u16 count, count×{u8 type, u32 progress, u16 listCount=0}}`（客户端
+  `sc_medal_task_progress` 按 type 更新首个匹配任务）；测试钩子
+  `0xF005`（`{u64 damage} -> {u8 status}`）走同一 `RecordBattleDamage` 路径，
+  避免循环里构造大额伤害。
+- 客户端新证据：`PM_LayerMedalReward/onResetWnd` 会对
+  `need <= progress && claimed != 1` 的任务自动发 `cs_medal_get`，因此绝不能对
+  未达标任务推部分进度；type 17/21 现在只在真实达标时推满。
+
+验证：`vertical_slice.py` 576 PASS（新增 0x4D61 真实进度/拆档/0x4D61 推送
+断言并把奖章任务初始进度改为 0）、`persistence_check.py` 539 PASS（phase 79
+增加 `medal_progress` 持久化、v85→v86 迁移与 v54 旧库 fixture，phase 81 补
+伤害后领奖）；`stub_report` 408-848（新增测试钩子 0xF005 计入 implemented，无客户端协议变化）。
+
 ---
 
 ## 5. 缺口（下一刀）

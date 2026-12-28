@@ -578,6 +578,10 @@ struct Role {
   bool medal_states_dirty = false;
   std::unordered_set<uint32_t> medal_task_claims;
   bool medal_tasks_dirty = false;
+  // 奖章任务真实进度 (schema v86): cumulative player-team battle damage used
+  // by the type 17 (万伤害) and type 21 (亿伤害) medal tasks.
+  uint64_t medal_battle_damage = 0;
+  bool medal_progress_dirty = false;
   // 天赋树 (M46i, schema v56): talent_id -> study frontier/cooldown, and the
   // 研习次数 bought through cs_role_buy_energy type 7 (role_info field 44).
   std::unordered_map<uint32_t, TalentState> talents;

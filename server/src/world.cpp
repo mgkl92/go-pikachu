@@ -2612,6 +2612,9 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGerMirrorCommit: OnGerMirrorCommit(session, in, out); break;
     case kHeartbeat: OnHeartbeat(session, in, out); break;
     case kCmdBattleReplay: OnBattleReplay(session, in, out); break;
+    case kCmdMedalBattleGrant:
+      OnMedalBattleGrant(session, in, out);
+      break;
     case kCmdNanmOpen: OnNanmOpen(session, in, out); break;
     case kCmdNanmFight: OnNanmFight(session, in, out); break;
     case kCmdNanmLastInfo: OnNanmLastInfo(session, in, out); break;
@@ -6337,6 +6340,29 @@ void World::OnMedalHandbook(SessionState* session, SerBuffer* in, SerBuffer* out
   }
 }
 
+namespace {
+
+// 奖章任务 type 17 counts 万 damage (1 unit = 10,000), type 21 counts 亿
+// damage (1 unit = 100,000,000), matching the p_medal_task need values from
+// medal_handbook_list conditions ("888万" -> 888, "888亿" -> 888).
+uint64_t MedalBattleDamageUnits(uint8_t task_type, uint64_t raw_damage) {
+  if (task_type == 17) return raw_damage / 10000ULL;
+  if (task_type == 21) return raw_damage / 100000000ULL;
+  return 0;
+}
+
+uint32_t MedalTaskProgress(const Role& role, const MedalHandbookProto& row) {
+  if (row.task_type == 17 || row.task_type == 21) {
+    return static_cast<uint32_t>(std::min<uint64_t>(
+        row.task_need, MedalBattleDamageUnits(row.task_type, role.medal_battle_damage)));
+  }
+  // Frozen task types keep the existing synthetic claimable row until their
+  // gameplay source has an official counter (see M54_CLOSURE_SCOPE.md §6).
+  return row.task_need;
+}
+
+}  // namespace
+
 void World::OnMedalGetList(SessionState* session, SerBuffer* in, SerBuffer* out) {
   (void)in;
   Role* role = RoleOf(session);
@@ -6365,7 +6391,8 @@ void World::OnMedalGetList(SessionState* session, SerBuffer* in, SerBuffer* out)
     out->WriteU32(row->id);
     out->WriteU8(row->task_type);
     out->WriteU32(row->task_need);
-    out->WriteU32(row->task_need);  // synthetic progress: tasks stay claimable
+    out->WriteU32(role == nullptr ? row->task_need
+                                  : MedalTaskProgress(*role, *row));
     out->WriteU8(claimed ? 1 : 0);
     out->WriteU32(row->item_id);
     out->WriteU8(0);
@@ -6393,6 +6420,10 @@ void World::OnMedalGet(SessionState* session, SerBuffer* in, SerBuffer* out) {
       status = 1;
     } else if (role->medal_task_claims.find(task_id) != role->medal_task_claims.end()) {
       status = 2;
+    } else if ((row->task_type == 17 || row->task_type == 21) &&
+               MedalBattleDamageUnits(row->task_type, role->medal_battle_damage) <
+                   row->task_need) {
+      status = 1;  // progress not reached yet
     } else {
       Medal medal;
       medal.item_id = row->item_id;
@@ -6412,6 +6443,68 @@ void World::OnMedalGet(SessionState* session, SerBuffer* in, SerBuffer* out) {
   out->WriteU8(status);
   out->WriteU32(task_id);
   if (added) PushMedalAdd(session, {created});
+}
+
+void World::RecordBattleDamage(SessionState* session, uint64_t damage) {
+  Role* role = RoleOf(session);
+  if (role == nullptr || damage == 0) return;
+  const uint64_t before_raw = role->medal_battle_damage;
+  const uint64_t after_raw =
+      damage > std::numeric_limits<uint64_t>::max() - before_raw
+          ? std::numeric_limits<uint64_t>::max()
+          : before_raw + damage;
+  role->medal_battle_damage = after_raw;
+  role->medal_progress_dirty = true;
+  repository_->SaveRole(*role);
+  // 0x4D61 sc_medal_task_progress: {u16 count, count * {u8 type, u32 progress,
+  // u16 listCount}}. The client matches the first task row with the same type
+  // and rewrites progress/list; cap to that row's need for a sane progress bar.
+  struct PushEntry {
+    uint8_t type;
+    uint32_t progress;
+  };
+  std::vector<PushEntry> entries;
+  if (catalog_ != nullptr) {
+    for (uint8_t type : {uint8_t{17}, uint8_t{21}}) {
+      const MedalHandbookProto* first = nullptr;
+      for (const MedalHandbookProto& row : catalog_->medal_handbooks()) {
+        if (row.type == 1 && row.task_type == type && row.task_need != 0) {
+          first = &row;
+          break;
+        }
+      }
+      if (first == nullptr) continue;
+      const uint32_t before = static_cast<uint32_t>(
+          std::min<uint64_t>(first->task_need,
+                             MedalBattleDamageUnits(type, before_raw)));
+      const uint32_t after = static_cast<uint32_t>(
+          std::min<uint64_t>(first->task_need,
+                             MedalBattleDamageUnits(type, after_raw)));
+      if (after != before) entries.push_back(PushEntry{type, after});
+    }
+  }
+  if (!entries.empty()) {
+    SerBuffer frame;
+    frame.WriteU16(static_cast<uint16_t>(entries.size()));
+    for (const PushEntry& entry : entries) {
+      frame.WriteU8(entry.type);
+      frame.WriteU32(entry.progress);
+      frame.WriteU16(0);
+    }
+    QueueStatePush(session->id, kScMedalTaskProgress, frame.raw(), false);
+  }
+}
+
+void World::OnMedalBattleGrant(SessionState* session, SerBuffer* in,
+                               SerBuffer* out) {
+  uint64_t damage = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || !in->ReadU64(&damage)) {
+    out->WriteU8(1);
+    return;
+  }
+  RecordBattleDamage(session, damage);
+  out->WriteU8(0);
 }
 
 void World::OnMedalPsionics(SessionState* session, SerBuffer* in, SerBuffer* out) {
@@ -8268,6 +8361,7 @@ void World::OnSpecialTrainingFight(SessionState* session, SerBuffer* in,
                         static_cast<uint64_t>(master_index) ^
                         static_cast<uint64_t>(role->special_training_roll);
   BattleResult battle = ResolveBattle(player, enemy, seed, 0, 0);
+  RecordBattleDamage(session, battle.player_damage);
   std::vector<RewardEntry> rewards;
   if (battle.win) {
     const uint32_t item_count = ultimate_mode
@@ -8915,6 +9009,7 @@ void World::OnDoubleMatchSign(SessionState* session, SerBuffer* in,
   const uint64_t seed = record_id ^ 0x9E3779B97F4A7C15ULL;
   BattleResult battle =
       ResolveTeamBattle(player_team, enemy_team, seed, 0, 0, &skill_catalog_);
+  RecordBattleDamage(session, battle.player_damage);
   const bool win = battle.win;
   state.record_seq = seq;
   if (state.can_battle_time > 0) state.can_battle_time -= 1;
@@ -9379,6 +9474,7 @@ void World::OnBountyChallenge(SessionState* session, SerBuffer* in,
   } else {
     result = ResolveBattle(player, enemy, seed, 0, 0);
   }
+  RecordBattleDamage(session, result.player_damage);
   const bool win = result.win;
 
   Role old_role = *role;
@@ -9974,6 +10070,7 @@ void World::OnBattleChallenge(SessionState* session, SerBuffer* in, SerBuffer* o
   } else {
     result = ResolveBattle(player, enemy, seed, reward_exp, reward_gold);
   }
+  RecordBattleDamage(session, result.player_damage);
 
   role->AddGerExp(ger.id, result.exp, &ExpToNext);
   role->AddExp(result.exp, &ExpToNext);
@@ -15923,6 +16020,7 @@ void World::OnNanmFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
       } else {
         battle = ResolveBattle(player, boss, seed, 0, 0);
       }
+      RecordBattleDamage(session, battle.player_damage);
       uint64_t total = 0;
       for (const BattleLogEntry& entry : battle.log) {
         if (entry.actor == 0) total += entry.damage;
@@ -16594,6 +16692,7 @@ void World::OnPvpFight(SessionState* session, SerBuffer* in, SerBuffer* out) {
   } else {
     result = ResolveBattle(player, enemy, seed, 0, 0);
   }
+  RecordBattleDamage(session, result.player_damage);
 
   role->ConsumeArenaFight(kArenaDailyTimes, today);
   // The result page's two reward icons are 竞技场奖章 and 徽章, not exp/金币: the
@@ -16753,6 +16852,7 @@ void World::OnPvpFreeFight(SessionState* session, SerBuffer* in, SerBuffer* out)
   const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^ (++next_ger_id_);
   const BattleResult result =
       ResolveTeamBattle(player_team, enemy_team, seed, 0, 0, &skill_catalog_);
+  RecordBattleDamage(session, result.player_damage);
   out->WriteU8(1);
   WriteTeamStructDatas(out, player_team, enemy_team, result);
   std::printf("[world] pvp free fight role=%lld target=%u win=%d rounds=%u "
@@ -16811,6 +16911,7 @@ bool World::FightRealRival(SessionState* session, Role& role, uint32_t target_id
   } else {
     result = ResolveBattle(player, enemy, seed, 0, 0);
   }
+  RecordBattleDamage(session, result.player_damage);
 
   role.ConsumeArenaFight(kArenaDailyTimes, today);
   const uint32_t medal = result.win ? kArenaMedalPerLevel * enemy_level : 0;
@@ -16962,6 +17063,7 @@ void World::OnDojangFight(SessionState* session, SerBuffer* in, SerBuffer* out) 
   } else {
     result = ResolveBattle(player, boss, seed, 0, 0);
   }
+  RecordBattleDamage(session, result.player_damage);
   std::vector<RewardEntry> loot;
   if (result.win) {
     if (chapter->reward_item1 != 0) {
@@ -21957,6 +22059,7 @@ void World::OnHomeCirrusFight(SessionState* session, SerBuffer* in, SerBuffer* o
   } else {
     battle = ResolveBattle(player, enemy, seed, 0, 0);
   }
+  RecordBattleDamage(session, battle.player_damage);
   uint64_t damage = 0;
   for (const BattleLogEntry& entry : battle.log) {
     if (entry.actor == 0) damage += entry.damage;
@@ -23234,6 +23337,7 @@ void World::OnHomeBossAttack(SessionState* session, SerBuffer* in, SerBuffer* ou
   } else {
     result = ResolveBattle(player, boss, seed, 0, 0);
   }
+  RecordBattleDamage(session, result.player_damage);
   uint64_t damage_dealt = 0;
   for (const BattleLogEntry& entry : result.log) {
     if (entry.actor == 0) damage_dealt += entry.damage;
@@ -25139,6 +25243,7 @@ void World::OnFamilyWorshipFight(SessionState* session, SerBuffer* in, SerBuffer
   } else {
     result = ResolveBattle(player, boss, seed, 0, 0);
   }
+  RecordBattleDamage(session, result.player_damage);
   uint64_t damage_dealt = 0;
   for (const BattleLogEntry& entry : result.log) {
     if (entry.actor == 0) damage_dealt += entry.damage;
@@ -28206,6 +28311,7 @@ void World::OnKarosAttack(SessionState* session, SerBuffer* in, SerBuffer* out) 
   } else {
     result = ResolveBattle(player, enemy, seed, 0, 0);
   }
+  RecordBattleDamage(session, result.player_damage);
   uint32_t damage_dealt = 0;
   for (const BattleLogEntry& entry : result.log) {
     if (entry.actor == 0) damage_dealt += entry.damage;
@@ -29450,6 +29556,7 @@ void World::OnDragonAttack(SessionState* session, SerBuffer* in, SerBuffer* out)
   } else {
     result = ResolveBattle(player, enemy, seed, 0, 0);
   }
+  RecordBattleDamage(session, result.player_damage);
 
   uint32_t damage_dealt = 0;
   for (const BattleLogEntry& entry : result.log) {

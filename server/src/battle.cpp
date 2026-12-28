@@ -598,6 +598,9 @@ BattleResult ResolveBattle(const BattleActor& player, const BattleActor& enemy,
   result.win = foe.hp == 0 && self.hp > 0;
   result.player_hp_left = self.hp;
   result.player_max_hp = self.max_hp;
+  for (const BattleLogEntry& entry : result.log) {
+    if (entry.actor == 0) result.player_damage += entry.damage;
+  }
   if (result.win) {
     result.exp = reward_exp;
     result.gold = reward_gold;
@@ -5152,6 +5155,9 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
     if (!acted && !skipped) break;
   }
 
+  for (const BattleLogEntry& entry : result.log) {
+    if (entry.actor == 0) result.player_damage += entry.damage;
+  }
   result.win = teams[1].AllDead() && !teams[0].AllDead();
   result.player_hp_left = static_cast<uint32_t>(
       std::min<uint64_t>(teams[0].TotalHp(), std::numeric_limits<uint32_t>::max()));

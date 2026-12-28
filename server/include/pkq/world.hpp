@@ -3105,6 +3105,10 @@ inline constexpr uint8_t kMailBoxCount = 5;
 // {u8 status, u64 mailId}. Keeping it a separate command means the checks can
 // drive a real claim without the server inventing mail out of thin air.
 inline constexpr uint16_t kCmdMailGrant = 0xF004;
+// Test-only hook used by tools: drives the same medal-task battle damage path
+// as a real resolved battle so vertical/persistence checks can cross the large
+// type 17/21 thresholds quickly. Body {u64 damage}; reply {u8 status}.
+inline constexpr uint16_t kCmdMedalBattleGrant = 0xF005;
 
 // 线上产出渠道 (M10 gap 7): the mailbox as the delivery channel of the online
 // loop. Two producers have no panel that can claim them, so their reward is
@@ -4027,6 +4031,8 @@ class World {
   void OnMedalHandbook(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMedalGetList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMedalGet(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnMedalBattleGrant(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void RecordBattleDamage(SessionState* session, uint64_t damage);
   void OnMedalPsionics(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMedalActive(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnMedalWear(SessionState* session, SerBuffer* in, SerBuffer* out);

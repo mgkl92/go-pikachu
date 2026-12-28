@@ -2975,3 +2975,22 @@ M46g 当时验证基线（临时高端口 + `/tmp` 新库）：`vertical_slice.p
 
 均无协议/schema 改动；`--self-test`、ctest 全部通过；`vertical_slice` 575、
 `persistence_check` 538、`stub_report` 407-849 不变。
+
+### 8.36 M46g 收口：0x4D61 真实触发源（type 17/21 战斗累计，schema v86）
+
+`0x4D61 sc_medal_task_progress` 的官方触发源在客户端不可见，但任务表条件文本
+明确给出两类可落地累计：type 17（万伤害）与 type 21（亿伤害）。实现选择：
+`BattleResult::player_damage` 汇总玩家方 HP 伤害日志，所有 `ResolveBattle` /
+`ResolveTeamBattle` 战斗入口在结算后调用 `RecordBattleDamage` 累加至
+`Role::medal_battle_damage`（schema v86 `medal_progress` 表，`SaveRole` 同事务），
+`cs_medal_get_list` 按单位换算并 cap 到各任务 `need`，未达标时 `cs_medal_get`
+返回 status 1。`0x4D61` 只在该 type 首个任务行显示进度变化时推送，线格式保持
+`{u16 count, {u8 type, u32 progress, u16 listCount=0}}`。
+
+客户端 `PM_LayerMedalReward/onResetWnd` 会对 `need <= progress && claimed != 1`
+的任务自动发 `cs_medal_get`，所以服务端绝不能推送未达标的部分进度；type 17/21
+仅在真实累计后推送。其余 21 条任务类型没有对应服务端系统累计点（活动/钓鱼/
+充值/捕捉/消消乐/友谊等），按冻结规则保留合成 `need` 并登记
+`M54_CLOSURE_SCOPE.md` §6。测试：`vertical_slice` 576 PASS，
+`persistence_check` 539 PASS（phase 79/81 + v85→v86 fixture），`stub_report`
+408-848（测试钩子 0xF005 计入 implemented）。

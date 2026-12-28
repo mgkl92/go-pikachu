@@ -590,7 +590,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 85
+SCHEMA_VERSION = 86
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -9194,7 +9194,7 @@ def main() -> int:
             and len(medal_tasks0) == 26
             and medal_tasks0[0]["id"] == 1 and medal_tasks0[0]["reward"] == 43001
             and medal_tasks0[0]["type"] == 17
-            and medal_tasks0[0]["need"] == 888 and medal_tasks0[0]["prog"] == 888
+            and medal_tasks0[0]["need"] == 888 and medal_tasks0[0]["prog"] == 0
             and medal_tasks0[0]["list"] == []
             and medal_tasks0[9]["id"] == 10 and medal_tasks0[9]["type"] == 4
             and medal_tasks0[9]["need"] == 20
@@ -9206,7 +9206,11 @@ def main() -> int:
             f"tasks={len(medal_tasks0)} first={medal_tasks0[0] if medal_tasks0 else None} "
             f"ger={medal_ger_count0}/{medal_ger_uid}")
 
+        medal_damage = 123_456_789
+        medal.call(0xF005, struct.pack(">Q", medal_damage))
         medal_seen_reply = medal.call(0x4D64, struct.pack(">I", 43009))
+        medal_pushes61 = [p.payload for p in medal.pushes if p.cmd == 0x4D61]
+        medal_prog_after = medal_tasks(medal)
         _, medal_book1 = medal_handbook(medal)
         medal_seen_map = dict(medal_book1)
         medal_get1 = Reader(medal.call(0x4D5F, struct.pack(">I", 1)).payload)
@@ -9224,6 +9228,9 @@ def main() -> int:
             "cs_medal_get pays unique tasks 1..3, rejects a repeat with status 2 "
             "and cs_medal_active records seen item 43009",
             medal_seen_reply.cmd == 0x4D65 and medal_seen_reply.payload == b""
+            and bool(medal_pushes61)
+            and medal_prog_after[0]["prog"] == 888
+            and medal_prog_after[8]["prog"] == 1
             and medal_seen_map.get(43009) == 1
             and sum(medal_seen_map.values()) == 1
             and medal_get1_status == 0 and medal_get1_task == 1
@@ -9303,10 +9310,13 @@ def main() -> int:
         medal_task_rows = con.execute(
             "SELECT task_id FROM medal_task WHERE role_id=? ORDER BY task_id",
             (medal_role,)).fetchall()
+        medal_progress_rows = con.execute(
+            "SELECT battle_damage FROM medal_progress WHERE role_id=?",
+            (medal_role,)).fetchall()
         con.close()
         failures += not step(
-            "schema v55 writes one medal row, medal_state 43009 and three "
-            "medal_task claim rows before SIGKILL",
+            "schema v55 writes one medal row, medal_state 43009, three "
+            "medal_task claim rows and v86 medal_progress before SIGKILL",
             medal_db_rows and len(medal_db_rows) == 1
             and medal_db_rows[0][0] == 43001 and medal_db_rows[0][1] == 1
             and medal_db_rows[0][2] == 7
@@ -9314,9 +9324,10 @@ def main() -> int:
             and medal_db_rows[0][4] == 2
             and 100 <= medal_db_rows[0][5] <= 120
             and medal_state_rows == [(43009,)]
-            and medal_task_rows == [(1,), (2,), (3,)],
+            and medal_task_rows == [(1,), (2,), (3,)]
+            and medal_progress_rows == [(medal_damage,)],
             f"medal={medal_db_rows} state={medal_state_rows} "
-            f"tasks={medal_task_rows}")
+            f"tasks={medal_task_rows} progress={medal_progress_rows}")
 
         server.start(env={"PKQ_TEAM_BATTLE": "1"})
         medal2 = login(args.port, medal_acct)
@@ -9342,17 +9353,58 @@ def main() -> int:
             and sum(medal2_seen.values()) == 1
             and [t["claimed"] for t in medal2_tasks[:3]] == [1, 1, 1]
             and sum(t["claimed"] for t in medal2_tasks) == 3
+            and medal2_tasks[0]["prog"] == 888
+            and medal2_tasks[8]["prog"] == 1
             and medal2_claim_again == 2,
             f"infos={medal2_infos} seen={medal2_seen.get(43009)}/"
             f"{sum(medal2_seen.values())} "
             f"claimed={[t['claimed'] for t in medal2_tasks[:3]]} "
             f"again={medal2_claim_again}")
 
+        # v85 downgrade fixture: a pre-v86 database has no medal_progress
+        # table. Startup migrates it and progress restarts at zero while the
+        # role's medals/claims stay intact.
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE medal_progress")
+        con.execute("PRAGMA user_version=85")
+        con.commit()
+        con.close()
+        server.start()
+        medal85 = login(args.port, medal_acct)
+        medal85_tasks = medal_tasks(medal85)
+        medal85_infos = medal_infos(medal85)
+        medal85.close()
+        con = sqlite3.connect(args.db)
+        medal85_version = con.execute("PRAGMA user_version").fetchone()[0]
+        medal85_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND "
+            "name='medal_progress'").fetchall()]
+        medal85_rows = con.execute(
+            "SELECT COUNT(*) FROM medal_progress WHERE role_id=?",
+            (medal_role,)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "a v85 database migrates to v86, recreates medal_progress and "
+            "leaves task progress at zero while keeping medals/claims",
+            medal85_version == SCHEMA_VERSION
+            and medal85_tables == ["medal_progress"]
+            and medal85_rows == 0
+            and medal85_tasks[0]["prog"] == 0
+            and medal85_tasks[8]["prog"] == 0
+            and len(medal85_infos) == 1
+            and medal85_infos[0]["uid"] == medal_a_uid
+            and sum(t["claimed"] for t in medal85_tasks) == 3,
+            f"version={medal85_version} tables={medal85_tables} "
+            f"rows={medal85_rows} prog={medal85_tasks[0]['prog']}/"
+            f"{medal85_tasks[8]['prog']} infos={medal85_infos}")
+
         server.kill()
         con = sqlite3.connect(args.db)
         con.execute("DROP TABLE medal")
         con.execute("DROP TABLE medal_state")
         con.execute("DROP TABLE medal_task")
+        con.execute("DROP TABLE medal_progress")
         con.execute("PRAGMA user_version=54")
         con.commit()
         con.close()
@@ -9366,7 +9418,8 @@ def main() -> int:
         legacy_version = con.execute("PRAGMA user_version").fetchone()[0]
         legacy_tables = [row[0] for row in con.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
-            "('medal','medal_state','medal_task') ORDER BY name").fetchall()]
+            "('medal','medal_state','medal_task','medal_progress') "
+            "ORDER BY name").fetchall()]
         legacy_cols = [row[1] for row in con.execute(
             "PRAGMA table_info(medal)").fetchall()]
         legacy_index = [row[0] for row in con.execute(
@@ -9377,7 +9430,8 @@ def main() -> int:
             "a v54 database migrates idempotently to v55 with the three medal "
             "tables and idx_medal_role",
             legacy_version == SCHEMA_VERSION
-            and legacy_tables == ["medal", "medal_state", "medal_task"]
+            and legacy_tables == ["medal", "medal_progress", "medal_state",
+                                  "medal_task"]
             and legacy_cols == ["id", "role_id", "item_id", "kind", "slot",
                                 "ger_id", "attr_value", "level"]
             and legacy_index == ["idx_medal_role"]
@@ -9617,6 +9671,8 @@ def main() -> int:
         md81_ger_r.u16(); md81_ger_r.u16()
         md81_ger_count = md81_ger_r.u16()
         md81_ger_uid = md81_ger_r.u64()
+        # Reach the 888万 / 888亿 type 17/21 task thresholds used by task 5/9.
+        md81.call(0xF005, struct.pack(">Q", 1_500_000_000_000))
         md81_get1 = Reader(md81.call(0x4D5F, struct.pack(">I", 1)).payload).u8()
         md81_get2 = Reader(md81.call(0x4D5F, struct.pack(">I", 2)).payload).u8()
         md81_info0 = medal_infos(md81)

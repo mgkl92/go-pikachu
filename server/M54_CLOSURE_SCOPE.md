@@ -2,8 +2,8 @@
 
 > 目标：在进入服务器/客户端代码整理前，把“主流程可进入的养成 + 核心战斗 + 经济闭环”
 > 全部做成真实协议、真实状态与持久化断言；其它活动/跨服/排行长尾只登记，不阻塞冻结。
-> 基线（当前）：schema **v85**，`vertical_slice` **575 PASS**，`persistence_check` **538 PASS**,
-> `stub_report --no-log` **407 implemented / 849 stubs**。
+> 基线（当前）：schema **v86**，`vertical_slice` **576 PASS**，`persistence_check` **539 PASS**,
+> `stub_report --no-log` **408 implemented / 848 stubs**。
 >
 > 说明：`callers` 来自 `reverse/code/readable/<owner>/<name>.c` 的静态调用数量，
 > 只表示客户端调用点数量，不代表入口一定可达；逐条开工仍需按既有流程做反编译与入口确认。
@@ -112,7 +112,10 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 ### A3a：技能/战斗引擎残留（M46）
 
 必须清掉的已知缺口：
-- `0x4D61` 真实触发源、mirror/shadow 服务端约束、组合战斗实际 buff；
+- `0x4D61` 真实触发源：type 17/21 万/亿伤害任务已接入战斗累计伤害与 schema v86
+  `medal_progress`，未达标拒领、显示进度变化才推 0x4D61（`M18_GROWTH.md` §4.44、
+  `M46_BATTLE_SKILL_RESEARCH.md` §8.36）；其余 21 条任务类型无对应服务端累计点，
+  登记 §6 冻结；mirror/shadow 服务端约束、组合战斗实际 buff 仍待复核；
 - 升级/分解成本与 `skill5` 未覆盖语义（`skill5` 残留 1001/1002/1007/1009/
   1010/17348/27348 已于 M46c-18 补齐，见 `M18_GROWTH.md` §4.43）；
 - 5% 无视无敌、诅咒未接管主动技能（5% 无视无敌与 37141/47139 修养生息、
@@ -419,6 +422,17 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 所有 A 项通过后，才进入代码整理期。
 
 ## 6. 延期 / 不可达 / 死协议清单（A 口径不实现）
+
+- `0x4D61 sc_medal_task_progress` 剩余任务类型（type 2/4/5/6/7/8/11/12/13/16/18/19/20，
+  共 21 行；M46g 收口冻结）：
+  - 客户端 `PM_MedalManager/sc_medal_task_progress` 按 `type` 更新首个匹配任务，
+    `PM_LayerMedalReward/onResetWnd` 对 `need <= progress && claimed != 1` 自动发
+    `cs_medal_get`；服务端已对 type 17/21（万/亿伤害）接入真实 `medal_progress`
+    累计并拒绝未达标领取。
+  - 其余 type 分别对应修行/大冒险/友谊比拼/圣堂复刻/钓鱼/充值/糖豆红包/捕捉/
+    时空要塞/消消乐/排位/世界 Boss 等系统，客户端无服务端累计点证据，且其中
+    多项系统本体已在 §6 冻结或未建模；继续输出合成 `need` 以保持旧任务面板可领，
+    不新增猜测性进度推送；待对应系统累计点有官方证据再接入。
 
 - `0x2987 cs_item_compound`（`ItemManager`，切片 27 冻结）：
   - `ItemManager::cs_item_compound @0x1c942fc` 写 `{u8 0, u16 0x2987, u16 typeID}`，

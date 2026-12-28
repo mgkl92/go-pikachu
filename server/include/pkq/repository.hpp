@@ -201,6 +201,7 @@ class Repository {
   bool SaveMedals(Role& role);           // upserts/deletes medal instances, same transaction
   bool SaveMedalStates(const Role& role);    // rewrites seen handbook item ids
   bool SaveMedalTasks(const Role& role);     // rewrites claimed medal task ids
+  bool SaveMedalProgress(const Role& role);  // v86 cumulative battle damage
   bool SaveTalents(const Role& role);        // rewrites talent frontiers + buy times
   bool SaveTrainer(const Role& role);        // upserts role_trainer (v57)
   bool SaveMirageTeam(Role& role);           // rewrites role_mirage_team (v58)
@@ -311,6 +312,7 @@ class Repository {
   bool LoadMedals(Role* role);
   bool LoadMedalStates(Role* role);
   bool LoadMedalTasks(Role* role);
+  bool LoadMedalProgress(Role* role);
   bool LoadTalents(Role* role);
   bool LoadTrainer(Role* role);
   bool LoadMirageTeam(Role* role);

@@ -12,10 +12,10 @@
 
 `pkq-server`：《去吧皮卡丘 / 热血精灵王》v9.7.1 的 C++20 单机服务端（协议 framing、
 SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项全部验收，不可达项已留证**。
-当前 schema **v85**，构建/自测/ctest 全绿：
+当前 schema **v86**，构建/自测/ctest 全绿：
 
-- `vertical_slice.py`：**575 PASS**（M54 A3 切片 38 `PM_ZoomMapManager` 世界地图/异兽入侵 9 条 + 3 推送取证冻结，无代码/协议改动；当前代码基线保持 A3 切片 21 赏金副本后的 575 PASS）
-- `persistence_check.py`：**538 PASS**（M54 A3 切片 38 无新增持久化 phase，仍 schema v85 / 538 条断言；
+- `vertical_slice.py`：**576 PASS**（M46g 收口新增 1 条 0x4D61 真实进度/推送断言）
+- `persistence_check.py`：**539 PASS**（M46g 收口 schema v86 新增 `medal_progress`，phase 79/81 与 v85→v86 fixture，共 539 条断言；
   `PKQ_TEAM_BATTLE=0` 回退、M46f 觉醒、M46g 奖章（含复核 phase 81）、M46i
   天赋树/训练师专精、M47 幻影队伍、M48 职业修为/战斗技能与 M49a 战斗接入、
   M13 13.7 战报/回放持久化）
@@ -587,6 +587,11 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   `arena_replay`，全局保留最近 8 条。官方“前八名”筛选规则无证据，单机服采用
   “库里最近 8 场战斗”feed；断言见 `M13_ARENA.md` §3.6/§5，持久化见
   `M7_PERSISTENCE.md`（阶段 16 + v59→v60 fixture）。
+- M46g 收口（§8.36，schema v86）：`BattleResult::player_damage` 汇总玩家方伤害并
+  在所有 world 战斗入口调用 `RecordBattleDamage`，写入 `medal_progress`；
+  type 17/21 任务按万/亿换算真实 `progress`、未达标拒领，`0x4D61` 仅在显示进度
+  变化时推送；其余 21 条任务类型无服务端累计点，登记 `M54_CLOSURE_SCOPE.md` §6。
+  测试：`vertical_slice` 576 / `persistence_check` 539，`stub_report` 408-848（含测试钩子 0xF005）。
 - M46g 真机复核已完成（§8.32）：真机抓包确认普通详情 `pos=7/mirror=0`、暗影详情
   `pos=0..7/mirror=1`，槽位修正为 0..7；状态码按 `sc_medal_wear` 消息对齐
   （1 同槽/2 不可穿戴或星级与 subtype/3 奖章不存在/4 精灵不存在）；任务行按

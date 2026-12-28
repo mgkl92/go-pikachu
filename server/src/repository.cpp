@@ -72,7 +72,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 85;
+constexpr int kSchemaVersion = 86;
 
 namespace {
 
@@ -1948,6 +1948,18 @@ bool Repository::Migrate() {
     version = 85;
     if (!SetUserVersion(version)) return false;
   }
+  // v85 -> v86: 奖章任务真实进度 (M46g follow-up). Cumulative battle damage
+  // for the type 17/21 tasks; one row per role (missing = 0). Idempotent
+  // CREATE TABLE IF NOT EXISTS because migration fixtures rewind user_version.
+  if (version < 86) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS medal_progress("
+              "role_id INTEGER PRIMARY KEY REFERENCES role(id),"
+              "battle_damage INTEGER NOT NULL DEFAULT 0)")) {
+      return false;
+    }
+    version = 86;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -2098,6 +2110,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadMedals(&role);
   LoadMedalStates(&role);
   LoadMedalTasks(&role);
+  LoadMedalProgress(&role);
   LoadTalents(&role);
   LoadTrainer(&role);
   LoadMirageTeam(&role);
@@ -2378,6 +2391,16 @@ bool Repository::LoadMedalTasks(Role* role) {
   stmt.BindInt64(1, role->id);
   while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
     role->medal_task_claims.insert(static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 0)));
+  }
+  return true;
+}
+
+bool Repository::LoadMedalProgress(Role* role) {
+  Statement stmt(db_, "SELECT battle_damage FROM medal_progress WHERE role_id=?1");
+  stmt.BindInt64(1, role->id);
+  if (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+    role->medal_battle_damage =
+        static_cast<uint64_t>(sqlite3_column_int64(stmt.stmt, 0));
   }
   return true;
 }
@@ -4225,6 +4248,21 @@ bool Repository::SaveMedalTasks(const Role& role) {
   return true;
 }
 
+bool Repository::SaveMedalProgress(const Role& role) {
+  if (!role.medal_progress_dirty) return true;
+  if (role.medal_battle_damage == 0) {
+    Statement del(db_, "DELETE FROM medal_progress WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    return sqlite3_step(del.stmt) == SQLITE_DONE;
+  }
+  Statement stmt(db_,
+                 "INSERT INTO medal_progress(role_id,battle_damage) VALUES(?1,?2) "
+                 "ON CONFLICT(role_id) DO UPDATE SET battle_damage=?2");
+  stmt.BindInt64(1, role.id);
+  stmt.BindInt64(2, static_cast<int64_t>(role.medal_battle_damage));
+  return sqlite3_step(stmt.stmt) == SQLITE_DONE;
+}
+
 bool Repository::SaveTalents(const Role& role) {
   if (!role.talents_dirty) return true;
   {
@@ -5187,6 +5225,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   const bool medals_ok = SaveMedals(role);
   const bool medal_states_ok = SaveMedalStates(role);
   const bool medal_tasks_ok = SaveMedalTasks(role);
+  const bool medal_progress_ok = SaveMedalProgress(role);
   const bool talents_ok = SaveTalents(role);
   const bool trainer_ok = SaveTrainer(role);
   const bool trainer_prof_ok = SaveTrainerProf(role);
@@ -5240,7 +5279,8 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   const bool task_ok = SaveTaskClaims(role);
   const bool daily_counters_ok = SaveDailyCounters(role);
   if (!row_ok || !gers_ok || !ger_crystals_ok || !formation_ok || !mirage_ok || !items_ok || !medals_ok ||
-      !medal_states_ok || !medal_tasks_ok || !talents_ok || !trainer_ok ||
+      !medal_states_ok || !medal_tasks_ok || !medal_progress_ok ||
+      !talents_ok || !trainer_ok ||
       !trainer_prof_ok || !brood_ok || !balance_trainer_ok || !pet_raise_ok ||
       !team_tags_ok || !ger_skins_ok || !special_training_ok ||
       !double_battle_ok || !bounty_ok || !equips_ok || !item_levels_ok ||

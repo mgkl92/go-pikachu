@@ -2986,6 +2986,9 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # CMD_MAINTASK_INFO's own reply (call() breaks
                                # on the reply before buffering).
                                SC_MAINTASK_INFO,
+                               # 奖章任务进度推送 (0x4D61) rides behind the
+                               # battle/test hook reply that changed damage.
+                               0x4D61,
                                # 0x28BE sc_ger_del: the 资质 upgrade spends a
                                # sacrificed spirit and announces it separately.
                                0x28BE,
@@ -17621,6 +17624,7 @@ def run(port: int, account: str) -> bool:
     md_comb_show, md_handbook = medal_handbook()
     md_tasks0 = medal_tasks()
     md_bad_get = Reader(md.call(0x4D5F, struct.pack(">I", 999)).payload).u8()
+    md_unreached = Reader(md.call(0x4D5F, struct.pack(">I", 1)).payload).u8()
     md_active_reply = md.call(0x4D64, struct.pack(">I", 43001))
     md_comb_show2, md_handbook2 = medal_handbook()
     md_active_seen = dict(md_handbook2)
@@ -17646,10 +17650,11 @@ def run(port: int, account: str) -> bool:
         and md_active_reply.cmd == 0x4D65 and md_active_reply.payload == b""
         and md_comb_show2 == 1 and md_active_seen.get(43001) == 1
         and sum(state for _, state in md_handbook2) == 1
-        and len(md_tasks0) == 26 and md_bad_get == 1
+        and len(md_tasks0) == 26 and md_bad_get == 1 and md_unreached == 1
         and all(t["id"] == i and t["type"] == md_task_expect[i][0]
                 and t["need"] == md_task_expect[i][1]
-                and t["prog"] == md_task_expect[i][1]
+                and t["prog"] == (0 if md_task_expect[i][0] in (17, 21)
+                                  else md_task_expect[i][1])
                 and t["claimed"] == 0 and t["reward"] == 43000 + i
                 and t["extra"] == 0
                 and t["list"] == ([md_task_expect[i][2]]
@@ -17658,6 +17663,42 @@ def run(port: int, account: str) -> bool:
         f"entries={len(md_handbook)} comb={md_comb_show}/{md_comb_show2} "
         f"seen={md_active_seen.get(43001)} tasks={len(md_tasks0)} "
         f"first={md_tasks0[0] if md_tasks0 else None}")
+
+    # 0x4D61 real trigger source: battle damage feeds the type 17/21 tasks.
+    # Type 17 counts 万, type 21 counts 亿; the test hook drives the same path
+    # a resolved battle uses. Progress caps at each row's need and only a
+    # changed displayed value pushes sc_medal_task_progress.
+    def medal_grant_damage(damage: int) -> tuple[int, list[tuple[int, int, int]]]:
+        md.pushes.clear()
+        status = Reader(md.call(0xF005, struct.pack(">Q", damage)).payload).u8()
+        md.call(CMD_VERSION)
+        pushes = []
+        for p in md.pushes:
+            if p.cmd != 0x4D61:
+                continue
+            pr = Reader(p.payload)
+            for _ in range(pr.u16()):
+                pushes.append((pr.u8(), pr.u32(), pr.u16()))
+            assert pr.pos == len(pr.data)
+        return status, pushes
+
+    md_g1 = medal_grant_damage(8_800_000)
+    md_prog1 = medal_tasks()
+    md_g2 = medal_grant_damage(80_080_000)
+    md_g3 = medal_grant_damage(1_499_911_120_000)
+    md_prog2 = medal_tasks()
+    failures += not step(
+        "battle damage drives type 17/21 progress (万/亿 units), emits 0x4D61 "
+        "on display change and caps at each task need before claiming",
+        md_g1 == (0, [(17, 880, 0)])
+        and md_prog1[0]["prog"] == 880 and md_prog1[4]["prog"] == 880
+        and md_prog1[8]["prog"] == 0 and md_prog1[12]["prog"] == 0
+        and md_g2 == (0, [(17, 888, 0)])
+        and md_g3 == (0, [(21, 888, 0)])
+        and all(t["prog"] == t["need"] for t in md_prog2),
+        f"g1={md_g1} g2={md_g2} g3={md_g3} "
+        f"prog1={[(t['id'], t['prog']) for t in md_prog1[:6]]} "
+        f"prog2_17={[(t['id'], t['prog']) for t in md_prog2 if t['type'] in (17, 21)]}")
 
     md_get_r = Reader(md.call(0x4D5F, struct.pack(">I", 1)).payload)
     md_get_status = md_get_r.u8(); md_get_task = md_get_r.u32()

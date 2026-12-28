@@ -191,6 +191,7 @@ struct BattleResult {
   uint8_t rounds = 0;
   uint32_t player_hp_left = 0;
   uint32_t player_max_hp = 0;
+  uint64_t player_damage = 0;  // player team damage dealt (sum of HP loss logs)
   std::vector<BattleLogEntry> log;
 };
 
