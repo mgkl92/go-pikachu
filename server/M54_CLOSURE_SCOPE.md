@@ -140,8 +140,10 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 主线/副本/迷宫 | PM_CampaignManager, PM_DimensionSpaceManager, PM_EndlessTowerManager, PM_ExtremeFightManager, PM_GuideFightManager, PM_LayerDungeonUnit, PM_MMOCampaignManager, PM_MapHallsManager, PM_MatchManager, PM_SpecialTrainingManager, PM_TwinsManager, Proto_campDefense, Proto_maze | 97 | 需按入口/结算证据拆分核心与延期 |
 | PVP/竞技/排行赛 | PM_3v3MatchInterface, PM_3v3ReportUnit, PM_AlubsManager, PM_DoubleBattleManager, PM_LastAlienWarDataManager, PM_LayerKingRaceInterface, PM_LeagueContestManager, PM_PVP8RanksManager, PM_PerfectRaceInterface, PM_ShadowPvpManager, PM_StoneWarData, PM_WorldKingInterface, PM_WorldPVP8RanksManager, PM_WorldRankMatchManager, TK_GroupData | 171 | 需按入口/结算证据拆分核心与延期 |
 | 公会战/联盟玩法 | TK_UnionChapterData, TK_UnionWarDataManager | 17 | 需按入口/结算证据拆分核心与延期 |
-| 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
+| 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期；`TK_NodeHuLao` 为旧活动残留，见下注 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
+
+> 注：`TK_NodeHuLao` 是客户端历史内部类名，`PM_LLTowerInterface`（type 202「铃铃塔」）仅是受 `getIsHulaoOnLine` 控制的旧限时活动入口，`function_rule` 无对应规则、当前服务端也无活动状态，属于当前《去吧皮卡丘》不可进入的残留，直接忽略。另一组内部类 `TK_LayerHuaRong` / `TK_NodeHuaRong` 对应 type 203 当前玩法「无尽深渊」（`function_rule` 705 与 `huarong_*` 配表），不按旧名「华容道」处理。
 
 - **A3b 进展**：切片 40 已完成符文争夺战（StoneWar）剩余 8 条请求取证冻结
   （`PM_StoneWarData` / `PM_LayerStoneWarFight` / `TK_RoleData`：请求
@@ -401,8 +403,9 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
   `PM_ZoomMapManager` 等）
-  按入口/结算证据重新排序（下一候选 `TK_NodeHuLao`、`TK_NodeHuaRong`、
-  `PM_ShadowPvpManager`，`PM_BountyManager` 已在切片 21 实现赏金 5 条）；3v3 其余
+  按入口/结算证据重新排序（下一候选 `PM_ShadowPvpManager`、
+  无尽深渊 type 203（内部类 `TK_LayerHuaRong` / `TK_NodeHuaRong`），
+  `PM_BountyManager` 已在切片 21 实现赏金 5 条；`TK_NodeHuLao` 旧活动直接忽略）；3v3 其余
   刷新/战斗/调序/自己战报/回放写接口仍留在 A3b-core 待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
   largefight、WorldKing、公会战、xbattle/mbattle、爬塔、极限战等可进入玩法，
