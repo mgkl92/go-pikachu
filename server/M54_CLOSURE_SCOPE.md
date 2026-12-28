@@ -133,7 +133,14 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 18 已完成 `PM_3v3MatchInterface` 三条展示查询取证冻结
+- **A3b 进展**：切片 19 已完成极限挑战 `PM_ExtremeFightManager` 7 条与无尽之塔
+  `PM_EndlessTowerManager` 10 条取证冻结（极限挑战入口 type 838/95 级可达，有
+  `xml/exchapter` 50 关与 `xml/exchapterreward` 两榜 19 档，但依赖双人组队/镜像
+  与双榜排行，缺赛季周期、每日重置、初始/购买次数与价格、镜像刷新、助战奖励
+  池及排行发奖规则；无尽之塔仅规则 849 且 `initConfig` 空实现、无任何配表，
+  全服累计/个人排行/商店/增益/次数全依赖协议与服务器状态；17 条均保留
+  generated stub，无代码/schema 改动，基线 572/535/402-854 不变，见
+  `M18_GROWTH.md` §4.22）。切片 18 已完成 `PM_3v3MatchInterface` 三条展示查询取证冻结
   （`0x34bd cs_team_pk_info → 0x34c0 sc_team_pk_close` + push `0x34be
   sc_team_pk_open`、`0x34c6 → 0x34c7 cs_team_rank`、`0x34c9 → 0x34ca
   cs_team_record`）：跨玩家赛季/总排行/他人战报流，缺赛季时间、匹配队伍、
@@ -156,8 +163,8 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `M18_GROWTH.md` §4.19）。切片 15 已完成 `PM_SpecialTrainingManager` 精灵特训 5 条
   （`0x5bcd/0x5bcf/0x5bd1/0x5bd3/0x5bd5`，schema v83 四表 + v82→v83 迁移，
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
-  `M18_GROWTH.md` §4.18）。下一刀候选顺序：极限战/爬塔（已登记不可达）
-  → KingRace 余量；3v3 其余刷新/战斗/调序/自己战报/回放写接口仍留在 A3b-core
+  `M18_GROWTH.md` §4.18）。下一刀候选顺序：KingRace 余量（`PM_LayerKingRaceInterface`
+  剩余命令）；3v3 其余刷新/战斗/调序/自己战报/回放写接口仍留在 A3b-core
   待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
   largefight、WorldKing、公会战、xbattle/mbattle、爬塔、极限战等可进入玩法，
@@ -375,3 +382,59 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     stub 并登记延期。同 owner 其余写接口仍在 A3b-core 待整体设计。无代码/schema
     改动（仍 v84），`vertical_slice` 572 / `persistence_check` 535 /
     `stub_report --no-log` 402/854 不变。
+
+- `PM_ExtremeFightManager` 极限挑战 7 条（`0x57e5 cs_extremeFight_info → 0x57e8
+  sc_extremeFight_info`、`0x57e9 cs_extremeFight_mirrorList → 0x57ea`、
+  `0x57eb cs_extremeFight_chooseMirror → 0x57ec`、`0x57ed
+  cs_extremeFight_buyCount → 0x57ee`、`0x57ef cs_extremeFight_fight → 0x57f0
+  sc_fight_request`、`0x57f1 cs_extremeFight_rank → 0x57f3`、`0x57f5
+  cs_extremeFight_refreshMirror → 0x57f6`，切片 19 冻结）：
+  - 入口 `xml/functions`/`xml/courtmoudle` type 838、等级 95；`PM_LayerProvingMain::
+    onFunctionClick` 0x346 调 `PM_ExtremeFightManager::cs_extremeFight_info`，
+    `PM_LayerExtremeFightMain` 依赖 `TK_GroupData::getTeamType` 与双排布阵。
+  - 已有表：`xml/exchapter` 50 关×12 怪物/品阶 + 5 奖励槽 + npc_speak；
+    `xml/exchapterreward` `rankreward1` 11 档 + `rankreward2` 8 档；`initConfig`
+    加载 `xml/exchapter.xb`（table 0x24）与 `exchapterreward.xb`。
+  - 线序重点：`0x57e5→0x57e8`（+3）、`0x57f1→0x57f3`（+2）非连续；`0x57e8` 读
+    `u32 currentStage, u16 buyCostGold, u8 challengeCount, u8 assistCount,
+    u8 status(2=关闭), u32 nextRefresh, u16 selfGerCount+rows{u32 gerType,u16
+    quality,u32 level}, u32 teammateRoleID, string teammateName, u32
+    teammateHead, u128 teammatePower, u16 teammateLevel, u16
+    teammateGerCount+同形行, u8 flag, u32 timestamp`；`0x57ea` 读 `u16 count +
+    {u32 roleID,string name,u32 head,u128 power,u16 level,u16 gerCount+行,u8
+    flag}`；`0x57ee` 仅 `u8 status`，0 时追加 `u8 newChallengeCount,u16
+    nextCostGold`；`0x57f0` 0 时追加 `sc_fight_request` + `PM_RewardInfo`；
+    `0x57f3` 读 `u8 rankType, 自己行, u16 count+行`（行 `u16 rank,u32
+    roleID,string name,u32 head,u8 sex,u8 title,u16 level,u8 vip,u16,u32,u32`）；
+    `0x57f6` 读 `u8 status,u32 timestamp`。`0x57ec` 被 Invite 回调当空体关闭。
+  - 数值缺口：规则 838 仅中文（每周一 10:00 刷新、双人组队/镜像、每日挑战/
+    助战次数、10 关/10 助战上榜、每 10 分钟排行、结算发奖等），无赛季 epoch、
+    每日重置、初始/购买次数与价格上限、镜像刷新费用与池、助战奖励池/上限、
+    排行积分与发奖/领取状态；handler 全 stub、Role 无组队/镜像/次数/进度/
+    排行/领奖状态，无法在单账号形成真实闭环，按规则冻结。
+- `PM_EndlessTowerManager` 无尽之塔 10 条（`0x5c31→0x5c32 time`、`0x5c33→
+  0x5c35 worldProgress`、`0x5c36→0x5c38 rank`、`0x5c39→0x5c3a
+  rankReward`、`0x5c3b→0x5c3d info`、`0x5c3e→0x5c3f towerPlayer`、`0x5c40→
+  0x5c41 fight`、`0x5c42→0x5c43 buyFightCount`、`0x5c44→0x5c45 shop`、
+  `0x5c46→0x5c47 shopBuy`，切片 19 冻结）：
+  - 无 `xml/functions`/`courtmoudle` type 849；仅 `xml/function_rule` type 849
+    中文规则（不定时全民闯塔活动、闯塔/展示两阶段、全服累计层数奖励、个人层数
+    排行邮件奖励、每层勇气勋章、展示期商店、随机百分比增益/概率跳层、每日次数
+    刷新/失败扣次/钻石买次数）。`PM_NodeActivityEntryAll` 在 `isOpen()` 时创建
+    `PM_NodeEndlessTowerEntrance`，`isOpen`/`canBreak` 仅比较
+    `sc_rushTower_time` 下发的时段 u32；`initConfig()` 直接 `return 1`，无任何
+    XML 加载，全部内容由协议/服务器驱动。
+  - 线序：`0x5c31→0x5c32` 3×u32；`0x5c33→0x5c35`（+2）`u32 + u16 count +
+    rows{u32,u32,PM_RewardInfo}`；`0x5c36→0x5c38`（+2）排行；`0x5c39→
+    0x5c3a` `u16 count + rows{u32,u32,PM_RewardInfo}`；`0x5c3b→0x5c3d`（+2）
+    `u32 + u16 count+rows{u16,u32} + u32 + u16`；`0x5c3e→0x5c3f`(+1) 玩家层数
+    行；`0x5c40→0x5c41`（客户端 `sc_rushTower_fight` 4 字节空函数）；
+    `0x5c42→0x5c43` `u8 status`（0 追加 u16 newCount）；`0x5c44→0x5c45`
+    `u16 count + PM_Anniversary4_ShopItem::Read`；`0x5c46→0x5c47`
+    `u32 status,u32 itemID,u32 stock`。rank/towerPlayer/shopBuy 有客户端并发锁。
+  - 缺口：无关卡/层数/怪物、掉落与累计奖励、商店条目/价格/限购、增益概率与
+    数值、跳层概率、初始/购买次数与价格、活动/结算时间等任何表格；Role/
+    repository 无塔层数、次数、勋章、库存、增益、排行或领奖状态；全服累计与
+    排行属跨服展示；10 条全 stub，按规则冻结。
+- 切片 19 无代码/schema 改动（仍 v84），基线 `vertical_slice` 572 /
+  `persistence_check` 535 / `stub_report --no-log` 402/854 不变。

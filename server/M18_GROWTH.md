@@ -1229,6 +1229,117 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   不改动。无代码/schema 改动（仍 v84），`vertical_slice` 572 /
   `persistence_check` 535 / `stub_report --no-log` 402/854 不变。
 
+## 4.22 极限挑战与无尽之塔冻结（M54 A3 切片 19）
+
+### 极限挑战 `PM_ExtremeFightManager`（7 条）
+
+- 入口与可达性：`xml/functions` 与 `xml/courtmoudle` 中 `type=838`
+  （`unlocklv=95`，`xml/functions` 名称“极限挑战”、court 名称“极限试炼”）；
+  `PM_LayerProvingMain::onFunctionClick` 对 `0x346`（838）调用
+  `PM_ExtremeFightManager::getInstance + cs_extremeFight_info`，
+  `PM_LayerProvingMain::onServerMsgRecv` 引用了 `PM_ExtremeFightManager` 与
+  `PM_LayerExtremeFightMain::create`；主面板 `onServerMsgRecv` 注册 0x57e8 并在
+  `status==2` 时提示并关闭；邀请面板 `PM_LayerExtremeFightInvite` 注册 0x57ea
+  （刷新列表）与 0x57ec（关闭）。因此入口代码可达，但受 95 级与双人队伍状态约束。
+- 配表已有：`xml/exchapter` 50 关（1..50），每关 12 个 `{monster_id,monster_rank}`
+  与 5 个 `{reward,rewardnum}` 奖励槽（金币 20007 500000..5400000，另有
+  14/15/23/24/140/143 等道具）及 `npc_speak`；`xml/exchapterreward` 含
+  `rankreward1` 11 档（1..999999 名，金币 1000万..300万 + 20147/20148 + 称号
+  148/145/149/146/53/59/54/60/55/63）与 `rankreward2` 8 档（金币 300万..100万 +
+  15/55/59/60/63 等），由 `initConfig` 装载两表与 `xml/exchapter.xb`（table 0x24）。
+- 协议与线序：全部 7 条均仍是 generated stub，且客户端请求→应答存在多处非连续：
+  `0x57e5 cs_extremeFight_info → 0x57e8 sc_extremeFight_info`（+3；另有
+  `0x57f4 → cs_extremeFight_info` 触发刷新与 `cs_extremeFight_info` 的加载/按钮
+  调用点）；`0x57e9 cs_extremeFight_mirrorList → 0x57ea`；
+  `0x57eb cs_extremeFight_chooseMirror(u32) → 0x57ec`（空体）；
+  `0x57ed cs_extremeFight_buyCount → 0x57ee`；`0x57ef cs_extremeFight_fight →
+  0x57f0`（SC 战斗请求包，非普通应答）；`0x57f1 cs_extremeFight_rank(u8) →
+  0x57f3`（+2）；`0x57f5 cs_extremeFight_refreshMirror → 0x57f6`。
+  - `0x57e8` 按 `sc_extremeFight_info` 读取：`u32 currentStage`（0xffffffff 表示
+    无当前关，`refreshEnemy` 据此切显示）、`u16 buyCostGold`（`confirmBuyCount`
+    用 `gold+goldBoune` 与该值比较）、`u8 challengeCount`、`u8 assistCount`、
+    `u8 status`（==2 时主界面提示关闭）、`u32 nextRefresh`、`u16 selfGerCount +
+    rows{u32 gerTypeID,u16 quality,u32 level}`、`u32 teammateRoleID`（0 表示无
+    队友）、`string teammateName`、`u32 teammateHead`、`u128 teammatePower`、
+    `u16 teammateLevel`、`u16 teammateGerCount + 同形精灵行`、`u8 flag`、
+    `u32 timestamp`；`refreshMyself`/`refreshFriend` 用这些精灵行渲染 8 个
+    `TK_NodeGer`，`refreshEnemy` 按 `currentStage` 从 `exchapter` 行取怪物。
+  - `0x57ea` = `u16 count` + `count×{u32 roleID,string name,u32 head,u128 power,
+    u16 level,u16 gerCount,gerCount×{u32 gerTypeID,u16 quality,u32 level},u8 flag}`。
+  - `0x57ee` = `u8 status`；仅 `status==0` 追加 `u8 newChallengeCount,
+    u16 nextCostGold`，客户端只回写 `+0x1e/+0x1c`；状态 1/2 仅通用提示。
+  - `0x57f0` = `u8 status`；`status==0` 追加 `TK_NetStructFight::sc_fight_request`
+    与 `PM_RewardInfo`，客户端以 `fight_type=0x1b` 打开
+    `PM_LayerDoubleBattle::scene` 并再次请求 info；状态 1..7 仅提示。
+  - `0x57f3` = `u8 rankType`（选 0/1 两个榜）+ 自己行 + `u16 count + count×行`，
+    行字段为 `u16 rank,u32 roleID,string name,u32 head,u8 sex,u8 title,u16 level,
+    u8 vip,u16,u32,u32`（`sc_extremeFight_rank` 逐字段读入 `PM_ExtremeFightRank`）。
+  - `0x57f6` = `u8 status`（0/1 均只提示）+ `u32 timestamp`。
+- 规则缺口：`xml/function_rule` functionType=838 仅中文说明（两人一组、每周一
+  10:00 刷新与发排名奖励、与双排相同的队长布阵规则、每日挑战/助战次数次日
+  10:00 刷新、可钻石购买且次数保留到副本重置、双方各自独立关卡进度、挑战者
+  扣 1 挑战且队友扣 1 助战、通关奖励+随机助战奖励与每日助战上限、至少 10 关 /
+  10 次助战才上榜且每 10 分钟整理排行、无队友可邀镜像且镜像不布阵不计助战、
+  非极限模式组队只能打镜像）。没有任何可机读数值：赛季 epoch/周期、每日重置
+  时间、初始挑战/助战次数、购买次数上限与价格阶梯（客户端仅在 0x57ee 回传
+  `nextCostGold`，初始值无来源）、镜像刷新费用与候选池/随机规则、关卡通关的
+  挑战/助战次数扣除与失败消耗、助战奖励随机池/每日上限、排行榜排序与积分/
+  进度公式、双榜结算与邮件发奖/领取状态、`exchapterreward` 的发放时机均缺。
+- 状态缺口：全 7 条 handler 为 generated stub，`frame.hpp` 未登记这些非连续
+  映射；Role/repository/catalog 无极限挑战关卡进度、挑战/助战/购买次数、镜像
+  列表、队伍/助战关系、排行或奖励领取表；`PM_LayerExtremeFightMain` 依赖
+  `TK_GroupData::getTeamType`（组队系统）与双排布阵，均无本地状态；单账号无法
+  产生跨玩家组队/镜像与双榜排行。
+- 冻结结论：入口代码可达且有两张配置表，但完整闭环依赖跨玩家组队/镜像/双榜
+  排行，且赛季周期、次数成本、镜像刷新、助战奖励与排行发奖均无配表或状态来源；
+  不写空 handler，7 条保留 generated stub 并登记延期。
+
+### 无尽之塔 `PM_EndlessTowerManager`（10 条）
+
+- 入口与可达性：`xml/functions`/`xml/courtmoudle` 没有 `type=849` 条目；仅
+  `xml/function_rule` functionType=849 描述“不定时全民闯塔活动”。实际入口由
+  `PM_NodeActivityEntryAll::onResetWnd/onServerMsgRecv` 在
+  `PM_EndlessTowerManager::isOpen()` 为真时创建 `PM_NodeEndlessTowerEntrance`；
+  `isOpen` 用 `serverTime` 比较管理器 `+0x18/+0x20`（来自 `sc_rushTower_time
+  0x5c32` 的首尾 u32），`canBreak` 比较 `+0x18/+0x1c`。`onClick` 在开启时发
+  `0x5c33 cs_rushTower_worldProgress`，收到 `0x5c35` 后 `showFunction` 创建
+  `PM_LayerEndlessTowerWorld`；未开启时提示并重发 `0x5c31 cs_rushTower_time`。
+  因此入口完全由服务器下发时段控制，目前服务端 stub 返回全 0 时不可开。
+- 配表缺口：`PM_EndlessTowerManager::initConfig` 仅 `return 1`，构造函数也不
+  加载任何表；全部 decoded xml 中无塔/层/奖励/商店/增益表（仅规则 849 中文
+  说明：两阶段闯塔/展示、全服累计层数奖励、个人层数排名邮件奖励、每层掉勇气
+  勋章、展示期商店兑换、随机攻击/生命/奥义百分比加成累计、概率跳层、每日
+  刷新次数、失败扣次数、钻石买次数）。规则没有关卡怪物/层数上限、掉落与累计
+  奖励表、商店条目/价格/限购、增益类型与百分比/概率、跳层概率、次数上限与
+  购买价格、活动起止与结算时间。
+- 协议与线序（全部 10 条仍为 generated stub 且 6 条非连续）：
+  `0x5c31 cs_rushTower_time → 0x5c32 sc_rushTower_time`（3×u32 时段）；
+  `0x5c33 → 0x5c35 sc_rushTower_worldProgress`（+2；读 `u32 total/u32?`、
+  `u16 count+rows{u32,u32,PM_RewardInfo}`，客户端按层显示全服奖励）；
+  `0x5c36 cs_rushTower_rank(u8) → 0x5c38 sc_rushTower_rank`（+2）；
+  `0x5c39 cs_rushTower_rankReward → 0x5c3a`（`u16 count +
+  rows{u32,u32,PM_RewardInfo}`）；`0x5c3b cs_rushTower_info → 0x5c3d
+  sc_rushTower_info`（+2；`u32 current/u16 count+rows{u16 type,u32 value}+
+  u32+u16`）；`0x5c3e cs_rushTower_towerPlayer(u32) → 0x5c3f`（+1，玩家层数
+  行）；`0x5c40 cs_rushTower_fight → 0x5c41 sc_rushTower_fight`（客户端
+  `sc_rushTower_fight` 是 4 字节空函数）；`0x5c42 cs_rushTower_buyFightCount →
+  0x5c43`（`u8 status`，0 时追加 `u16 newCount`）；`0x5c44 cs_rushTower_shop →
+  0x5c45`（`u16 count + PM_Anniversary4_ShopItem::Read` 行）；
+  `0x5c46 cs_rushTower_shopBuy(u32,u32) → 0x5c47`（`u32 status, u32 itemID,
+  u32 newStock?`，成功更新对应商品库存）。`rank`/`towerPlayer`/`shopBuy` 还带
+  全局 `+0x88` 进行中请求计数防重。
+- 状态缺口：Role/repository/catalog 无塔层数/最高层、挑战次数、购买次数、
+  勇气勋章/商店库存、增益累计、排行/全服累计或领奖状态；`onServerMsgRecv` 也
+  未解析战斗结果（`sc_rushTower_fight` 空体）。全服累计与世界排行属跨服/全服
+  展示，单账号无法产生真实数据。
+- 冻结结论：活动完全由服务器驱动的全服排行/累计活动，无任何本地配表，且缺
+  所有关卡/掉落/商店/增益/次数/结算数值；不写空 handler，10 条保留 generated
+  stub 并登记延期。
+
+两条 owner 共 17 条按切片 19 冻结，无代码/schema 改动（仍 v84），
+`vertical_slice` 572 / `persistence_check` 535 / `stub_report --no-log`
+402/854 不变。
+
 ---
 
 ## 5. 缺口（下一刀）
