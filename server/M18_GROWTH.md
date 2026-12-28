@@ -2193,6 +2193,102 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
     `vertical_slice` 575 / `persistence_check` 538 /
     `stub_report --no-log` 407/849 不变。
 
+## 4.32 迷雾探索冻结（M54 A3 切片 29）
+
+- 结论：`PM_CrossFogManager` 14 条 `cs_planeExplore_*` 命令仅做协议/入口/配表取证后
+  冻结，全部保留 generated stub，不写空 handler；无代码/schema 改动（仍 v85），
+  `vertical_slice` 575 / `persistence_check` 538 / `stub_report --no-log` 407/849
+  不变，登记 `M54_CLOSURE_SCOPE.md` §6。
+- 14 组请求/应答（全部与请求连续 `+1`，`frame.hpp` 无需额外登记）：
+  - `0x62d4 cs_planeExplore_is_open → 0x62d5`：应答 `u8 stage`（0 关闭/1 进行中/
+    2 结算展示），客户端同时置 `open = stage != 0`。
+  - `0x62d6 cs_planeExplore_info → 0x62d7`：`u32 endTime,u8 sceneId,u64 maxScore,
+    u16 rankNum,u8 tickets,u8 canBoughtNum,u16 costNum`；无活动 stage/时钟来源。
+  - `0x62d8 cs_planeExplore_buy_ticket → 0x62d9`：应答 `u8 status,u16 rankNum`；
+    `status=0` 本地 `tickets+1` 并提示 `21000073`，否则提示 `20000280`。
+  - `0x62da cs_planeExplore_achieve_list → 0x62db`：`u16 count`，每行
+    `u8,u8,u8,u32,PM_RewardInfo`，尾部 `u16,u64×4`；客户端按 `getAchievementRewardStatus`
+    （type 1..5 对应 `u16`/`u64` 进度阈值）排序，`rewarditemid1..4` 来自
+    `fog_achievement_reward`。
+  - `0x62dd cs_planeExplore_achieve_reward → 0x62de`：请求 `u8`；应答先 `u8 status`，
+    `status=0` 再读 `u8 + u8,u8,u8,u32,PM_RewardInfo`（协议 dump 仅列 4×u8+u32，
+    漏掉结构体），非 0 提示 `80510001`。
+  - `0x62e0 cs_planeExplore_rank_list → 0x62e1`：`u16 count`，每行
+    `string name,u32,u32,u8,u16,u16`；只够填排行名次/角色展示，不含全服状态来源。
+  - `0x62e3 cs_planeExplore_start → 0x62e4`：请求 `u8 mode`（1 训练场/2 迷雾探索）；
+    应答 `u8 status`，`status=0` 再 `u16 outerCount` + 每层 `u16 innerCount` +
+    `innerCount×u16` 的嵌套落物表，并置本地 `curGameLv=1`。
+  - `0x62e6 cs_planeExplore_upload → 0x62e7`：请求 `u8,u16`，用于碰撞/清除/关闭时
+    上报道具进度；客户端 `PM_LayerCrossFogMain` 虽注册 `0x62e7` 但不处理。
+  - `0x62e8 cs_planeExplore_finish → 0x62e9`：请求 `u32 score`；应答 `u8 status`，
+    `status=0` 再 `PM_RewardInfo + u32 serverResultIntegral`；`PM_LayerCrossFogMain`
+    另注册 `0x62e9` 并无条件本地置 game over、重拉 info、打开
+    `PM_LayerCrossFogGameOver`（显示本地 `+0x36c` 分数）。
+  - `0x62ea cs_planeExplore_next → 0x62eb`：请求 `u32 score`；应答又是同形嵌套落物表
+    `u16/u16/u16...` 加 `u8 gameLv`。
+  - `0x62ec cs_planeExplore_preview_reward → 0x62ed`：`u16 count + count×u16 itemID`。
+  - `0x62ee cs_planeExplore_mini_game_show → 0x62ef`：`u16 count`，每行
+    `u8 gameType,u32 begin,u32 end`；同一列表也供农场大作战/干饭王/黄金矿工/幸运点
+    等小游戏入口使用。
+  - `0x62f2 cs_planeExplore_rank_preview → 0x62f3`：`u16 count`，每行
+    `u16 rankStart,u16 rankEnd,PM_RewardInfo`（协议 dump 只列 3×u16）。
+  - `0x62f5 cs_planeExplore_use_item → 0x62f6`：请求 `u16 itemID`；`0x62f6` 由
+    `PM_LayerCrossFogMain` 单独注册并仅调用 `refreshSkillCostFunc`。
+  - push：`0x62f1 sc_planeExplore_mini_game_status`（`u8 gameType,u8 status`，0 移除
+    列表项/1 重拉 `0x62ee`）；`0x62df` 置 `pushRedShow=1`（实现中未见写入者）。
+- 入口与玩法链路：
+  - `TK_SceneLoading::initDataOnFrame` 启动时注册 `0x62d5..0x62f3` 并发送
+    `is_open + mini_game_show`；`PM_LayerPopMiniGameUnit::onResetWnd` case 1
+    → `PM_CrossFogEntrance::create`，`onClickGoFunc` 调 `onClick`（`is_open+info`），
+    收到 `0x62d7` 后由 `PM_CrossFogEntrance::onServerMsgRecv` 检查
+    `getIsFunctionOpen`（规则 884 §7：等级 >80 或 VIP >3）才打开
+    `PM_LayerCrossFogMenu`。关闭菜单 `onCloseClicked` 调
+    `PM_FunctionManager::goFunction(0x12d=301)` 返回主页（`xml/functions` type 301
+    是「主页」level 1，不是入口）。
+  - `PM_LayerCrossFogMenu` 显示 `rankNum/maxScore/tickets`，剩余时间 `(endTime+2)-now`
+    走完且 `stage=1` 时重拉 `is_open+info`；页签切换拉 `rank_list/preview_reward`，
+    `onAchivmentClick` 拉 `achieve_list`，`onRewardClicked` 打开
+    `PM_LayerCrossFogRankReward`（`rankRewardData` 为空时拉 `rank_preview`）。
+  - `PM_NodeCrossFogExplore` 选模式并 `confirmInGame` 发 `start(curGameType)`、
+    `confirmBuy` 发 `buy_ticket`、选飞机走 `PM_KarosManager::cs_carlos_plane_select`
+    (`0x3a06→0x3a07`)；`PM_LayerCrossFogMain` 在本地 tick 生成/移动落物、碰撞后发
+    `upload/next/use_item/finish`，`PM_LayerCrossFogMain::createOneRowFallItem` 直接
+    消费 `sc_planeExplore_start/next` 下发的两层落物表，`refreshLevelData` 用
+    `fog_exploration` 的 `speed/scene_speed`（表 `0xaa`）与 `fog_exploration_main`
+    的 `Invincible_time/Invincible_point`（表 `0xa9`），`PM_CrossFogFallItem` 按
+    落物 type 2/3/4 取 2×1/1×2/1×1 并区分积分/双倍/材料三类。
+- `xml/crossfog` 仅有 4 张静态表（TSV 带 BOM、3 行表头、末行带垃圾字节）：
+  - `fog_exploration` 50 关：`time=30,speed=3,scene_speed 0.5→0.1`；
+  - `fog_exploration_main` 5 关：scene ccbi、`itemId1/itemId2` 实际存
+    `pic_fog_exploration.plist/...png` 图标路径、`Invincible_time=8`,
+    `Invincible_point=100`、`integral5..10=10/10/15/20/25/30`；
+  - `fog_achievement_reward` 32 行：scene 1/2 × type 1 积分阈值 200..3000（7 档）
+    / type 2 探索次数 3/5/8/10/15/20/25/30/50（9 档），每行 4 组
+    `rewarditemid/rewarditemcount`；
+  - `fog_rank_reward` 7 档（1、2–5、6–10、11–20、21–50、51–100、101–200），每档
+    4 组道具奖励；无称号 ID 表。
+  - `initConfig` 只加载表 `0xa8`（排行奖励）、`0xa9`（主配置）、`0xaa`（关卡）、
+    `0xa7`（成就任务 `type/id/num/name/scene/rewarditemidN/rewarditemcountN`）；
+    `xml/item` 21641–21646 是技能消耗道具：光能宝石(清 20 障碍)/翡翠之心(清 50)、
+    蕴能磁石(吸 4 排)/聚能磁髓(吸全屏)、祝福之羽(复活 10 秒)/祝福之心(复活 30 秒)，
+    21647+ 为 80 碎片合成；规则 884 写极光炮清 20/40，与道具描述 50 冲突。
+- 规则 `xml/function_rule` 884 仅中文长文（9 条）：训练场无限次仅金币/不计排行，
+  迷雾探索每日 1 次免费、钻石买次数、计排行；飞机左右移动碰障碍立即结束，结算后
+  发奖；多关速度递增、进度给 8 秒无敌；3 种障碍/3 类奖励（积分加成、积分翻倍、
+  道具材料）；结束后 10 分钟展示再发排行奖励与 7 档称号（幽冥冒险王/幽冥船长/
+  幽冥探险家/迷雾宗师/迷雾大师/迷雾玩家/迷雾行者）；等级 >80 或 VIP >3 可参加。
+- 服务端现状与冻结原因：
+  - `generated_handlers.cpp` 14 条均 generated stub（`17805–17818` 注册）：
+    `is_open/buy_ticket/finish/upload/use_item` 不写任何应答字节，
+    `achieve_list/achieve_reward/info/mini_game_show/preview_reward/rank_list/
+    rank_preview/start` 仅写固定 0 占位，其中 `mini_game_show` 回空列表、
+    `is_open` 无 stage、`info` 全 0；因此启动既不展示小游戏入口，也无法打开活动。
+  - Catalog/Role/repository 无任何 crossfog 解析或表/列；缺活动开启/结束与展示窗口、
+    每日免费票/购买次数/钻石价格、训练场与探索次数/重置、落物与障碍生成表、积分
+    系数/随机区间、技能冷却/消耗校验、成就进度与领奖去重、全服排行/结算发奖/称号
+    与角色状态；核心玩法是客户端实时飞行碰撞，服务端需生成并校验逐行落物与结算。
+  - 14 条保留 generated stub，不写空 handler；冻结登记 `M54_CLOSURE_SCOPE.md` §6。
+
 ---
 
 ## 5. 缺口（下一刀）

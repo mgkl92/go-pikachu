@@ -133,7 +133,21 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 28 已完成 `PM_FarmerBattleManager` 农场大作战 14 条取证冻结
+- **A3b 进展**：切片 29 已完成 `PM_CrossFogManager` 迷雾探索 14 条取证冻结
+  （`0x62d4/0x62d6/0x62d8/0x62da/0x62dd/0x62e0/0x62e3/0x62e6/0x62e8/0x62ea/
+  0x62ec/0x62ee/0x62f2/0x62f5`，应答 `0x62d5/0x62d7/0x62d9/0x62db/0x62de/
+  0x62e1/0x62e4/0x62e7/0x62e9/0x62eb/0x62ed/0x62ef/0x62f3/0x62f6` 及推送
+  `0x62f1/0x62df`；入口为主界面小游戏 `0x62ee` 列表 gameType=1 →
+  `PM_CrossFogEntrance`，规则要求等级 >80 或 VIP >3，关闭菜单
+  `goFunction(0x12d=301)` 仅回主页；配表仅 `xml/crossfog` 4 张静态表
+  （`fog_exploration` 50 关速度、`fog_exploration_main` 5 场景/无敌 8 秒/
+  积分 1..6、`fog_achievement_reward` 32 档、`fog_rank_reward` 7 档），
+  缺活动时钟/票数钻石价/障碍落物/积分随机/成就排行状态，客户端本地实时飞行
+  生成落物且 `initConfig` 只读 4 表；服务端 14 条 stub 多不写应答或只回全 0
+  占位，`0x62ee` 空列表、`is_open` 无 stage、`info` 全 0，且 Role/Catalog/
+  repository 无 crossfog 状态，14 条保留 generated stub，移入
+  `M54_CLOSURE_SCOPE.md` §6，无代码/schema 改动，基线 575/538/407-849
+  不变，见 `M18_GROWTH.md` §4.32），叠加此前 M54 A3 切片 28 已完成 `PM_FarmerBattleManager` 农场大作战 14 条取证冻结
   （`0x4a39/0x4a3b/0x4a3d/0x4a3f/0x4a41/0x4a43/0x4a45/0x4a47/0x4a49/0x4a4c/
   0x4a4f/0x4a51/0x4a55/0x4a57`，应答 `0x4a3a/0x4a3c/0x4a3e/0x4a40/0x4a42/
   0x4a44/0x4a46/0x4a48/0x4a4b/0x4a4e/0x4a50/0x4a52/0x4a56/0x4a59` 及推送
@@ -233,7 +247,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   （`0x5bcd/0x5bcf/0x5bd1/0x5bd3/0x5bd5`，schema v83 四表 + v82→v83 迁移，
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
-  `PM_CrossFogManager`、`PM_EatKingManager` 等）
+  `PM_EatKingManager`、`PM_FishingMatchManager` 等）
   按入口/结算证据重新排序；3v3 其余刷新/战斗/调序/自己战报/回放写接口仍留在
   A3b-core 待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
@@ -814,3 +828,45 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     推送都未在 `frame.hpp` 登记；双阵营共享的 3 区计数、太阳、玩家数、
     贡献榜、战报、领奖、充值到账与 Role 状态均不存在。14 条全部保留
     generated stub，无代码/schema 改动（仍 v85），575/538/407-849 不变。
+
+- `PM_CrossFogManager` 迷雾探索 14 条（`0x62d4/0x62d6/0x62d8/0x62da/0x62dd/0x62e0/
+  0x62e3/0x62e6/0x62e8/0x62ea/0x62ec/0x62ee/0x62f2/0x62f5`，应答 `0x62d5/0x62d7/
+  0x62d9/0x62db/0x62de/0x62e1/0x62e4/0x62e7/0x62e9/0x62eb/0x62ed/0x62ef/0x62f3/
+  0x62f6`，推送 `0x62f1/0x62df`，切片 29 冻结）：
+  - 入口为主界面小游戏 `0x62ee` 列表 gameType=1 → `PM_CrossFogEntrance`
+    （`TK_SceneLoading` 启动即发 `is_open/mini_game_show`，`PM_LayerPopMiniGameUnit`
+    case 1 创建入口，`onClick` 发 `is_open+info`，`PM_CrossFogEntrance::onServerMsgRecv`
+    校验等级 >80 或 VIP >3 后打开菜单）；关闭菜单 `goFunction(0x12d=301)` 是返回
+    `xml/functions` type 301「主页」，不是活动入口。
+  - 线序：`is_open` 回 `u8 stage`；`info` 回 `u32 endTime,u8 sceneId,u64 maxScore,
+    u16 rankNum,u8 tickets,u8 canBoughtNum,u16 costNum`；`buy_ticket` 回
+    `u8 status,u16 rankNum`；`achieve_list` 回 `u16 count` + 行
+    `u8,u8,u8,u32,PM_RewardInfo` + `u16,u64×4`；`achieve_reward` 应答先 `u8 status`
+    再匹配键+`u8,u8,u8,u32,PM_RewardInfo`（协议 dump 漏结构体）；`rank_list` 回
+    `u16 + 行(string,u32,u32,u8,u16,u16)`；`start` 回 `u8 status` + 两层嵌套落物表
+    `u16 outerCount, per-row u16 innerCount + inner×u16`；`next`（请求 u32 score）
+    回同形落物表 + `u8 gameLv`；`upload` 请求 `u8,u16`、应答 `0x62e7` 被忽略；
+    `finish` 回 `u8 status + PM_RewardInfo + u32 serverResultIntegral`，主界面
+    handler 无条件本地结算；`preview_reward` 回 `u16 + u16 itemID 列表`；
+    `mini_game_show` 回 `u16 + 行(u8 gameType,u32 begin,u32 end)`；`rank_preview`
+    回 `u16 + 行(u16 rankStart,u16 rankEnd,PM_RewardInfo)`；`use_item` 回 `0x62f6`
+    仅触发刷新技能消耗。所有应答均与请求连续 +1。
+  - 配表仅有 `xml/crossfog` 4 张带 BOM/3 行表头/末行垃圾字节的 TSV：
+    `fog_exploration` 50 关（`time=30,speed=3,scene_speed 0.5→0.1`）、
+    `fog_exploration_main` 5 关（ccbi、图标路径、`Invincible_time=8,
+    Invincible_point=100, integral5..10=10/10/15/20/25/30`）、
+    `fog_achievement_reward` 32 档（积分 200..3000 七档 + 次数 3..50 九档 × scene 1/2，
+    每档 4 个道具）、`fog_rank_reward` 7 档（1..200 名，每档 4 个道具）；`initConfig`
+    只读表 `0xa7/0xa8/0xa9/0xaa`。规则 884 只给中文流程（训练场无限金币/探索每日 1
+    免费票+钻石买票/多关提速/8 秒无敌/3 障碍/3 奖励类/结束后 10 分钟展示发排行奖励
+    +7 档称号/等级 >80 或 VIP >3）；道具 21641–21646 为技能耗材，规则写极光炮清
+    20/40 与翡翠之心描述清 50 冲突；缺活动时钟、每日/购买次数价格上限、落物生成表、
+    障碍/掉落表、积分随机区间与双倍规则参数、技能冷却/消耗校验、成就进度去重、
+    全服排行与称号发奖状态。
+  - 核心玩法是客户端本地实时飞行与逐行落物生成，服务端需下发两层落物表并校验碰撞
+    上传/最终分数；目前 `generated_handlers.cpp` 14 条全部 generated stub：
+    `is_open/buy_ticket/finish/upload/use_item` 不写应答，其余只写固定 0 占位
+    （`mini_game_show` 空列表、`is_open` 无 stage、`info` 全 0，`achieve_reward`/
+    `start` 等长度与客户端读取不一致），且 Catalog/Role/repository 无 crossfog
+    状态。14 条保留 generated stub，无代码/schema 改动（仍 v85），
+    575/538/407-849 不变。
