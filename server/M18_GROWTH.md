@@ -1806,6 +1806,147 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
     `vertical_slice` 575 / `persistence_check` 538 /
     `stub_report --no-log` 407/849 不变。
 
+## 4.29 究极之洞（迷宫）冻结（M54 A3 切片 26）
+
+- 范围：`Proto_maze` 10 组请求/应答（`0x61a9 info → 0x61aa`、`0x61ab floor →
+  0x61ac`、`0x61ad giveup → 0x61ae`、`0x61b1 move → 0x61b2`、`0x61b3
+  activate → 0x61b4`、`0x61b9 battle → 0x61ba`、`0x61bb buy → 0x61bc`、
+  `0x61bd bag → 0x61be`、`0x61c1 rank → 0x61c2`、`0x61c4 rank_reward →
+  0x61c5`）与 7 个服务端推送 `0x61b5 monster`、`0x61b6 reward`、`0x61b7
+  shop`、`0x61b8 delete`、`0x61bf dialog_info`、`0x61c0 notice_info`、
+  `0x61c3 step_update`；10 条请求均保留 generated stub。
+- 入口/可达性：
+  - 真实入口是本地 `xml/guandu_map` 的 keyPoint `moveId=100000 究极之洞
+    buildingType=870`，由 `岔路口1(90000) → 尼比市(50000) → 常磐市(20000) →
+    真新镇(10000)` 路网可达；`PM_LayerZoomBigMap::actionStop_callFunc` 点击
+    `buildingType=0x366(870)` 时 `setIfAutoJump(true)` 并 `cs_maze_info(1)`，
+    `PM_FunctionManager::taskFunctionJump(0x366)` 也直接 `cs_maze_info(1)`。
+    ZoomMap 层由 `taskFunctionJump(0x356)` 发 `cs_role_big_map_key 0x27a3`，
+    服务端 `0x27a4`（现 generated stub 回 `u32 0`）后
+    `PM_ZoomMapManager::sc_role_big_map_key` 创建 `PM_LayerZoomBigMap` 并加载
+    `guandu_map`。
+  - `PM_LayerMazeDoor` 的 challenge/survive 按钮发 `cs_maze_info(1/2)`、
+    `confirmEnter` 发 `cs_maze_floor`、`onRuleClick` 打开
+    `PM_LayerFunctionRule::create(0x366)`；规则文本在 `xml/function_rule`
+    `functionType=870`（1 次/日或 1 张挑战券开启、随机 2–5 层、每层宝箱/怪物、
+    末层 Boss、放弃关闭且主城保留进度、生存模式无限且每周排行、体力 0 结束
+    后须离开地图才结算）。
+  - `xml/functions:53` / `xml/courtmoudle:28` 的 type **819「迷宫/新世界」**
+    不是本玩法：`PM_FunctionManager::init` 把 `0x333(819)` 交给
+    `PM_MMOCampaignInterface`（`createEntryDialog` 返回 0）；maze 在
+    `functions`/`courtmoudle` 无注册项，只能通过 `guandu_map` buildingType
+    870 与 `taskFunctionJump(0x366)` 进入。
+- 客户端交互/调用点：
+  - `info` 来自 ZoomBigMap 点击 870、Door challenge/survive、taskFunctionJump；
+    `floor` 来自 Door `confirmEnter`（需 `0x61ac` 返回 `+0x1c>0` 才播动画进图）；
+    `giveup` 来自地图放弃弹窗；`move` 来自 `movePlayerByAngle` 方向拖动
+    （目标格必须 `isInsideBorder` 且无阻挡实体才发）；`activate`/`battle`
+    均来自 `PM_MazeManager::activateEvent`（活动期间 `+0x94` busy 计数阻塞）；
+    `buy` 来自 `PM_NodeMazeShopItem::confirmBuy`（客户端先按本地金币+绑钻与
+    `cost*discount/100*count` 预检）；`rank`/`rank_reward` 由 Door
+    `onRankClick` 以参数 2 连发；`bag` 无调用点（callers=[]，地图
+    `onBagClick` 为空实现）。
+  - `Proto_maze` 的 `+0x98 ifAutoJump` 决定 `sc_maze_info` 是否自动
+    `displayMazeDoor`；`sc_maze_floor` 的 status=0 进地图（autoJump 或 0x7d5
+    事件）、1 弹 `80350013`、2 弹消息；生存模式 `+0x88/+0x8c` 任一归零即
+    `judgeOver` 结束。
+- 线序（按客户端实际读取；请求端因函数参数顺序均先写 mode）：
+  - 请求：`0x61a9 [u32 mode(1 挑战/2 生存)]`、`0x61ab [u32 mode]`、
+    `0x61ad [u32 mode]`、`0x61b1 [u32 mode,u32 entityUID,u32 targetCell]`、
+    `0x61b3 [u32 mode,u32 entityUID,u32 eventID,u16 paramCount,
+    paramCount×u32]`（type 9 对话把选项 id 作为唯一参数）、`0x61b9
+    [u32 mode,u32 entityUID,u32 eventParam]`、`0x61bb [u32 mode,
+    u32 entityUID,u32 goodsID,u32 count]`、`0x61bd [u32 mode]`、`0x61c1
+    [u32 mode=2]`、`0x61c4 [u32 mode=2]`。
+  - `0x61aa sc_info {u32 mode,u32(+0x1c),u32(+0x20),u32(+0x24)}`，驱动 Door
+    模式/进度文本与 `+0x24` 次数文本。
+  - `0x61ac sc_floor {u32 mode,u32 status,u32 floorID,u32(+0x20),u32 mapID,
+    u16 entityCount, entity×{u32 uid,u32 cell,u32 typeID,u16 eventCount,
+    event×{u32 eventID,u32 eventType,u16 paramCount,paramCount×u32}},
+    u32(+0x88),u32(+0x8c),u32(+0x24)}`；cell=`row*100+col`，客户端同时置
+    `+0x1c=floorID`；event 参数写入 `+0x24/+0x28/+0x2c`。
+  - `0x61ae sc_giveup {u32 mode,u32 status}`，status=0 清 `+0x1c/+0x20`，
+    地图层收到后 `onCloseClick`。
+  - `0x61b2 sc_move {u32 mode,u32 status,u32 entityUID,u32 targetCell}`，
+    status!=0 时按 UID 找实体（玩家则 `moveDone`，其它实体 `moveEntityTo`）。
+  - `0x61b4 sc_activate {u32 mode,u32 result,u32 entityUID,u32 eventID}`；
+    result 10..995 映射本地化 `80450016+result` 并 showMessage，随后
+    `setEventAttach(entityUID,eventID)`。
+  - `0x61b5 sc_monster {u32 mode,u32 monsterID,u32 param,PM_RewardInfo}` →
+    存 `+0x4c/+0x50/+0x58` 并重算 `+0x60`，触发 instant 0x3e9。
+  - `0x61b6 sc_reward {u32 mode,PM_RewardInfo}` → 重算 `+0x60`，instant
+    0x3ea。
+  - `0x61b7 sc_shop {u32 mode,u16 goodsCount, goods×{u32 goodsID,
+    PM_RewardInfo,u32 cost,u32 buyLimit,u32 alreadyBuy,u8 discount}}` →
+    instant 0x3ec。
+  - `0x61b8 sc_delete {u32 mode,u16 count,count×u32 entityUID}` → instant
+    0x3ed。
+  - `0x61ba sc_battle {u32 mode,u32 result,u16 fightCount,
+    fightCount×PM_FightInfo,PM_RewardInfo}`；result<2 触发 instant 0x7d2，
+    ==2 showMessage。
+  - `0x61bc sc_buy {u32 status}`；0/2/3/4 showMessage，1 由
+    `PM_NodeMazeShopItem::onServerMsgRecv` 把本次 count 加到 alreadyBuy 并
+    刷新商店。
+  - `0x61be sc_bag {u32 action,u16 count,count×ItemData::ReadFromItemSteam}`；
+    action 0 清空并置 `+0x78=1`、1 追加、2 按 UID 删除、3 删除后插入。
+  - `0x61bf sc_dialog_info {u32 mode,PM_MazeDialogInfo{u32 headType,
+    u32 panelType,string title,u16 itemCount,item×{u32,u32,string,u16 n,
+    n×u32}}}` → instant 0x3ee。
+  - `0x61c0 sc_notice_info {u32 mode,u32,u32,string message}` →
+    showMessage。
+  - `0x61c2 sc_rank {u32 mode,u16 count,row×{u32 rank,u32,u32,string name,
+    u32×5}}`；`PM_LayerMazeDoor` 收到 0x61c2 后打开 `PM_LayerMazeRanK`。
+  - `0x61c3 sc_step_update {u32 mode,u32(+0x8c),u32(+0x88)}`。
+  - `0x61c5 sc_rank_reward {u32 mode,u16 count,row×{u16 startRank,
+    u16 endRank,PM_RewardInfo}}`，客户端 `reverseObjects` 倒序展示。
+  - 实体/事件语义：`PM_MazeEntity::read` 为 entity 先插 eventType=100 点击
+    占位，发现 5/6 事件时保留否则删除；`calcEvents` 用事件 `+0x30` 掩码；
+    `activateEvent` 对 1..4/7..10 发 `cs_maze_activate`（type 9 先由
+    `PM_LayerMazeConversation` 选按钮并把选项 id 作为参数）；5/6 由
+    `confirmFloor` 经 instant 1000 发 activate；0x65/0x66 校验队伍精灵类型/
+    背包物品并置 `+0x31` 检验位；0x7d1 发 `cs_maze_battle`；0x7d2/0x7d3/
+    0x7d5 触发 `loadMapConfig(mapID)` 并把 battle result 实体
+    `PM_MazeEntity::copy` 进玩家实体；其余 instant：0x3e9 monster、0x3ea
+    reward、0x3ec shop、0x3ed delete、0x3ee dialog。
+- 配表：
+  - `xml/maze/` 6 张 TSV（均 3 行表头）：
+    `maze_mapInfo` 210 行（`mapId 1..210`，全部 `countX=15/countY=25`，
+    `themeId` 1..7 各 30 行，末行 themeId 带 1 个尾随乱码字节）；
+    `maze_theme` 7 行只有 `effect_1..3` 的 `ccbfiles/efc_mmo_weather_NN.ccbi`
+    （末行带 1 个垃圾字节）；
+    `maze_resource` 136 行（resID 段 11..37 / 100..141 / 401..407 / 501..502 /
+    601..607 / 611..617 / 701..704 / 801 / 901..903 / 1001 / 1011..1045，
+    只有 sprite/spine/effect1/effect2/deadAnimation 资源路径）；
+    `maze_eventdes` 20 条有效行（`type1 1..5 × type2 1..2`，另 1 行垃圾
+    `�`），只有 `des1/des2` 文本模板（`%s`/`%d%%` 占位，宝剑/孙涛涛与
+    怪物属性 −N%、商店售价 −N% 等）；
+    `maze_landform` 与 `maze_landform_survival` 各 210 行 × 375 格（列名
+    `row*100+col`，末尾 1 行 1 列垃圾），每格 packed `object*1000+terrain`
+    （terrain 低 3 位共 23 种，挑战 object 49 种/生存 43 种含 0）。
+    `PM_MazeManager::loadMapConfig(mapID)` 按 mapID 取行：低 `%1000` 生成
+    地形实体、高 `(v/1000)%1000`（>10 且 <1000000）生成物件实体，坐标
+    `row=cell/100,col=cell%100`，分别挂 `+0x20`/`+0x50` 实体表；
+    `maze_eventdes` 经 `getDesPool(type1,type2,column)` 供实体/特殊层取文案。
+  - 这些表只提供 210 张 15×25 静态地形+摆件蓝图池与事件文案/资源路径；
+    缺失：挑战券/每日次数配置（仅 `xml/item/item` 36001 挑战券名称描述）、
+    2..5 层随机规则与末层 Boss 规则、每层选择哪张 mapID、怪物/宝箱/商店/
+    对话/Boss 的生成数量与权重、怪物与 Boss 属性/等级/技能、宝箱与通关奖励
+    表、商店货架/价格/限购/折扣（由 `0x61b7` 服务端下发）、背包内容/容量、
+    `0x61bf` 对话内容与选项效果、`0x61c0` 公告、生存模式体力/步数/计分公式
+    与 `0x61c3` 字段语义、每周排行赛季与奖励表（`p_maze_rank`/`p_maze_reward`
+    只是 `0x61c2/0x61c5` 的线序 DTO，`email_system` tid 1222 仅排行奖励邮件
+    文案）。
+- 缺口/冻结结论：
+  - Role/repository/catalog 无任何迷宫进度/次数/背包/排行状态，服务端 10
+    条 `cs_maze_*` 全是 generated stub。虽然入口 keyPoint 870 与 `0x27a4`
+    局部可触发，但完整玩法依赖服务端生成层数、每层地图 ID、实体事件链、
+    怪物/Boss 数值与掉落、商店库存价格、生存计步与周榜发奖；本地缺少全部
+    数值/生成规则，写 handler 必须编造地图生成、事件布置、战斗与排行经济。
+  - 10 条全部保留 generated stub，不写空 handler；登记
+    `M54_CLOSURE_SCOPE.md` §6。无代码/schema 改动（仍 v85），
+    `vertical_slice` 575 / `persistence_check` 538 /
+    `stub_report --no-log` 407/849 不变。
+
 ---
 
 ## 5. 缺口（下一刀）

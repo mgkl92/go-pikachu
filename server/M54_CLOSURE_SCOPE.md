@@ -133,7 +133,16 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 25 已完成 `Proto_campDefense` 保卫营地 9 条取证冻结
+- **A3b 进展**：切片 26 已完成 `Proto_maze` 究极之洞（迷宫）10 条取证冻结
+  （`0x61a9/0x61ab/0x61ad/0x61b1/0x61b3/0x61b9/0x61bb/0x61bd/0x61c1/0x61c4`
+  对应应答 `0x61aa/0x61ac/0x61ae/0x61b2/0x61b4/0x61ba/0x61bc/0x61be/0x61c2/
+  0x61c5` 及 push `0x61b5/0x61b6/0x61b7/0x61b8/0x61bf/0x61c0/0x61c3`；入口为
+  `guandu_map` keyPoint `100000 究极之洞 buildingType=870` 与
+  `taskFunctionJump(0x366)`，type 819 实际归 `PM_MMOCampaignInterface`；
+  `xml/maze` 6 表仅 210 张 15×25 静态地形/摆件模板与文案资源，缺层数/mapID
+  生成、怪物/Boss/宝箱/商店/对话/生存计步与周榜奖励数值，Role 无迷宫状态，
+  10 条保留 generated stub，移入 `M54_CLOSURE_SCOPE.md` §6，无代码/schema
+  改动，基线 575/538/407-849 不变，见 `M18_GROWTH.md` §4.29）。切片 25 已完成 `Proto_campDefense` 保卫营地 9 条取证冻结
   （`0x6271/0x6278/0x627a/0x627c/0x6280/0x6282/0x6285/0x6287/0x628a`，应答
   `0x6277/0x6279/0x627b/0x627d/0x6281/0x6283/0x6286/0x6289/0x628b` 及 push
   `0x627e/0x627f`；入口挂在未实现的友谊竞赛面板，依赖 `0x58b0` 活动窗口/
@@ -202,7 +211,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `M18_GROWTH.md` §4.19）。切片 15 已完成 `PM_SpecialTrainingManager` 精灵特训 5 条
   （`0x5bcd/0x5bcf/0x5bd1/0x5bd3/0x5bd5`，schema v83 四表 + v82→v83 迁移，
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
-  `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如 `Proto_maze`、
+  `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
   `PM_TwinsManager`、`PM_FarmerBattleManager` 等）
   按入口/结算证据重新排序；3v3 其余刷新/战斗/调序/自己战报/回放写接口仍留在
   A3b-core 待整体设计。
@@ -671,3 +680,44 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     共享 Boss、队长布阵与成员派遣，无法在不编造 Boss/奖励/共享状态的前提
     下实现单人闭环；9 条全部保留 generated stub，无代码/schema 改动
     （仍 v85），575/538/407-849 不变。
+
+- `Proto_maze` 究极之洞（迷宫）10 条（`0x61a9/0x61ab/0x61ad/0x61b1/0x61b3/
+  0x61b9/0x61bb/0x61bd/0x61c1/0x61c4`，应答 `0x61aa/0x61ac/0x61ae/0x61b2/
+  0x61b4/0x61ba/0x61bc/0x61be/0x61c2/0x61c5`，push `0x61b5/0x61b6/0x61b7/
+  0x61b8/0x61bf/0x61c0/0x61c3`，切片 26 冻结）：
+  - 入口为本地 `xml/guandu_map` keyPoint `moveId=100000 究极之洞
+    buildingType=870`（路网 真新镇→常磐市→尼比市→岔路口1→究极之洞）；
+    `PM_LayerZoomBigMap::actionStop_callFunc` 点击 0x366 设 autoJump 并发
+    `cs_maze_info(1)`，`taskFunctionJump(0x366)` 同样直发；ZoomMap 由
+    `taskFunctionJump(0x356)` 的 `0x27a3/0x27a4`（当前 stub 回 u32 0）打开。
+    `xml/functions`/`xml/courtmoudle` 的 type 819 实际挂
+    `PM_MMOCampaignInterface`（0x333，createEntryDialog 返回 0），不是 maze；
+    `function_rule` 870 仅中文规则（每日 1 次/1 张 36001 挑战券、随机 2–5
+    层、末层 Boss、放弃关闭、生存无限周榜）。
+  - 线序：`0x61aa {u32×4}`；`0x61ac {u32 mode,u32 status,u32 floorID,u32,
+    u32 mapID,u16 entityCount, entity×{u32 uid,u32 cell,u32 typeID,u16
+    eventCount,event×{u32 eventID,u32 eventType,u16 paramCount,
+    paramCount×u32}},u32,u32,u32}`；`0x61ae {u32,u32}`；`0x61b2 {u32×4}`；
+    `0x61b4 {u32×4}`（result 10..995 查本地化 80450016+result）；
+    `0x61b5 {u32 mode,u32,u32,PM_RewardInfo}`；`0x61b6 {u32 mode,
+    PM_RewardInfo}`；`0x61b7 {u32 mode,u16 count,row×{u32 goodsID,
+    PM_RewardInfo,u32 cost,u32 buyLimit,u32 alreadyBuy,u8 discount}}`；
+    `0x61b8 {u32 mode,u16 n,n×u32 entityUID}`；`0x61ba {u32 mode,u32 result,
+    u16 fightCount,fightCount×PM_FightInfo,PM_RewardInfo}`；`0x61bc
+    {u32 status}`；`0x61be {u32 action,u16 n,n×ItemData}`（0 清/1 加/2 删/3
+    替换）；`0x61bf {u32 mode,PM_MazeDialogInfo{u32,u32,string,u16 n,row×
+    {u32,u32,string,u16 n2,n2×u32}}}`；`0x61c0 {u32,u32,u32,string}`；
+    `0x61c2 {u32 mode,u16 n,row×{u32 rank,u32,u32,string name,u32×5}}`；
+    `0x61c3 {u32 mode,u32,u32}`（生存 +0x88/+0x8c 任一 <1 结束）；
+    `0x61c5 {u32 mode,u16 n,row×{u16 start,u16 end,PM_RewardInfo}}`；
+    请求均先写 mode：`0x61b1/0x61b9/0x61bb` 依次为 mode+实体 UID+参数，
+    `0x61b3` 另带 `u16 paramCount + u32×n`（对话选项 id）。
+  - 配表仅 `xml/maze` 6 张：`maze_mapInfo` 210 张（15×25、themeId 1..7）、
+    `maze_theme` 7 行 CCB 天气路径、`maze_resource` 136 行资源路径、
+    `maze_eventdes` 20 行纯文案模板、`maze_landform`/`maze_landform_survival`
+    各 210×375 packed `object*1000+terrain` 静态蓝图（末有垃圾行/字节）。
+    缺层数生成/mapID 选取、怪物与 Boss 属性技能、宝箱与通关奖励、商店货架/
+    价格/限购/折扣、对话/公告内容、生存体力计步/计分、每周排行赛季与奖励表
+    （`p_maze_rank`/`p_maze_reward` 只是线序 DTO，email tid 1222 仅邮件文案）；
+    Role/repository/catalog 无任何迷宫状态。10 条保留 generated stub，无代码/
+    schema 改动（仍 v85），575/538/407-849 不变。
