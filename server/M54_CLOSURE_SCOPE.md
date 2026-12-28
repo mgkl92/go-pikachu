@@ -133,7 +133,12 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 22 已完成 `PM_DimensionSpaceManager` 次元空间 10 条取证冻结
+- **A3b 进展**：切片 23 已完成 `PM_AdvBossMananger` 挑战 Boss 7 条取证冻结
+  （`0x3f49/0x3f4e/0x3f50/0x3f52/0x3f55/0x3f57/0x3f59`，另推 `0x3f54`；入口
+  type 304/15 级可达，协议与 function_rule 304 规则可读，但无任何 Boss 轮换/
+  血量/伤害片段/碎片奖励/VIP 购买配置表，客户端 `21000112` 本地化 JSON 缺失，
+  Role 无挑战状态；7 条保留 generated stub，无代码/schema 改动，基线
+  575/538/407-849 不变，见 `M18_GROWTH.md` §4.26）。切片 22 已完成 `PM_DimensionSpaceManager` 次元空间 10 条取证冻结
   （`0x5d5d/0x5d5f/0x5d61/0x5d63/0x5d65/0x5d68/0x5d6a/0x5d6d/0x5d6f/0x5d71`，
   入口 type 851 20 级但 `createEntryDialog` 返回 0；全部配表只有
   `xml/function_rule` 851 中文规则，无难度/怪物/强化/奖励池/刷新/扫荡/
@@ -184,7 +189,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   （`0x5bcd/0x5bcf/0x5bd1/0x5bd3/0x5bd5`，schema v83 四表 + v82→v83 迁移，
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如 `PM_CampaignManager`、
-  `PM_AdvBossMananger`、`Proto_campDefense`、`Proto_maze`、`PM_TwinsManager` 等）
+  `Proto_campDefense`、`Proto_maze`、`PM_TwinsManager`、`PM_FarmerBattleManager` 等）
   按入口/结算证据重新排序；3v3 其余刷新/战斗/调序/自己战报/回放写接口仍留在
   A3b-core 待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
@@ -543,3 +548,43 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     闭环，10 条全部保留 generated stub。无代码/schema 改动（仍 v85），
     `vertical_slice` 575 / `persistence_check` 538 / `stub_report --no-log`
     407/849 不变。
+
+- `PM_AdvBossMananger` 挑战 Boss 7 条（`0x3f49 cs_exboss_get_info → 0x3f4a`、
+  `0x3f4e cs_exboss_hit → 0x3f4f`、`0x3f50 cs_exboss_buy_times → 0x3f51`、
+  `0x3f52 cs_exboss_get_reward → 0x3f53`、`0x3f55 cs_exboss_refresh →
+  0x3f56`、`0x3f57 cs_exboss_buy_cost → 0x3f58`、`0x3f59 cs_exboss_onekey →
+  0x3f5a`，另推 `0x3f54 {u16 haveTimes}`，切片 23 冻结）：
+  - 入口可达：`xml/functions` + `xml/courtmoudle` type 304“挑战”15 级
+    （`0x130`、`obj_entrance_tap.ccbi`），由 `PM_AdventureEntry::onEntryClicked` /
+    `createFunctionDialog`、`PM_LayerProvingMain::onFunctionClick`、
+    `PM_RefreshManager::functionAdventure`、`PM_FunctionManager::taskFunctionJump`、
+    `TK_SceneLoading::initDataOnFrame`、`PM_NodeEntranceIndexUnit::onResetWnd` 进入；
+    协议/线序已从 7 个 `cs_*`、7 个 `sc_*` 与 `PM_ExBossDtl`/
+    `PM_ExBossHarm`/`PM_ExBoss_TimesDtl` 恢复：`sc_exboss_get_info` 依次为
+    `PM_ExBossDtl{u16 bossID,u16 bossLevel,u8 isGetReward,u64 bossMaxHp,u64 bossHp,
+    PM_RewardInfo}` + `u16 hitCount + hitCount×(u16 hit,u64 harm)` +
+    `PM_ExBoss_TimesDtl{u16 haveTimes,u16 canBuyTimes,u32 nextRefSec,u8 usedFreeRef}`
+    + `u16 nowHit,u16 maxHit,u64 oneHit`；`sc_exboss_buy_cost` 线序为
+    `{u16 buyTimesCost,u16 refreshCost,u16 timeRecoverySeconds,u16 freeRefreshCost}`
+    （与 `protocol.yaml` 名称顺序不同）；`sc_hit` 仅 `u8 status`；
+    `sc_buy_times` 为 `u8 status`（1 后接完整 TimesDtl）；`sc_get_reward` 为
+    `u8 status,u16 rewardCount+rewardCount×PM_RewardInfo,u16 infoCount+
+    infoCount×完整 get_info`；`sc_refresh` 为 `u8 status`（1 后接 `u16 count+
+    count×完整 get_info`）；`sc_onekey` 的 `0x3f5a` 客户端未注册/未处理。
+  - 规则可读但无本地配表：`function_rule` 304 说明免费 30 次/日、每 10 分钟
+    恢复 1 次、每日 24 点重置次数与 Boss（满血 1 级）、击杀后开箱领奖并刷下一
+    级/最高级循环下一只、VIP 可买次数、VIP9 一键挑战、手动刷新重置等级与血量
+    且每日首次免费、奖励为键石碎片/Mega 石碎片/精灵碎片；但
+    `PM_AdvBossMananger` ctor 无 `initTemplete`/XML 加载、layer 无 XML 读取、全
+    `decoded_xb/xml` 无 exboss/advboss 配表。缺失 Boss 轮换池/ID/等级上限、HP
+    与重置曲线、hit/harm/oneHit 片段及暴击/连击生成规则、Boss→碎片物品/数量
+    映射（仅 16001..16024 通用钥石碎片与 `ger_handbook_source` 文本，无精灵映射）、
+    VIP 买次数上限/价格/恢复/免费刷新表（`vip_content` 只有 3..6 次及 VIP9 一键
+    挑战描述，`21000112` 本地化 JSON 不在 decoded_xb）与一键挑战结算规则。
+  - 状态缺口：Role/repository/catalog 无 bossID/bossLevel/isGetReward/hp/maxHp/
+    reward、hit 列表/nowHit/maxHit/oneHit、haveTimes/canBuyTimes/nextRefSec/
+    usedFreeRef、免费刷新/购买成本/恢复秒、每日 24 点重置与领奖状态；7 条均为
+    服务端下发数据，无法在不编造 Boss/伤害/碎片奖励/VIP 经济的前提下形成真实
+    扣费/发奖闭环。7 条全部保留 generated stub，不写空 handler；无代码/schema
+    改动（仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
+    `stub_report --no-log` 407/849 不变。

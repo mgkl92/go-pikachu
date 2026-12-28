@@ -1541,6 +1541,76 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   改动（仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
   `stub_report --no-log` 407/849 不变。
 
+## 4.26 挑战 Boss 冻结（M54 A3 切片 23）
+
+- 范围：`PM_AdvBossMananger` 7 条（`0x3f49 cs_exboss_get_info → 0x3f4a`、
+  `0x3f4e cs_exboss_hit → 0x3f4f`、`0x3f50 cs_exboss_buy_times → 0x3f51`、
+  `0x3f52 cs_exboss_get_reward → 0x3f53`、`0x3f55 cs_exboss_refresh →
+  0x3f56`、`0x3f57 cs_exboss_buy_cost → 0x3f58`、`0x3f59 cs_exboss_onekey →
+  0x3f5a`，另推 `0x3f54 {u16 haveTimes}`），入口 `xml/functions` +
+  `xml/courtmoudle` type 304“挑战”15 级（`0x130`、`obj_entrance_tap.ccbi`），
+  由 `PM_AdventureEntry::onEntryClicked` / `createFunctionDialog`、
+  `PM_LayerProvingMain::onFunctionClick`、`PM_RefreshManager::functionAdventure`、
+  `PM_FunctionManager::taskFunctionJump`、`TK_SceneLoading::initDataOnFrame`、
+  `PM_NodeEntranceIndexUnit::onResetWnd` 进入（`checkWarning` 消费
+  `getTimesDtl` 红点）。
+- 客户端协议/状态取证：
+  - 请求均无参。`sc_exboss_get_info` 读
+    `PM_ExBossDtl {u16 bossID,u16 bossLevel,u8 isGetReward,u64 bossMaxHp,
+    u64 bossHp, PM_RewardInfo}` + `u16 hitCount + hitCount×PM_ExBossHarm
+    {u16 hit,u64 harm}` + `PM_ExBoss_TimesDtl {u16 haveTimes,u16 canBuyTimes,
+    u32 nextRefSec,u8 usedFreeRef}` + `u16 nowHit,u16 maxHit,u64 oneHit`；
+    `cs_exboss_get_info` 先发 `cs_exboss_buy_cost`。
+  - `sc_exboss_buy_cost` 线序是
+    `{u16 buyTimesCost,u16 refreshCost,u16 timeRecoverySeconds,
+    u16 freeRefreshCost}`（第 3 个读入 `+0x46`、第 4 个读入 `+0x44`，
+    与 `protocol.yaml` 字段名顺序不同）。
+  - `sc_exboss_hit` 仅读 `u8 status`；客户端在 `onAttackClick` 发 hit 后从
+    `arrayHit` 取队首播放 `oneHitShow`：`hit&0x8000` 暴击、
+    `(hit>>10)&0x1f` 连击数、`harm` 扣本地 Boss HP、`oneHit` 用于飘字/展示，
+    移除队首并本地扣 `haveTimes`；`0x3f54` 推送覆盖 `haveTimes`。
+  - `sc_exboss_buy_times` 读 `u8 status`，status==1 后接完整
+    `PM_ExBoss_TimesDtl`。
+  - `sc_exboss_get_reward` 读 `u8 status,u16 rewardCount +
+    rewardCount×PM_RewardInfo`，随后 `u16 infoCount + infoCount×完整
+    sc_exboss_get_info` 体（`protocol.yaml` 浅层只列出 `UINT8,UINT16,
+    UINT16`）。
+  - `sc_exboss_refresh` 读 `u8 status`，status==1 后 `u16 count +
+    count×完整 sc_exboss_get_info` 体。
+  - `sc_exboss_onekey` 对应 `0x3f5a` 仅 `u8 status`，但管理器/界面都未注册
+    `0x3f5a`（`onServerMsgRecv` 无分支、ctor register 列表无此项）；客户端
+    在 VIP≥9 且 `haveTimes>0` 时本地循环 `oneHitShow` 直到 Boss 死亡/次数耗尽/
+    数组为空，再发 `cs_exboss_onekey`。
+- 规则/客户端硬编码：`xml/function_rule` functionType=304 给出免费 30 次/天、
+  每 10 分钟恢复 1 次、每日 24 点重置次数与 Boss（满血 1 级）、击杀 Boss
+  领宝箱后刷下一级/最高级后循环下一只、VIP 可买次数、VIP9 一键挑战、手动刷新
+  重置等级与血量且每日首次免费、奖励为精灵对应键石碎片/Mega 石碎片/精灵碎片。
+  客户端默认最大次数 40（`PM_LayerAdvBossMain` ctor），随后从本地化 JSON
+  `21000112` 按 `(vip + svip%100)` 覆盖；`onAddClick` 以 `haveTimes < 0x28`
+  为上限并比较 `getGold+getGoldBoune >= getBuyTimesCost`；`onBuyClick` 硬编码
+  刷新门槛 `gold+goldBoune >= 200`；`onOneKeyResearchClick` 要求 VIP≥9。
+  `xml/vip_content` 只有“每日可购买 3..6 次挑战”及 VIP9 一键挑战描述，且
+  `21000112` 本地化 JSON 未包含在 `reverse/work/decoded_xb`。
+- 配表缺口：`PM_AdvBossMananger` ctor 只注册响应对象，无 `initTemplete`/XML
+  加载；`PM_LayerAdvBossMain` 亦无 XML 读取；全 `decoded_xb/xml` 无
+  exboss/advboss/tap boss 配表，`functions`/`courtmoudle` 仅入口展示字段。
+  缺失全部可机读战斗/经济数据：Boss 轮换池与顺序、Boss ID/等级/最大等级、
+  血量与回血/重置曲线、每次攻击的 hit/harm/oneHit 片段生成规则及暴击/连击
+  分布、Boss→键石/Mega 石/精灵碎片的物品映射与数量（`xml/item/item` 只有
+  16001..16024 等通用钥石碎片，`ger_handbook_source` 仅“来自【挑战】”文本
+  来源 7/31，无精灵→碎片映射）、VIP 购买次数上限与价格/恢复/免费刷新随 VIP
+  变化表、一键挑战的服务端结算规则。
+- 状态缺口：Role/repository/catalog 无 bossID/bossLevel/isGetReward/maxHp/hp/
+  reward、hit 片段数组/nowHit/maxHit/oneHit、haveTimes/canBuyTimes/nextRefSec/
+  usedFreeRef、免费刷新次数/买次数成本/恢复秒、每日 24 点重置与跨天恢复、
+  宝箱/奖励领取状态。协议里 7 条全是 `cs_exboss_*`，所有字段由服务端下发，
+  客户端没有可推导的本地业务常量；在不编造 Boss 表/伤害序列/碎片奖励与 VIP
+  经济的前提下无法形成真实扣费与发奖闭环。7 条全部保留 generated stub，
+  不写空 handler。
+- 冻结结论：登记本切片延期（`M54_CLOSURE_SCOPE.md` §6）。无代码/schema
+  改动（仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
+  `stub_report --no-log` 407/849 不变。
+
 ---
 
 ## 5. 缺口（下一刀）

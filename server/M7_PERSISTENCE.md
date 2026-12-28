@@ -304,6 +304,10 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > type 851/20 级但 `createEntryDialog` 返回 0，无任何本地 XML 配表、仅中文规则，
 > 缺难度/怪物/能量强化/奖励池/扫荡/刷新/排行榜数据且 Role 无次元空间状态），
 > 无代码/schema 改动、无新增持久化 phase，仍 **schema v85 / 538 条断言**。
+> M54 A3 切片 23 完成 `PM_AdvBossMananger` 挑战 Boss 7 条取证冻结（入口 type
+> 304/15 级可达，协议线序与规则可读但无任何 Boss/伤害/碎片奖励/VIP 购买配置
+> 表，Role 无血量/次数/刷新/领奖状态），无代码/schema 改动、无新增持久化 phase，
+> 仍 **schema v85 / 538 条断言**。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |
