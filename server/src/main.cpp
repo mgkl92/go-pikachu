@@ -8246,6 +8246,77 @@ int SelfTest() {
   const auto decoded_xb = pkq::DecodeXb(std::vector<uint8_t>{0x62, 0x52, 0x26, 0x77});
   expect(decoded_xb.size() == 4 && decoded_xb[0] == '<', "xb decode nibble swap + xor");
 
+  // M46k: armor/magic resist flat mitigation (typed damage only).
+  {
+    pkq::StatsResolver resolver;
+    auto fresh_target = [](uint32_t armor, uint32_t resist) {
+      pkq::BattleActor target;
+      target.max_hp = 10000;
+      target.hp = 10000;
+      target.attack = 100;
+      target.speed = 100;
+      target.slot = 1;
+      target.camp = 0;
+      if (armor != 0 || resist != 0) {
+        pkq::BattleBuff buff;
+        buff.buff_id = 91001;
+        buff.is_permanent = true;
+        buff.armor_flat = static_cast<int32_t>(armor);
+        buff.magic_resist_flat = static_cast<int32_t>(resist);
+        target.buffs.push_back(buff);
+      }
+      return target;
+    };
+    pkq::BattleActor armored = fresh_target(300, 150);
+    const auto phys = resolver.ApplyDamage(armored, 1000, false, 6);
+    const auto magic = resolver.ApplyDamage(armored, 1000, false, 3);
+    const auto special = resolver.ApplyDamage(armored, 1000, false, 0);
+    const auto ignored = resolver.ApplyDamage(armored, 1000, true, 6);
+    pkq::BattleActor floored = fresh_target(300, 0);
+    const auto floor_hit = resolver.ApplyDamage(floored, 100, false, 6);
+    expect(phys.hp_loss == 700 && magic.hp_loss == 850 &&
+               special.hp_loss == 1000 && ignored.hp_loss == 1000 &&
+               floor_hit.hp_loss == 1,
+           "armor/magic_resist subtract from typed hits, ignore special/ignore-mitigation and floor at 1");
+
+    pkq::SkillCatalog skill_catalog;
+    const pkq::SkillDef* skill_12011 = skill_catalog.Find(12011);
+    pkq::BattleTeam player;
+    player.camp = 0;
+    pkq::BattleActor caster;
+    caster.max_hp = 10000;
+    caster.hp = 10000;
+    caster.attack = 1000;
+    caster.speed = 1000;
+    caster.slot = 1;
+    caster.camp = 0;
+    player.Add(caster);
+    pkq::BattleTeam enemy;
+    enemy.camp = 1;
+    enemy.Add(fresh_target(0, 200));
+    std::mt19937_64 rng(91002);
+    const pkq::SkillCastResult cast =
+        skill_12011 == nullptr
+            ? pkq::SkillCastResult{}
+            : pkq::CastSkill(*skill_12011, player.members[0], player, enemy,
+                             rng, 1, nullptr);
+    expect(skill_12011 != nullptr && cast.total_damage == 800,
+           "active magic skill damage consumes defender magic_resist");
+
+    pkq::BattleTeam combo_team;
+    combo_team.camp = 0;
+    pkq::BattleActor hero = fresh_target(0, 0);
+    hero.medal_combination_ids = {3};
+    combo_team.Add(hero);
+    pkq::ApplyMedalCombinations(skill_catalog, combo_team);
+    const pkq::BattleStats combo_stats =
+        resolver.Resolve(combo_team.members[0]);
+    const auto combo_hit =
+        resolver.ApplyDamage(combo_team.members[0], 2500, false, 6);
+    expect(combo_stats.armor == 1000 && combo_hit.hp_loss == 1500,
+           "formation 3 armor +1000 now mitigates physical damage");
+  }
+
   // --- HTTP front end, contract measured from the shipped client ------------
   const std::string login_request =
       "GET /&devid=pkqtest001&version=9.7.1&qdevid=abc HTTP/1.1\r\n"

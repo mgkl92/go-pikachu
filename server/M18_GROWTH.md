@@ -3588,6 +3588,29 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   `cs_mirage_standup 0x4DC1` 入幻影队伍再 mirror=1 穿戴、未入队/普通精灵
   mirror=1 均拒绝，断言数保持 539 PASS。
 
+
+## 4.46 M46k：护甲/法抗减伤与组合 3 实际生效
+
+`BattleStats::armor` / `magic_resist` 此前只被 `StatsResolver::Resolve` 汇总
+并在自测里断言数值，实际伤害路径未消费（`DamageFromRoll` 只扣
+`defender_max_hp/40` 与穿透），导致灵能阵 3「龟从甲意」全体护甲 +1000 无效果、
+`awakeSkill`/天赋/奖章技能提供的护甲、法抗加值同样只显示不生效。
+
+- `StatsResolver::ApplyDamage` 新增 `uint8_t damage_type = 0` 参数；
+  在 `ignore_mitigation=false` 且 `damage_taken_percent` 结算后，按
+  `SkillDef::damage_type` 扣除防御方 flat 减伤：`5..8` 物理扣 `stats.armor`，
+  `1..4` 法术扣 `stats.magic_resist`，`0` 特殊伤害不扣；扣除后保底 1 点。
+  `ignore_mitigation=true`（无视无敌/秒杀等）保持整段穿透。
+- 调用点传入真实 `damage_type`：`CastSkill` 直接伤害与闪避代伤、`basic_attack`
+  直接伤害与闪避代伤、决斗 `perform_hit`（伤害类型来自 `ResolveAttackDamageType` /
+  `skill.damage_type`）；DoT/链接/反射/标记等默认 0 不受影响。
+- 组合验证：`ApplyMedalCombinations` 组合 3 现在通过同一 `ApplyDamage` 把
+  +1000 护甲转成实际物理减伤（1000 攻击打 1500 物理伤害 hp_loss=500），
+  组合 1 破甲仍只作用基础 `max_hp/40` 减免，1/2/4/5/6/7 行为既有自测锁定。
+- 自测新增：typed 物理/法术/特殊/无视减免/保底 1；`CastSkill` 12011（法术
+  type 3，1000 伤害）对 200 法抗目标输出 800；组合 3 打 2500 物理伤害
+  扣 1000 护甲剩 1500。无协议/schema 改动（仍 v86）。
+
 ---
 
 ## 5. 缺口（下一刀）

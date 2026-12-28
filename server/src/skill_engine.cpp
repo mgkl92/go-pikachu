@@ -1207,7 +1207,8 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
                            static_cast<uint64_t>(redirect.multiplier_bp) /
                            10000));
                 const StatsResolver::DamageResult redirected =
-                    resolver.ApplyDamage(*redirect.recipient, redirected_raw);
+                    resolver.ApplyDamage(*redirect.recipient, redirected_raw,
+                                         false, skill.damage_type);
                 if (redirected.hp_loss > 0 ||
                     redirected.shield_absorbed > 0) {
                   result.total_damage += redirected.hp_loss;
@@ -1248,7 +1249,7 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
             const uint64_t crushed =
                 ApplyTrainerCrushDamage(caster, hit_damage, rng);
             const StatsResolver::DamageResult applied = resolver.ApplyDamage(
-                *target, crushed, ignore_invulnerability);
+                *target, crushed, ignore_invulnerability, skill.damage_type);
             if (applied.hp_loss == 0 && applied.shield_absorbed == 0) {
               // A fully mitigated / invulnerable hit still counts as a cast so
               // the scheduler does not fall back to a second basic attack.

@@ -3008,3 +3008,16 @@ mirage 主阵容（`refreshMirMedalInfo`）只列 `kind==1` alpha；
 `kind==1`；普通精灵沿用 star 门槛并拒绝 `kind==2`，不匹配统一回 `status 2`。
 `vertical_slice.py` 577 PASS、`persistence_check.py` 539 PASS、`--self-test` 与
 ctest 通过；schema 仍 v86，无 stub 变化。
+
+
+### 8.38 M46k：护甲/法抗减伤（替换 §8.25 的“未消费护甲/法抗”口径）
+
+§8.25 记录 `DamageFromRoll` 只消费 `armor_break`/`magic_pen` 且未引入护甲/法抗
+公式；本轮补上 `StatsResolver::ApplyDamage(target, raw, ignore_mitigation,
+damage_type)` 的 flat 减伤：伤害类型 5..8 物理扣 `stats.armor`，1..4 法术扣
+`stats.magic_resist`，0 特殊不扣，`ignore_mitigation` 整段穿透，扣除后保底 1。
+`CastSkill` 直接/闪避代伤、`basic_attack` 直接/闪避代伤、决斗 `perform_hit`
+均传入真实伤害类型；DoT/链接/反射/标记保持默认 0。组合 3「龟从甲意」全体
+护甲 +1000 由无效改为实际生效（自测 2500 物理伤害减到 1500）。
+`vertical_slice.py` 577 PASS、`persistence_check.py` 539 PASS、`--self-test`、
+ctest 全绿，schema 仍 v86。

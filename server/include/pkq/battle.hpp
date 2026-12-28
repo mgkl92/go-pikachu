@@ -241,8 +241,12 @@ class StatsResolver {
   static uint64_t ScaleByPercent(uint64_t base, int32_t percent);
   // Applies the target's damage-taken modifiers, consumes shield charges, and
   // removes the target's HP. Returns the HP loss and absorbed damage.
+  // `damage_type` follows SkillDef::damage_type (1..4 magic, 5..8 physical,
+  // 0 special): typed hits subtract the defender's resolved magic_resist or
+  // armor from the post-% damage, flooring at 1 when mitigation applies.
   DamageResult ApplyDamage(BattleActor& target, uint64_t raw,
-                           bool ignore_mitigation = false) const;
+                           bool ignore_mitigation = false,
+                           uint8_t damage_type = 0) const;
 };
 
 // Ordered 6v6 roster. Add() fills a missing uid/slot deterministically so a

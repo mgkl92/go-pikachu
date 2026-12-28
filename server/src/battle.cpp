@@ -371,13 +371,27 @@ BattleStats StatsResolver::Resolve(const BattleActor& actor) const {
 }
 
 StatsResolver::DamageResult StatsResolver::ApplyDamage(
-    BattleActor& target, uint64_t raw, bool ignore_mitigation) const {
+    BattleActor& target, uint64_t raw, bool ignore_mitigation,
+    uint8_t damage_type) const {
   DamageResult result;
   if (raw == 0) return result;
   if (target.repair_left > 0) return result;  // 秽土 repair state ignores damage
   const BattleStats stats = Resolve(target);
   uint64_t remaining =
       ignore_mitigation ? raw : ScaleByPercent(raw, stats.damage_taken_percent);
+  if (!ignore_mitigation && remaining > 0) {
+    uint64_t flat_mitigation = 0;
+    if (damage_type >= 5 && damage_type <= 8) {
+      flat_mitigation = stats.armor;
+    } else if (damage_type >= 1 && damage_type <= 4) {
+      flat_mitigation = stats.magic_resist;
+    }
+    if (flat_mitigation > 0) {
+      remaining = remaining > flat_mitigation
+                      ? remaining - flat_mitigation
+                      : 1;
+    }
+  }
   if (!ignore_mitigation && remaining > 0 && target.chakra_max > 0 &&
       target.chakra_cost_damaged > 0 && target.chakra_mitigation_bp > 0 &&
       target.chakra >= target.chakra_cost_damaged) {
@@ -1907,7 +1921,8 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                    static_cast<uint64_t>(dodge_redirect.multiplier_bp) /
                    10000));
         const StatsResolver::DamageResult redirected =
-            resolver.ApplyDamage(*dodge_redirect.recipient, redirected_raw);
+            resolver.ApplyDamage(*dodge_redirect.recipient, redirected_raw,
+                                 false, damage_type);
         if (redirected.hp_loss > 0 || redirected.shield_absorbed > 0) {
           BattleLogEntry redirect_log;
           redirect_log.round = round;
@@ -1983,7 +1998,8 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       defender.revive_blocked = true;
     }
     const StatsResolver::DamageResult applied =
-        resolver.ApplyDamage(defender, raw_damage, ignore_invulnerability);
+        resolver.ApplyDamage(defender, raw_damage, ignore_invulnerability,
+                             damage_type);
     if ((applied.hp_loss > 0 || applied.shield_absorbed > 0) &&
         defender.hp > 0) {
       ApplyTrainerControlCleanse(defender, rng);
@@ -3717,8 +3733,8 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           (atk.action_ignore_invulnerability && def.is_divine);
       const StatsResolver::DamageResult applied =
           ignore_invulnerability
-              ? resolver.ApplyDamage(def, hit_raw, true)
-              : resolver.ApplyDamage(def, raw);
+              ? resolver.ApplyDamage(def, hit_raw, true, damage_type)
+              : resolver.ApplyDamage(def, raw, false, damage_type);
       if (applied.revived && def.hp > 0) {
         def.duel_last_stand_used = false;
         def.duel_guard_hits = 0;

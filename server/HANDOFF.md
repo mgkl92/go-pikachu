@@ -634,6 +634,10 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   `status 2`。`vertical_slice` 577 / `persistence_check` 539，schema 仍 v86。
 **已知不可达/阻塞（不再反复消耗，除非有新入口证据）**：
 
+- M46k 护甲/法抗减伤（§8.38，`M18_GROWTH.md` §4.46）：`StatsResolver::ApplyDamage`
+  新增 `damage_type` 参数，物理 5..8 扣 `armor`、法术 1..4 扣 `magic_resist`
+  （保底 1，`ignore_mitigation` 穿透），`CastSkill`/普攻/决斗均传入真实类型；
+  组合 3 全体护甲 +1000 实际生效。
 - A2 `Proto_soulEquip` 融合/洗练/重铸/萃取链 7 条（`0x60E1/0x60E3/0x60E5/0x60E7/
   0x60E9/0x60EB/0x60EF`）：客户端训练师装备 tab 8..11 入口可达，但 396 张解码
   xml 仅有 `xml/soulequip_book` 类型→词条书白名单，无词条数值/随机池/产物/
