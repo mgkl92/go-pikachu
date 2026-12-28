@@ -369,6 +369,12 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > 积分与奖励/怪物阵容/次数与步数状态，入口 type 829/0x33d 55 级可达但
 > `challenge_level` stub 回 0 阻断进图），无代码/schema 改动、无新增持久化 phase，
 > 仍 **schema v85 / 538 条断言**。
+> M54 A3 切片 36 完成 `PM_PuzzleManager` 宝可梦消消乐 11 条请求取证冻结
+> （仅 `xml/elimination/chapter` 20 行关卡名/等级/图片与 `block` 14 行方块
+> 展示/音效，缺盘面生成/权重/积分与奖励/守卫阵容/次数与能量价格/排行奖励，
+> 入口 type 844/0x34c 65 级可达但 info state=0 阻断进图、info+5/rank+2 非连续
+> 应答未登记），无代码/schema 改动、无新增持久化 phase，仍 **schema v85 /
+> 538 条断言**。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

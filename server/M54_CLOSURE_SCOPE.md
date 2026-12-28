@@ -133,7 +133,18 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 35 已完成 `PM_PracticelandManager` 修行之地 8 条请求 + 推送
+- **A3b 进展**：切片 36 已完成 `PM_PuzzleManager` 宝可梦消消乐 11 条请求
+  取证冻结（请求 `0x59d9 info/0x59df fight_dungeon/0x59e1 enter_dungeon/
+  0x59e3 buy_count/0x59e5 buy_step/0x59e7 cube_move/0x59e9 cube_fight/
+  0x59eb check/0x59ed rank/0x59f0 stop_game/0x59f4 cube_reward`，应答
+  `0x59de/0x59e0/0x59e2/0x59e4/0x59e6/0x59e8/0x59ea/0x59ec/0x59ef/0x59f1/
+  0x59f5`，其中 info+5 与 rank+2 两组非连续应答未登记；入口 type 844/0x34c
+  65 级可达；配表仅 `xml/elimination/chapter` 20 行关卡名/等级/图片与
+  `block` 14 行方块展示/音效，缺盘面生成/权重/积分与奖励数值/守卫阵容/次数与
+  能量价格/排行奖励，服务端 11 条全为 generated stub（`9914–10054` 注册
+  `18331–18341`）且 info state=0 阻断进图，11 条保留 generated stub，移入 §6，
+  无代码/schema 改动，基线 575/538/407-849 不变，见 `M18_GROWTH.md` §4.39），
+  叠加此前切片 35 已完成 `PM_PracticelandManager` 修行之地 8 条请求 + 推送
   `0x56bc sc_role_update_practice_score` 取证冻结（请求 `0x56b9 info/0x56bd buy/
   0x56bf challenge_level/0x56c2 mapinfo/0x56c4 step_buy/0x56c6 move/0x56c8 fight/
   0x56ca exit`，应答 `0x56ba/0x56be/0x56c0/0x56c3/0x56c5/0x56c7/0x56c9/0x56cb`
@@ -335,7 +346,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   （`0x5bcd/0x5bcf/0x5bd1/0x5bd3/0x5bd5`，schema v83 四表 + v82→v83 迁移，
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
-  `PM_PuzzleManager` 等）
+  `PM_ThemeBossManager` 等）
   按入口/结算证据重新排序；3v3 其余刷新/战斗/调序/自己战报/回放写接口仍留在
   A3b-core 待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
@@ -1410,3 +1421,94 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     61000 配置，但玩法本体数值/棋盘/战斗配表全部缺失且 `challenge_level` stub
     阻断进图，单玩家无法用真实数据闭环；8 条保留 generated stub，无代码/schema
     改动（仍 v85），575/538/407-849 不变。
+
+- `PM_PuzzleManager` 宝可梦消消乐 11 条（请求 `0x59d9 info→0x59de`、
+  `0x59df fight_dungeon→0x59e0`、`0x59e1 enter_dungeon→0x59e2`、
+  `0x59e3 buy_count→0x59e4`、`0x59e5 buy_step→0x59e6`、
+  `0x59e7 cube_move→0x59e8`、`0x59e9 cube_fight→0x59ea`、
+  `0x59eb check→0x59ec sc_puzzle_update`、`0x59ed rank→0x59ef`、
+  `0x59f0 stop_game→0x59f1`、`0x59f4 cube_reward→0x59f5`；切片 36 冻结）：
+  - 入口：`xml/functions:133` type=844（0x34c，65 级、VIP1）激活
+    `ccbfiles/gui_guide_elimination`，`xml/courtmoudle:26` 主城
+    `obj_entrance_elimination.ccbi` unlocklv=65，`xml/function_rule:226`
+    14 条中文规则；`PM_FunctionManager::taskFunctionJump` 0x34c 与
+    `PM_LayerProvingMain::onFunctionClick` 置 autoJump=1 并发
+    `cs_puzzle_info`，`TK_SceneLoading::initDataOnFrame` 启动即建 manager
+    并发 info；`sc_puzzle_info` 的 `state`（1 地图 / 2 关卡内）驱动
+    `showFunction` 创建 `PM_LayerPuzzleMap` / `PM_LayerPuzzleDungeon`。
+  - 线序（`frame.hpp::ResponseCommandFor` 缺 `0x59d9→0x59de` +5 与
+    `0x59ed→0x59ef` +2 两组非连续映射，其余 9 组 request+1；
+    `protocol.yaml` 6863–6958 只记平面字段，漏嵌套循环/`readDungeon`/
+    `sc_puzzle_update`/`PM_RewardInfo`/尾随 `sc_fight_request`，`check`/
+    `cube_reward`/`fight_dungeon` response_fields 为空）：
+    `info` 回 `{u8 state,u16 dungeonCount,dungeonCount×{u16 chapterId,
+    u32 field1,u32 field2,u8 rankIcon},u8 freeCount,u16 buyCountCost,
+    u8 canBuyCount,readDungeon}`，`readDungeon={u16 chapterId,u32 score,
+    u8 energy,u16 energyBuyCost,u8 canBuyEnergy,u16 blockCount,
+    blockCount×{u8 x,u8 y,u16 blockId},u16 scoreCount,scoreCount×{u16
+    blockId,u16 count}}`；`fight_dungeon` 请求 u16 回 `{u8 status[,
+    sc_fight_request,[胜利时 1×{u16 chapterId,u32,u32,u8 rankIcon}]]}`
+    （战斗类型 0x1a，胜利进度入关卡列表并刷新）；`enter_dungeon` 请求 u16
+    回 `{u8 status[,readDungeon]}`（status=0 置 state=2）；`buy_count` 回
+    `{u8 status[,u8 freeCount,u16 buyCountCost,u8 canBuyCount]}`；
+    `buy_step` 回 `{u8 status[,u8 energy,u16 energyBuyCost,u8 canBuyEnergy]}`；
+    `cube_move` 请求 4×s8 回 `{u8 status[,u8 x1,y1,x2,y2]}`；
+    `cube_fight` 请求 2×s8 回 `{u8 status[,u8,u8,sc_fight_request]}`；
+    `check` 请求空回 0x59ec `sc_puzzle_update={u16 delCount,delCount×{u8 x,
+    u8 y,u16 blockId},u16 mergeCount,×,u16 addCount,×,u16 specialCount,
+    specialCount×{u8 specialType,u8 x,u8 y,u16 blockId},u32 score,
+    PM_RewardInfo}`；`rank` 请求 u16 回 `{u16（丢弃）,u16 count,
+    count×{u16 rank,u32 field1,string name,u32 icon,u8 sex,u32 score,
+    u32 serverId,u8 vip,u8 flag,u16 level}}`；`stop_game` 回
+    `{u8 status[,u16 scoreCount,scoreCount×{u16 blockId,u16 count},
+    u32 score,PM_RewardInfo reward1,PM_RewardInfo reward2,
+    u8 newRecordFlag]}`（1/2 显示全榜/个人新纪录）；`cube_reward` 回单个
+    `PM_RewardInfo`；`PM_RewardInfo` 为 5×u32 + 道具行数组 + 精灵行数组。
+  - 客户端状态机：`PM_PuzzleManager::initConfig` 只加载
+    `xml/elimination/chapter`（0x29）与 `block`（0x2a）；
+    `getDungeonState` 按 `chapter_openLevel` 与角色等级判显示态（负=等级
+    不足并显示 `-state` 要求，0=需打守卫，正=已通关可进）；地图
+    `PM_LayerPuzzleMap`（`gui_main_elimination.ccbi`）列 20 关、
+    `onEnterClick` 按状态发 `fight_dungeon` 或 `enter_dungeon`，免费次数为 0
+    且 `canBuyCount` 非 0 时弹 `gui_elimination_buychance` 确认
+    `buy_count`；关卡层 `PM_LayerPuzzleDungeon`
+    （`gui_chapter_elimination.ccbi`）把棋盘按容器 7 等分，应用
+    `sc_puzzle_update` 的 DEL/MERGE/ADD/SPECIAL 动画并维护 pending 计数，
+    init/交换/战斗后自动 `check` 发 `cs_puzzle_check`；相邻交换先本地检查
+    3 连再发 `cube_move`+`check`，能量为 0 走 `showBuy`（`gui_elimination_
+    buyenergy` 确认 `cs_puzzle_buy_step` 或 `cs_puzzle_stop_game`）；点击
+    非宝箱方块发 `cube_fight` 进类型 0x1a 战斗；`onRankClick` 发
+    `rank(chapterId)` 打开 `gui_elimination_chapter_rank`，`onRewardClick`
+    发 `cube_reward` 打开 `gui_elimination_view_reward`；`stop_game` 后
+    `openStopBox`/`showGameReward` 弹 `gui_elimination_over` 与
+    `gui_elimination_reward`，`jump` 置 autoJump=1 重发 info 跳过地图；
+    `calcScore` 用 `PM_PuzzleScore` 按 score 分组汇总 0/100/..500 档。
+  - 本地配表：`xml/elimination/chapter` 3 行表头 TSV + 20 行
+    `chapter_id 1..20 / zone_name / chapter_name / chapter_openLevel
+    (65..255 step10) / chapter_img / chapter_imgLocked / chapter_guardImg /
+    chapter_guardImgLocked`（仅名称与 banner/守卫图片路径）；
+    `xml/elimination/block` 3 行表头 TSV + 14 行
+    `block_id/name/img/bottom/sound/effect`（1 宝箱、101..108 八种 1 级、
+    201/301/401/501/601 为 2..6 级通用方块，仅展示与音效/特效编号）；
+    `xml/function_rule:226` 844 只有中文规则（每日 1 次免费+钻石购买、
+    20 关先击败守卫且守卫战无消耗无收益、顺序解锁、默认 30 能量每移动 -1、
+    能量可钻石买 1 次、3+同类横竖消除合成高级、点击消除单块、靠后关卡方块
+    类型更少、高级方块积分/奖励更高、清盘与积分换算奖励入背包、非最低级
+    5+ 大型特殊消除、宝箱落底自动消除且不可战斗）。全库无棋盘生成/初始盘面/
+    掉率权重/积分公式/方块与关卡奖励/守卫阵容/次数与能量价格/排行重置数值
+    表；`item/item` 20107..20130 为喂食方块，43024 只是「消除达人」道具
+    文案，无关本玩法。
+  - 服务端现状与冻结结论：`generated_handlers.cpp` 9914–10054 共 11 条全为
+    generated stub（注册 18331–18341）：`buy_count/buy_step` 写 4 个 0；
+    `check` 无体（无 0x59ec）；`cube_fight` 只写 status=0（缺 2 字节与
+    `sc_fight_request`）；`cube_move` 写 5 个 0；`cube_reward` 无体；
+    `enter_dungeon` 只写 status=0（缺 `readDungeon`）；`fight_dungeon` 无体；
+    `info` 写 9 个标量 0（缺循环/`readDungeon`，且 state=0 阻断 `showFunction`）；
+    `rank` 写扁平 12 字段；`stop_game` 写 6 个标量 0（缺两段 `PM_RewardInfo`
+    与 score/scoreCount）。`Role`/`Catalog`/`repository`/`world.cpp` 与
+    schema v85 无 puzzle 字段/盘面/次数/能量/进度/排行状态，
+    `frame.hpp`/`main.cpp`/`vertical_slice`/`persistence_check` 零命中；
+    玩法由服务端生成盘面并校验移动/消除/合成/特殊块、持有次数与能量、守卫
+    战与关卡解锁、积分与奖励结算及全服排行，关键配表和全部状态缺失且多条
+    应答不成帧，单玩家无闭环；11 条保留 generated stub，无代码/schema 改动
+    （仍 v85），575/538/407-849 不变。
