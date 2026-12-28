@@ -312,6 +312,10 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > 战斗相关 UI 为空实现、关键写命令无调用点，配表缺 Boss/章节 coin exp 与
 > 挂机/quick/elixir/raid/rank 数值，Role 无战役状态），无代码/schema 改动、
 > 无新增持久化 phase，仍 **schema v85 / 538 条断言**。
+> M54 A3 切片 25 完成 `Proto_campDefense` 保卫营地 9 条取证冻结（入口挂在
+> 未实现的友谊竞赛面板，缺 Boss 属性/阶段时钟/技能触发数值/奖励与营地币
+> 经济，9 条状态全部服务器驱动且依赖营地成员共享 Boss），无代码/schema 改动、
+> 无新增持久化 phase，仍 **schema v85 / 538 条断言**。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

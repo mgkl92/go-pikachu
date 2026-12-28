@@ -1716,6 +1716,96 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   改动（仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
   `stub_report --no-log` 407/849 不变。
 
+## 4.28 保卫营地冻结（M54 A3 切片 25）
+
+- 范围：`Proto_campDefense` 9 条（`0x6271 info → 0x6277`（非连续应答）、
+  `0x6278 up_fighter → 0x6279`、`0x627a down_fighter → 0x627b`、`0x627c
+  set_pos → 0x627d`、`0x6280 buff → 0x6281`、`0x6282 fight → 0x6283`、
+  `0x6285 report → 0x6286`、`0x6287 bossTrigger → 0x6289`、`0x628a buyPL →
+  0x628b`），另有 3 个 server push/update 应答 `0x627e update_fighter`、
+  `0x627f update_monster`、`0x6281 update_buff`（0x6281 同时是 buff 请求
+  应答）。
+- 入口/依赖：
+  - 不在 `xml/functions` / `xml/courtmoudle` 注册，`function_rule` 879 只有
+    规则文本；真实入口是 `PM_LayerFriendshipCompetition` 面板按钮
+    `onCampDefenseClick` -> `PM_LayerCampDefenseMain::create()`。
+  - `PM_LayerFriendshipCompetition` 由 `PM_NodeFriendshipCompetitionEntrance::
+    onServerMsgRecv` 在收到 `0x58b0 sc_friendshipCompetition_info` 且
+    `PM_FriendshipCompetitionManager::isOpen()`（服务器时间落入 `0x58b0`
+    下发的 `[+0x4c,+0x50]`）后创建；进入/刷新时 `onResetWnd` 无条件发
+    `cs_campDefense_info`，面板还依赖 `0x58b0`/`0x58d0`/`0x58e5` 等
+    FriendshipCompetition 状态与 `PM_FriendshipCampManager::getCampCoin()`
+    （营地币由 `0x58b0` 末尾 u32 推送）。本服务端
+    `PM_FriendshipCompetitionManager`（协议表 43 条）与
+    `PM_FriendshipCampManager`（36 条）无真实状态/结算，均为 generated stub，
+    `0x58b0` 不会返回，活动窗口/营地/成员/营地币无法建立。
+  - 9 条客户端调用点：`info` 由 `PM_LayerFriendshipCompetition::onResetWnd`；
+    `up_fighter`/`down_fighter`/`set_pos` 由候选/上阵精灵点击与拖拽；
+    `buff`/`report` 由按钮；`fight` 由 `onAttackMonster`（仅 state=3 且体力
+    ≥ (本地攻击次数+1)*`campDefenseFighterCost` 时对 Boss 槽位发
+    `cs_campDefense_fight(short slot)`）；`bossTrigger` 由 layer tick 在
+    state=3、距上次 5s 且 `Proto+0x50 < serverTime` 时轮询，以及阶段结束后
+    每 10s 在 state∉{0,4} 时补拉；`buyPL(count)` 由购买疲劳值弹窗
+    （参数为 `campDefenseBuyAdd`）。
+- 线序（`Proto_campDefense` 客户端实际读取）：
+  - 0x6277 info：`u8 state(1 派遣/2 准备/3 战斗/4 胜利/5 失败)、u32、
+    u32 stageEndTime、u32、u16 stamina、u32 heartPos、u32×3 heartCondition
+    {系别,星级,品阶}、u64 defense、u16 fighterCount + fighters×{u64 gerUID,
+    u16 typeID,u16 a,u16 b,u16 c,u32 d,u32 e,u8 slot(1..24),u8 dead,
+    u16 effectCount + effectCount×{u16 kind,u16 n,n×u32 ids}}、
+    u16 monsterCount + monsters×{u16 monsterID,u16 skin,u16 slot(1..6),
+    u64 hp,u64 maxHp,u32}、u16 buffCount + buffs×{u32 id,u16 a,u16 n +
+    n×u32 values}、u32 triggerReadyTime`。
+  - 0x6279/0x627b：`{u8 status,u64 gerUID}`（status 2/3/4 对应错误提示，
+    仅 1 成功；layer 只消费 status）。
+  - 0x627d：`{u8 status,u64,u8,u64,u8}`（layer 仅消费 status 2/3/4）。
+  - 0x627e/0x627f：`{u8 flag[,u16 count + rows]}`，flag=0 时 manager 增量
+    合并、Proto 不更新；flag=1 时 Proto 全量替换（两种消费者并存，线序与
+    合并语义需同时满足）；fighter 行同 0x6277 的 fighter 结构，monster 行同
+    0x6277 monster 结构。
+  - 0x6281：`{u8 flag[,u16 count + buff rows]}`，flag=0 增量合并、flag=1
+    全量替换；buff 行同 0x6277 buff 结构。
+  - 0x6282 fight 请求 `u16 bossSlot`；应答 0x6283 `{u8 status,u16,u64}`
+    （Proto 存 +0x54/+0x7a/+0x80，layer 不直接驱动动画，状态靠下一次
+    0x6277/push 刷新）。
+  - 0x6286 report：`u16 rowCount + rows×{u8 type,string name?,u16 pos,
+    u16 skillId,u64 value,u32 timestamp}`；type 1/2/3 分别显示击杀/伤害/技能
+    战报（type3 用 skillId 查 `campdefense_skill` 的 skillname/skilldesc，
+    u64 为数值、u32 为时间戳）。
+  - 0x6289 bossTrigger：`u16 rowCount + rows×{u16 slot,u16 skillId,
+    u64,u32 castTime,u16 targetCount,targetCount×u8 targetSlot}`；layer 只播
+    `castTime>进入时间` 的技能弹道/命中特效。
+  - 0x628b buyPL：请求 `u16 count`；应答 `{u8 status[,u16 newStamina]}`，
+    status=1 刷新体力文本，status=2 显示 21200242。
+- 配表：
+  - `xml/campdefense/` 6 表：`campdefense_buff`（11 行：8 系 + 阵心/同心阵/
+    终极文本）、`campdefense_classadd`（3..8 连线加成 6 行）、
+    `campdefense_classcounter`（8×8 系克制倍率）、`campdefense_effect`
+    （8 行仅 CCB/图标路径）、`campdefense_monster`（10 个 Boss 1001..1010
+    + 2 个分身 1200/1201，只有 class/name/spine/skin/desc，无 HP/攻击/防御/
+    等级）、`campdefense_skill`（10 Boss 技能 1001..1010 + 2 分身技能，
+    只有名称/描述/特效/动画，无伤害/概率/内置 CD）。`commonconfig` 有
+    `campDefenseMaxFighter=4/FighterRow=3/FighterColumn=8/FighterGroup=3/
+    FighterCost=2/BuyDefault=100/BuyCost=100/BuyAdd=1` 与特效路径。
+  - `function_rule` 879 只有中文规则（每日固定时间入侵、三阶段、每人最多
+    4 只、队长布阵、3..8 连线/纵向/克制加成、阵心/同心阵/终极、体力上限
+    100/每 60s+1/每次攻击-2/营地币补充、Boss 每 20% 血无敌撤退）；但无
+    入侵时间表/阶段切换秒数、Boss 属性/血量/分身与变身触发数值（描述中的
+    5%/10%/25%/15%/30%/5min/10min 等均为非结构化文本）、技能伤害与概率、
+    每轮 20% 阈值后的重置规则、击杀/失败奖励物品与数量（`email_system`
+    tid 1227/1228 只有文案占位符）、营地币扣费/上限与经济来源、队长权限
+    与跨成员布阵/共享 Boss 状态。
+- 缺口/冻结结论：
+  - 客户端 `Proto_campDefense` 全为服务器驱动内存态，Role/repository/
+    catalog 无任何保卫营地状态；Boss 血量/伤害/阶段/战报/技能触发/体力/
+    布阵位/营地币/奖励均需由服务端完整模拟并与营地成员共享（同一营地多人
+    共同打 Boss、队长布阵与成员派遣）。当前没有可独立自洽的单人闭环，写入
+    任何 handler 都需编造 Boss 数值、阶段时钟、共享营地状态与奖励表。
+  - 9 条全部保留 generated stub，不写空 handler；登记
+    `M54_CLOSURE_SCOPE.md` §6。无代码/schema 改动（仍 v85），
+    `vertical_slice` 575 / `persistence_check` 538 /
+    `stub_report --no-log` 407/849 不变。
+
 ---
 
 ## 5. 缺口（下一刀）

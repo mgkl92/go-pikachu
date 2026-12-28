@@ -133,7 +133,14 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 24 已完成 `PM_CampaignManager` 冒险/战役 14 条取证冻结
+- **A3b 进展**：切片 25 已完成 `Proto_campDefense` 保卫营地 9 条取证冻结
+  （`0x6271/0x6278/0x627a/0x627c/0x6280/0x6282/0x6285/0x6287/0x628a`，应答
+  `0x6277/0x6279/0x627b/0x627d/0x6281/0x6283/0x6286/0x6289/0x628b` 及 push
+  `0x627e/0x627f`；入口挂在未实现的友谊竞赛面板，依赖 `0x58b0` 活动窗口/
+  营地/营地币；缺 Boss 属性/阶段时钟/技能触发数值/奖励与营地币经济，9 条
+  状态全由服务器驱动且需营地成员共享 Boss，9 条保留 generated stub，移入
+  `M54_CLOSURE_SCOPE.md` §6，无代码/schema 改动，基线 575/538/407-849 不变，
+  见 `M18_GROWTH.md` §4.28）。切片 24 已完成 `PM_CampaignManager` 冒险/战役 14 条取证冻结
   （`0x3fad/0x3faf/0x3fb1/0x3fb3/0x3fb6/0x3fb8/0x3fba/0x3fbc/0x3fbe/0x3fc1/
   0x3fc4/0x3fc6/0x400e/0x400f`，另推 `0x3fb5`；入口 type 303 1 级可达，但
   普通战斗/扫荡/快速/章节领奖/查看章节/背包满 8 条无客户端调用点且战斗 UI
@@ -195,8 +202,8 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `M18_GROWTH.md` §4.19）。切片 15 已完成 `PM_SpecialTrainingManager` 精灵特训 5 条
   （`0x5bcd/0x5bcf/0x5bd1/0x5bd3/0x5bd5`，schema v83 四表 + v82→v83 迁移，
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
-  `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如 `Proto_campDefense`、
-  `Proto_maze`、`PM_TwinsManager`、`PM_FarmerBattleManager` 等）
+  `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如 `Proto_maze`、
+  `PM_TwinsManager`、`PM_FarmerBattleManager` 等）
   按入口/结算证据重新排序；3v3 其余刷新/战斗/调序/自己战报/回放写接口仍留在
   A3b-core 待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
@@ -633,3 +640,34 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     状态；关键写命令无客户端调用点，不编造挂机经济与跨玩家排行，14 条全部
     保留 generated stub；无代码/schema 改动（仍 v85），575/538/407-849
     不变。
+- `Proto_campDefense` 保卫营地 9 条（`0x6271/0x6278/0x627a/0x627c/0x6280/
+  0x6282/0x6285/0x6287/0x628a`，切片 25 冻结）：
+  - 无 `functions`/`courtmoudle` 入口，`function_rule` 879 仅规则文本；
+    真实入口为 `PM_LayerFriendshipCompetition::onCampDefenseClick`，而
+    FriendshipCompetition 面板需 `0x58b0 sc_friendshipCompetition_info`
+    的活动时间窗 `[+0x4c,+0x50]`、队伍/成员和 `PM_FriendshipCampManager`
+    营地币；本服务端 FriendshipCompetition(43 条)/FriendshipCamp(36 条)
+    均无真实实现（全 generated stub），`0x58b0` 不会返回，入口不可达。
+  - 线序已恢复：`0x6277` = `{u8 state,u32,u32 stageEndTime,u32,u16 stamina,
+    u32 heartPos,u32×3 heartCondition,u64 defense, fighters{u64 gerUID,
+    u16 type,u16×3,u32×2,u8 slot,u8 dead, effects{u16 kind,u16 n,n×u32}},
+    monsters{u16 id,u16 skin,u16 slot,u64 hp,u64 maxHp,u32},
+    buffs{u32 id,u16,u16 n,n×u32}, u32 triggerReadyTime}`；`0x6279/0x627b`
+    `{u8 status,u64 uid}`；`0x627d {u8 status,u64,u8,u64,u8}`；`0x627e/
+    0x627f {u8 flag[,u16 count+rows]}`（0 增量/非 0 全量替换双消费者）；
+    `0x6281 {u8 flag[,u16 count+buff rows]}`；`0x6282` 请求 u16 bossSlot、
+    `0x6283 {u8 status,u16,u64}`；`0x6286 u16 count+{u8 type,string,
+    u16,u16 skillId,u64 value,u32 time}`；`0x6289 u16 count+{u16 slot,
+    u16 skillId,u64,u32 castTime,u16 n,n×u8 targetSlot}`；`0x628b` 请求
+    u16 count、应答 `{u8 status[,u16 stamina]}`。
+  - 配表只有 6 张：`campdefense_buff/classadd/classcounter/effect/
+    monster/skill`（10 Boss+2 分身仅 class/name/spine/skin/desc，技能仅
+    文本/特效；commonconfig 仅 4/3/8/3/2/100/100/1 与特效路径）。缺
+    入侵时间表/阶段时钟、Boss HP/攻防/等级/分身与变身阈值（规则文本中的
+    %/分钟不可机读）、技能伤害/概率/CD、每 20% 血撤退后的重置规则、击杀/
+    失败奖励（email tid 1227/1228 仅占位符）、营地币扣费/上限/经济来源、
+    队长权限与跨成员共享 Boss 状态。
+  - Role/repository/catalog 无任何保卫营地状态，且核心循环为同一营地多人
+    共享 Boss、队长布阵与成员派遣，无法在不编造 Boss/奖励/共享状态的前提
+    下实现单人闭环；9 条全部保留 generated stub，无代码/schema 改动
+    （仍 v85），575/538/407-849 不变。
