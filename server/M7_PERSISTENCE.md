@@ -335,6 +335,12 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > 票数与钻石价、落物/障碍生成、积分随机与排行/称号状态均无配表与 Role
 > 状态），无代码/schema 改动、无新增持久化 phase，仍 **schema v85 /
 > 538 条断言**。
+> M54 A3 切片 30 完成 `PM_EatKingManager` 干饭王 10 条取证冻结
+> （仅 `xml/foodie_resource` 3 主题静态资源、`foodie_task` 6 条任务文案与
+> 次数、`foodie_language` 74 条气泡文案，活动时钟/VIP 免费次数/购买价格/
+> 食物分数与加倍中毒概率/任务进度/全服排行与奖励邮件均无配表与 Role
+> 状态），无代码/schema 改动、无新增持久化 phase，仍 **schema v85 /
+> 538 条断言**。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

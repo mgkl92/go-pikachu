@@ -2289,6 +2289,96 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
     与角色状态；核心玩法是客户端实时飞行碰撞，服务端需生成并校验逐行落物与结算。
   - 14 条保留 generated stub，不写空 handler；冻结登记 `M54_CLOSURE_SCOPE.md` §6。
 
+## 4.33 干饭王冻结（M54 A3 切片 30）
+
+- 结论：`PM_EatKingManager` 10 条 `cs_foodie_*` 命令仅做协议/入口/配表/客户端状态机取证后
+  冻结，全部保留 generated stub，不写空 handler；无代码/schema 改动（仍 v85），
+  `vertical_slice` 575 / `persistence_check` 538 / `stub_report --no-log` 407/849
+  不变，登记 `M54_CLOSURE_SCOPE.md` §6。
+- 10 组请求/应答（无推送命令；`0x4b0b→0x4b0d`、`0x4b12→0x4b14`、
+  `0x4b15→0x4b17` 三组应答不连续，`frame.hpp::ResponseCommandFor` 未登记、
+  generated 分派仍按 `request+1` 回包 `0x4b0c/0x4b13/0x4b16`）：
+  - `0x4b01 cs_foodie_time`（空参）`→ 0x4b02`：`{u32 beginTime,u32 endTime,
+    u8 gameID}`；`gameID` 对应 `xml/foodie_resource` 的 31/32/33 三套主题，
+    `begin/end` 供入口判定活动窗口；客户端另按本地时间 6..17 点切昼夜。
+  - `0x4b03 cs_foodie_info`（空参）`→ 0x4b04`：`{u32 gameEndTime,
+    u32 currentScore,u16 leftTimes,u32 countCost,u32 maxScore,u8 roleState,
+    u32 roleStateEndTime}`；`roleState=1` 为中毒反向操作并带结束时间，
+    `maxScore` 用于角色分数等级底色（`maxScore/5` 分段）。
+  - `0x4b05 cs_foodie_start`（空参）`→ 0x4b06`：`{u8 status[,u32 gameEndTime]}`；
+    `status=1` 成功并置结束时间、本地清零本局分数并 `leftTimes-1`，2/3 弹提示。
+  - `0x4b07 cs_foodie_eat`（空参）`→ 0x4b08`：`{u8 status[,u16 scoreDelta,
+    u8 multiplier,u32 currentScore,u8 roleState,u32 roleStateEndTime]}`；
+    `scoreDelta` 为负播放扣分、`multiplier>1` 播放加倍/加分特效，
+    `roleState/roleStateEndTime` 更新中毒状态。
+  - `0x4b09 cs_foodie_end`（空参）`→ 0x4b0a`：`{u8 status[,u32 score,
+    u32 result]}`；`status=1` 后两字段供 `PM_LayerEatKingResult` 显示总分与
+    0 失败/非 0 胜利动画。
+  - `0x4b0b cs_foodie_task`（空参）`→ 0x4b0d`（+2）：`{u16 count,
+    count×{u16 taskID,u32 progress,u8 state}}`；`state` 0 未完成/1 可领/2 已领，
+    客户端按 `indexCompare` 排序并刷新任务页。
+  - `0x4b0e cs_foodie_commit_task`（请求 `u16 taskID`）`→ 0x4b0f`：
+    `{u8 status[,u16 taskID,u16 leftTimes]}`；`protocol.yaml` 记了 3 个 u16，
+    反编译实际是 `taskID` 加匹配/未匹配分支各读一次 `leftTimes`（成功分支
+    `{status,taskID,leftTimes}`），`status=1` 置任务状态 2 并回写剩余次数。
+  - `0x4b10 cs_foodie_buy_count`（空参）`→ 0x4b11`：`{u8 status[,u32 countCost,
+    u16 leftTimes]}`；`status=1` 更新下次购买花费与剩余次数，2/3 弹提示。
+  - `0x4b12 cs_foodie_rank`（空参）`→ 0x4b14`（+2）：`{u16 count,
+    count×{u16 rank,string name,u32 serverID,u32 headID,u8 sex,u8 title,
+    u16 level,u32 score}, self{同 8 字段}}`；`count` 后先列表再追加自己一行，
+    为全服积分排行展示。
+  - `0x4b15 cs_foodie_reward`（空参）`→ 0x4b17`（+2）：`{u16 count,
+    count×{u16 id,u16 flag,PM_RewardInfo}}`；为排行奖励预览/列表，`protocol.yaml`
+    只列到 `u16,u16,u16`，漏掉 `PM_RewardInfo`。
+- 入口/可达性：`TK_SceneLoading::initDataOnFrame` 启动即 `RegisterProto` 并发送
+  `0x4b01 cs_foodie_time`；主界面小游戏浮窗 `PM_LayerPopMiniGameUnit::onResetWnd`
+  case 3 创建 `PM_EatKingEntrance`（小游戏列表来自 `0x62ee`
+  `cs_planeExplore_mini_game_show` 的 gameType=3），`onClickGoFunc` case 3 调
+  `PM_EatKingEntrance::onClick`：要求等级 ≥120（`0x78`）且 `serverTime` 落在
+  `0x4b02` 的 `beginTime < now < endTime`，通过后发 `0x4b0b cs_foodie_task` 与
+  `0x4b03 cs_foodie_info`，收到 `0x4b04` 后由 `PM_EatKingEntrance::onServerMsgRecv`
+  创建 `PM_LayerEatKingMain`。`xml/functions`/`xml/courtmoudle` 无该玩法入口条目；
+  当前服务端 `0x62ee` generated stub 回空列表、`0x4b02` 回全 0 窗口，入口不可达。
+- 客户端状态机：`PM_LayerEatKingMain` 进入时把 `gameEndTime` 与 `serverTime` 比较，
+  已过期且非 0 直接发 `cs_foodie_end`，未过期置游戏中；`onStartClick` 发
+  `cs_foodie_start`；角色移动与食物刷新在客户端本地进行，吃到食物即删本地食物并发
+  `cs_foodie_eat`，仅消费服务端回包的分差/加倍/总分/中毒状态；`tickTime` 倒计时归零
+  或 `onEndClick` 发 `cs_foodie_end`，收到 `0x4b0a` 显示结果页；`onBuyEnergyClick`
+  仅显示服务端下发的 `countCost` 并确认后发 `cs_foodie_buy_count`；任务页/排行页/
+  奖励页分别由按钮打开并各自发送 `cs_foodie_task`/`cs_foodie_rank`/`cs_foodie_reward`。
+- 本地配表（全部位于 `xml/foodie_*`，TSV 3 行表头、非 BOM、末行带尾垃圾字节）：
+  - `foodie_resource` 3 行（ID 31/32/33）：仅 `entrance/map_resource/ui_resource/
+    building1..3/result_resource/food_resource1..5/role/enemy/enemy_hit_effect1/0/
+    be_hit_delay` 展示资源（三套地图/食物/角色 spine, delay 150/150/224）；
+  - `foodie_task` 6 行（ID 1001/1011/1021/1031/1041/1051）：仅 `ID/des/rewardnum`
+    三列（充值一次 +2 次、消耗 20000 钻石/排位赛/3V3/修行之地/跨服竞技场各 +1）；
+    `initTaskConfig` 还读 `maxValue` 列但表中不存在，恒为 0；
+  - `foodie_language` 74 行（ID 1..74）：人物/建筑/AI 三类气泡文案与 `showCD`
+    7 秒、`disappearCD` 2..3 秒，纯文本资源。
+  - `xml/function_rule` 886 只有中文规则：每日免费次数随 VIP 变化（仅列
+    VIP1=3、VIP2=4、VIP5=5、VIP10=6、VIP15=8，缺 VIP0 与中间档）、每日最多买 5 次、
+    可通过活动任务获得次数；每局 5 分钟，吃食物随机加分或扣分且可能加倍、扣分不
+    加倍，可能中毒后反向操作；单局总分上限 500（超过即失败），胜利有效分计入排行、
+    失败记 0 分；排行分数 ≥60000 才可按排名领奖，活动结束后邮件发奖。
+  - `xml/email_system` tid 1241 仅有「最强干饭王排名奖励」邮件文案占位，无奖励内容；
+    `xml/item` 无干饭王购买/奖励/称号配表；`role_vip_config` 只有通用 VIP 次数，
+    不含本玩法每日免费次数映射。
+- 服务端现状与冻结原因：
+  - `generated_handlers.cpp` 10 条均 generated stub（`17868–17877` 注册）：
+    `cs_foodie_time` 回 `{0,0,0}`（无活动窗口/gameID）、`info` 7 字段全 0、
+    `start` 回 `{u8 0}`、`eat/end/task/buy_count/reward` 只回固定 0 占位、
+    `commit_task` 回 `{u8 0,u16×3}`、`rank` 回空列表加全 0 自己行；所有请求
+    状态码均为失败/空数据，客户端无法开始或结算。
+  - `Catalog`/`Role`/`repository` 无任何干饭王解析或表/列，`frame.hpp` 未登记
+    三组非连续应答；缺活动开启/结束时间与游戏主题选择、VIP 每日免费次数完整表、
+    购买次数货币/价格公式、每局 300 秒与上限 500 的失败规则、食物正负分随机区间/
+    加倍概率/中毒概率与持续时长、本局与历史最高分持久化、任务进度来源（充值/消费
+    钻石/排位/3V3/修行之地/跨服竞技场）与领取去重、全服排行/60000 门槛/赛季结算
+    与排行奖励/称号/邮件发奖状态。
+  - 10 条属于**全服排行 + 多系统任务进度 + 活动赛季结算**玩法，且关键数值与排行
+    奖表全部缺失；不写空 handler，保留 generated stub，冻结登记
+    `M54_CLOSURE_SCOPE.md` §6。
+
 ---
 
 ## 5. 缺口（下一刀）

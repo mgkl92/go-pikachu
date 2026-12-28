@@ -133,7 +133,21 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 29 已完成 `PM_CrossFogManager` 迷雾探索 14 条取证冻结
+- **A3b 进展**：切片 30 已完成 `PM_EatKingManager` 干饭王 10 条取证冻结
+  （`0x4b01 cs_foodie_time→0x4b02`、`0x4b03 cs_foodie_info→0x4b04`、
+  `0x4b05 cs_foodie_start→0x4b06`、`0x4b07 cs_foodie_eat→0x4b08`、
+  `0x4b09 cs_foodie_end→0x4b0a`、`0x4b0b cs_foodie_task→0x4b0d`、
+  `0x4b0e cs_foodie_commit_task→0x4b0f`、`0x4b10 cs_foodie_buy_count→0x4b11`、
+  `0x4b12 cs_foodie_rank→0x4b14`、`0x4b15 cs_foodie_reward→0x4b17`，无推送；
+  入口为主界面小游戏 `0x62ee` gameType=3 → `PM_EatKingEntrance`（等级 ≥120 且
+  活动窗口内）→ 发 `task/info` 打开 `PM_LayerEatKingMain`；配表仅
+  `foodie_resource` 3 主题资源 / `foodie_task` 6 条任务与次数 / `foodie_language`
+  74 条气泡文案，规则 886 只列 VIP1/2/5/10/15 免费次数与 5 分钟/500 分上限/
+  60000 排行门槛，缺活动时钟、完整 VIP 与购买价格、食物正负分/加倍/中毒概率、
+  任务进度来源与全服排行奖励/邮件发奖状态；服务端 10 条 stub 只回全 0 或空表，
+  3 组非连续应答未登记且 Role/Catalog/repository 无状态，10 条保留 generated stub，
+  移入 `M54_CLOSURE_SCOPE.md` §6，无代码/schema 改动，基线 575/538/407-849
+  不变，见 `M18_GROWTH.md` §4.33），叠加此前 M54 A3 切片 29 已完成 `PM_CrossFogManager` 迷雾探索 14 条取证冻结
   （`0x62d4/0x62d6/0x62d8/0x62da/0x62dd/0x62e0/0x62e3/0x62e6/0x62e8/0x62ea/
   0x62ec/0x62ee/0x62f2/0x62f5`，应答 `0x62d5/0x62d7/0x62d9/0x62db/0x62de/
   0x62e1/0x62e4/0x62e7/0x62e9/0x62eb/0x62ed/0x62ef/0x62f3/0x62f6` 及推送
@@ -247,7 +261,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   （`0x5bcd/0x5bcf/0x5bd1/0x5bd3/0x5bd5`，schema v83 四表 + v82→v83 迁移，
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
-  `PM_EatKingManager`、`PM_FishingMatchManager` 等）
+  `PM_FishingMatchManager` 等）
   按入口/结算证据重新排序；3v3 其余刷新/战斗/调序/自己战报/回放写接口仍留在
   A3b-core 待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
@@ -870,3 +884,65 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     `start` 等长度与客户端读取不一致），且 Catalog/Role/repository 无 crossfog
     状态。14 条保留 generated stub，无代码/schema 改动（仍 v85），
     575/538/407-849 不变。
+
+- `PM_EatKingManager` 干饭王 10 条（`0x4b01 cs_foodie_time → 0x4b02`、
+  `0x4b03 cs_foodie_info → 0x4b04`、`0x4b05 cs_foodie_start → 0x4b06`、
+  `0x4b07 cs_foodie_eat → 0x4b08`、`0x4b09 cs_foodie_end → 0x4b0a`、
+  `0x4b0b cs_foodie_task → 0x4b0d`、`0x4b0e cs_foodie_commit_task → 0x4b0f`、
+  `0x4b10 cs_foodie_buy_count → 0x4b11`、`0x4b12 cs_foodie_rank → 0x4b14`、
+  `0x4b15 cs_foodie_reward → 0x4b17`，无推送；切片 30 冻结）：
+  - 入口为主界面小游戏浮窗 `PM_LayerPopMiniGameUnit::onResetWnd` case 3 →
+    `PM_EatKingEntrance`（列表来自 `0x62ee cs_planeExplore_mini_game_show` 的
+    gameType=3），`onClick` 要求等级 ≥120（`0x78`）且 `serverTime` 在
+    `0x4b02 {u32 begin,u32 end,u8 gameID}` 窗口内，随后发 `0x4b0b task` 与
+    `0x4b03 info`，收到 `0x4b04` 才打开 `PM_LayerEatKingMain`；
+    `TK_SceneLoading::initDataOnFrame` 启动即注册并发 `0x4b01 time`；
+    `xml/functions`/`courtmoudle` 无该玩法入口。
+  - 线序（无推送，`0x4b0b→0x4b0d`、`0x4b12→0x4b14`、`0x4b15→0x4b17` 三组
+    非连续，`frame.hpp` 未登记、generated 仍按 `request+1` 回包）：
+    `time` 回 `u32,u32,u8`；`info` 回 `u32 gameEnd,u32 score,u16 leftTimes,
+    u32 countCost,u32 maxScore,u8 roleState,u32 roleStateEndTime`；
+    `start` 回 `u8 status[,u32 gameEndTime]`；`eat` 回 `u8 status[,u16 delta,
+    u8 multiplier,u32 currentScore,u8 roleState,u32 roleStateEndTime]`；
+    `end` 回 `u8 status[,u32 score,u32 result]`（result 0 失败/非 0 胜利）；
+    `task` 回 `u16 count + count×{u16 taskID,u32 progress,u8 state}`（0/1/2）；
+    `commit_task` 请求 `u16 taskID`、成功 `{u8 1,u16 taskID,u16 leftTimes}`
+    （protocol.yaml 把分支读 3 次 u16 误列，实际只读一次 leftTimes）；
+    `buy_count` 回 `u8 status[,u32 countCost,u16 leftTimes]`；
+    `rank` 回 `u16 count + count×{u16 rank,string name,u32 serverID,
+    u32 headID,u8 sex,u8 title,u16 level,u32 score} + self{同 8 字段}`；
+    `reward` 回 `u16 count + count×{u16 id,u16 flag,PM_RewardInfo}`
+    （protocol.yaml 漏掉奖励结构体）。
+  - 客户端状态机：`PM_LayerEatKingMain` 用 `0x4b04 gameEndTime` 判定本局是否
+    进行中（过期且非 0 自动发 `cs_foodie_end`），`onStartClick` 发 start 成功后
+    本地清零分数并 `leftTimes-1`，移动与食物刷新在本地、吃到食物即发
+    `cs_foodie_eat` 并消费服务端分差/加倍/总分/中毒状态，倒计时归零或手动
+    结束发 `cs_foodie_end` 后显示结果页；中毒状态由 `info/eat` 回包的
+    `roleState/roleStateEndTime` 驱动（`efc_foodie_zhongdu.ccbi` 与反向操作）；
+    购买次数按钮只看服务端下发的 `countCost`；任务/排行/领奖页分别在
+    init 时拉 `task/rank/reward`。
+  - 本地配表仅 3 张（TSV 3 行表头、非 BOM、末行带尾垃圾字节）：
+    `foodie_resource` 3 行（ID 31/32/33，仅地图/UI/建筑/食物/角色 spine 与
+    `be_hit_delay` 150/150/224 展示资源）、`foodie_task` 6 行（ID 1001/1011/
+    1021/1031/1041/1051，仅 `ID/des/rewardnum`，分别充值一次 +2 次、消耗
+    20000 钻石与排位赛/3V3/修行之地/跨服竞技场各 +1 次；客户端还读不存在的
+    `maxValue` 列恒 0）、`foodie_language` 74 行（ID 1..74 人物/建筑/AI 气泡
+    文案与 showCD 7s、disappearCD 2..3s）。规则 `xml/function_rule` 886 只有
+    中文说明：VIP 每日免费次数仅列 VIP1=3/VIP2=4/VIP5=5/VIP10=6/VIP15=8
+    （缺 VIP0 与中间档）、每日购买上限 5 次、任务可得次数；每局 5 分钟，食物
+    随机加分或扣分（扣分不加倍）、可能中毒反向操作；单局总分上限 500（超过
+    失败），胜利有效分进排行、失败 0 分；排行 ≥60000 才可按排名领奖，活动
+    结束邮件发奖。`xml/email_system` tid 1241 只有「最强干饭王排名奖励」邮件
+    文案占位，无奖励内容；`xml/item`/`role_vip_config` 无本玩法奖励/称号/
+    购买消耗配置。
+  - 缺口/冻结结论：`generated_handlers.cpp` 10 条全为 generated stub
+    （`17868–17877` 注册）：`time` 回 `{0,0,0}`、`info` 7 字段全 0、`start`
+    回 status=0、`eat/end/task/buy_count/reward` 固定 0 占位、`commit_task`
+    回 status=0、`rank` 回空列表加全 0 自己行；`0x62ee` 空列表导致入口不显示，
+    `0x4b02` 全 0 导致入口校验失败。缺活动时钟与主题 gameID、完整 VIP 免费
+    次数、购买货币/价格公式、食物正负分随机区间/加倍概率/中毒概率与时长、
+    单局/历史最高分与角色状态持久化、任务进度来源（充值/消费钻石/排位/3V3/
+    修行之地/跨服竞技场）与领取去重、全服排行/60000 门槛/赛季结算/排行奖励/
+    称号/邮件发奖；Catalog/Role/repository 无任何 foodie 状态。属于全服排行
+    与多系统任务进度玩法，且关键数值与奖励表缺失，10 条保留 generated stub，
+    无代码/schema 改动（仍 v85），575/538/407-849 不变。
