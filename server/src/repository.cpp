@@ -72,7 +72,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 82;
+constexpr int kSchemaVersion = 83;
 
 namespace {
 
@@ -1831,6 +1831,46 @@ bool Repository::Migrate() {
     version = 82;
     if (!SetUserVersion(version)) return false;
   }
+  // v82 -> v83: 精灵特训 (M54 A3 切片 15, PM_SpecialTrainingManager
+  // 0x5BCD..0x5BD6). Camps + six instructors are shared by all pets of a role,
+  // the buff stacks are per pet per camp per instructor.
+  if (version < 83) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_special_training_state("
+              "role_id INTEGER PRIMARY KEY,"
+              "next_refresh INTEGER NOT NULL DEFAULT 0,"
+              "roll INTEGER NOT NULL DEFAULT 0)")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_special_training_camp("
+              "role_id INTEGER NOT NULL,"
+              "room_id INTEGER NOT NULL,"
+              "ultimate_available INTEGER NOT NULL DEFAULT 1,"
+              "PRIMARY KEY(role_id, room_id))")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_special_training_master("
+              "role_id INTEGER NOT NULL,"
+              "room_id INTEGER NOT NULL,"
+              "slot INTEGER NOT NULL,"
+              "instructor_id INTEGER NOT NULL DEFAULT 0,"
+              "monster_tid INTEGER NOT NULL DEFAULT 0,"
+              "quality INTEGER NOT NULL DEFAULT 0,"
+              "active INTEGER NOT NULL DEFAULT 1,"
+              "PRIMARY KEY(role_id, room_id, slot))")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_special_training_buff("
+              "role_id INTEGER NOT NULL,"
+              "ger_id INTEGER NOT NULL,"
+              "room_id INTEGER NOT NULL,"
+              "instructor_id INTEGER NOT NULL,"
+              "stack INTEGER NOT NULL DEFAULT 0,"
+              "PRIMARY KEY(role_id, ger_id, room_id, instructor_id))")) {
+      return false;
+    }
+    version = 83;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1958,6 +1998,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
 
   LoadGers(&role);
   LoadGerSkins(&role);
+  LoadSpecialTraining(&role);
   LoadGerCrystals(&role);
   LoadItems(&role);
   LoadItemLevels(&role);
@@ -2083,6 +2124,110 @@ bool Repository::LoadGerSkins(Role* role) {
     }
   }
   role->ger_skins_dirty = !clean;
+  return true;
+}
+
+bool Repository::LoadSpecialTraining(Role* role) {
+  role->special_training_camps.clear();
+  role->special_training_buffs.clear();
+  role->special_training_next_refresh = 0;
+  role->special_training_roll = 0;
+  bool clean = true;
+  {
+    Statement stmt(db_,
+                   "SELECT next_refresh,roll FROM "
+                   "role_special_training_state WHERE role_id=?1");
+    stmt.BindInt64(1, role->id);
+    if (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      role->special_training_next_refresh = sqlite3_column_int64(stmt.stmt, 0);
+      const sqlite3_int64 roll = sqlite3_column_int64(stmt.stmt, 1);
+      role->special_training_roll =
+          roll < 0 || roll > 0xFFFFFFFFLL ? 0 : static_cast<uint32_t>(roll);
+    }
+  }
+  {
+    Statement stmt(db_,
+                   "SELECT room_id,ultimate_available FROM "
+                   "role_special_training_camp WHERE role_id=?1 ORDER BY room_id");
+    stmt.BindInt64(1, role->id);
+    while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      const int room = sqlite3_column_int(stmt.stmt, 0);
+      if (room <= 0 || room > 0xFF) {
+        clean = false;
+        continue;
+      }
+      SpecialTrainingCampState& camp =
+          role->special_training_camps[static_cast<uint8_t>(room)];
+      camp.ultimate_available = sqlite3_column_int(stmt.stmt, 1) != 0;
+      for (SpecialTrainingMasterState& master : camp.masters) {
+        master = SpecialTrainingMasterState{};
+        master.active = false;
+      }
+    }
+  }
+  {
+    std::unordered_set<uint64_t> seen;
+    Statement stmt(db_,
+                   "SELECT room_id,slot,instructor_id,monster_tid,quality,"
+                   "active FROM role_special_training_master WHERE role_id=?1 "
+                   "ORDER BY room_id,slot");
+    stmt.BindInt64(1, role->id);
+    while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      const int room = sqlite3_column_int(stmt.stmt, 0);
+      const int slot = sqlite3_column_int(stmt.stmt, 1);
+      if (room <= 0 || room > 0xFF || slot < 0 ||
+          slot >= static_cast<int>(kSpecialTrainingMasterSlots)) {
+        clean = false;
+        continue;
+      }
+      const uint64_t key = (static_cast<uint64_t>(room) << 32) |
+                           static_cast<uint32_t>(slot);
+      if (!seen.insert(key).second) {
+        clean = false;
+        continue;
+      }
+      SpecialTrainingCampState& camp =
+          role->special_training_camps[static_cast<uint8_t>(room)];
+      SpecialTrainingMasterState& master =
+          camp.masters[static_cast<size_t>(slot)];
+      const sqlite3_int64 instructor = sqlite3_column_int64(stmt.stmt, 2);
+      const sqlite3_int64 monster = sqlite3_column_int64(stmt.stmt, 3);
+      master.instructor_id =
+          instructor < 0 ? 0 : static_cast<uint32_t>(instructor);
+      master.monster_tid = monster < 0 ? 0 : static_cast<uint32_t>(monster);
+      master.quality =
+          static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 4) & 0xFF);
+      master.active = sqlite3_column_int(stmt.stmt, 5) != 0;
+    }
+  }
+  {
+    Statement stmt(db_,
+                   "SELECT ger_id,room_id,instructor_id,stack FROM "
+                   "role_special_training_buff WHERE role_id=?1 "
+                   "ORDER BY ger_id,room_id,instructor_id");
+    stmt.BindInt64(1, role->id);
+    while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      const int64_t ger_id = sqlite3_column_int64(stmt.stmt, 0);
+      const int room = sqlite3_column_int(stmt.stmt, 1);
+      const sqlite3_int64 instructor = sqlite3_column_int64(stmt.stmt, 2);
+      const int stack = sqlite3_column_int(stmt.stmt, 3);
+      if (ger_id <= 0 || room <= 0 || room > 0xFF || instructor <= 0 ||
+          instructor > 0xFFFFFFFFLL || stack <= 0) {
+        clean = false;
+        continue;
+      }
+      auto& rooms = role->special_training_buffs[ger_id];
+      auto& instructors = rooms[static_cast<uint8_t>(room)];
+      if (!instructors
+               .emplace(static_cast<uint32_t>(instructor),
+                        static_cast<uint32_t>(stack))
+               .second) {
+        clean = false;
+      }
+    }
+  }
+  role->special_training_dirty = !clean;
+  role->special_training_buffs_dirty = !clean;
   return true;
 }
 
@@ -4249,6 +4394,93 @@ bool Repository::SaveGerSkins(const Role& role) {
   return true;
 }
 
+bool Repository::SaveSpecialTraining(const Role& role) {
+  if (!role.special_training_dirty && !role.special_training_buffs_dirty) {
+    return true;
+  }
+  for (const char* sql :
+       {"DELETE FROM role_special_training_state WHERE role_id=?1",
+        "DELETE FROM role_special_training_camp WHERE role_id=?1",
+        "DELETE FROM role_special_training_master WHERE role_id=?1",
+        "DELETE FROM role_special_training_buff WHERE role_id=?1"}) {
+    Statement del(db_, sql);
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] clear special training failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  {
+    Statement stmt(db_,
+                   "INSERT INTO role_special_training_state(role_id,"
+                   "next_refresh,roll) VALUES(?1,?2,?3)");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, role.special_training_next_refresh);
+    stmt.BindInt64(3, static_cast<int64_t>(role.special_training_roll));
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] insert special training state failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  for (const auto& [room_id, camp] : role.special_training_camps) {
+    Statement camp_stmt(
+        db_,
+        "INSERT INTO role_special_training_camp(role_id,room_id,"
+        "ultimate_available) VALUES(?1,?2,?3)");
+    camp_stmt.BindInt64(1, role.id);
+    camp_stmt.BindInt64(2, static_cast<int64_t>(room_id));
+    camp_stmt.BindInt64(3, camp.ultimate_available ? 1 : 0);
+    if (sqlite3_step(camp_stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] insert special training camp failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+    for (size_t slot = 0; slot < camp.masters.size(); ++slot) {
+      const SpecialTrainingMasterState& master = camp.masters[slot];
+      Statement stmt(
+          db_,
+          "INSERT INTO role_special_training_master(role_id,room_id,slot,"
+          "instructor_id,monster_tid,quality,active) VALUES(?1,?2,?3,?4,?5,?6,?7)");
+      stmt.BindInt64(1, role.id);
+      stmt.BindInt64(2, static_cast<int64_t>(room_id));
+      stmt.BindInt64(3, static_cast<int64_t>(slot));
+      stmt.BindInt64(4, static_cast<int64_t>(master.instructor_id));
+      stmt.BindInt64(5, static_cast<int64_t>(master.monster_tid));
+      stmt.BindInt64(6, static_cast<int64_t>(master.quality));
+      stmt.BindInt64(7, master.active ? 1 : 0);
+      if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+        std::fprintf(stderr, "[db] insert special training master failed: %s\n",
+                     sqlite3_errmsg(db_));
+        return false;
+      }
+    }
+  }
+  for (const auto& [ger_id, rooms] : role.special_training_buffs) {
+    for (const auto& [room_id, instructors] : rooms) {
+      for (const auto& [instructor_id, stack] : instructors) {
+        if (stack == 0) continue;
+        Statement stmt(db_,
+                       "INSERT INTO role_special_training_buff(role_id,"
+                       "ger_id,room_id,instructor_id,stack) "
+                       "VALUES(?1,?2,?3,?4,?5)");
+        stmt.BindInt64(1, role.id);
+        stmt.BindInt64(2, ger_id);
+        stmt.BindInt64(3, static_cast<int64_t>(room_id));
+        stmt.BindInt64(4, static_cast<int64_t>(instructor_id));
+        stmt.BindInt64(5, static_cast<int64_t>(stack));
+        if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+          std::fprintf(stderr, "[db] insert special training buff failed: %s\n",
+                       sqlite3_errmsg(db_));
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 bool Repository::SaveTeamTags(const Role& role) {
   if (!role.team_tags_dirty) return true;
   {
@@ -4556,6 +4788,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   const bool pet_raise_ok = SavePetRaise(role);
   const bool team_tags_ok = SaveTeamTags(role);
   const bool ger_skins_ok = SaveGerSkins(role);
+  const bool special_training_ok = SaveSpecialTraining(role);
   const bool equips_ok = SaveEquips(role);
   const bool item_levels_ok = SaveItemLevels(role);
   const bool item_enchants_ok = SaveItemEnchants(role);
@@ -4600,7 +4833,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   if (!row_ok || !gers_ok || !ger_crystals_ok || !formation_ok || !mirage_ok || !items_ok || !medals_ok ||
       !medal_states_ok || !medal_tasks_ok || !talents_ok || !trainer_ok ||
       !trainer_prof_ok || !brood_ok || !balance_trainer_ok || !pet_raise_ok ||
-      !team_tags_ok || !ger_skins_ok || !equips_ok || !item_levels_ok ||
+      !team_tags_ok || !ger_skins_ok || !special_training_ok || !equips_ok || !item_levels_ok ||
       !item_enchants_ok ||
       !item_up_stars_ok || !item_ranks_ok || !item_legends_ok ||
       !item_exps_ok || !item_rank_over_tims_ok || !item_z_attrs_ok ||
@@ -4673,6 +4906,8 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   role.pet_raise_dirty = false;
   role.team_tags_dirty = false;
   role.ger_skins_dirty = false;
+  role.special_training_dirty = false;
+  role.special_training_buffs_dirty = false;
   return true;
 }
 

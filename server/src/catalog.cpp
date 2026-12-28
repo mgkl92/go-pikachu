@@ -4537,6 +4537,69 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               balance_breakthrough_items_.end());
   }
 
+  // 精灵特训 (M54 A3, PM_SpecialTrainingManager): sPractice lists the seven
+  // camps and instructor lists their training attributes. The instructor rows
+  // with blank `instructor_attr` (10001..10007) are the 终极教官 placeholders,
+  // assigned to the seven camps in table order.
+  {
+    auto read_tsv = [&decoded_dir](const std::string& file) {
+      std::string text = ReadFile(decoded_dir + "/" + file);
+      if (text.size() >= 3 &&
+          static_cast<unsigned char>(text[0]) == 0xEF &&
+          static_cast<unsigned char>(text[1]) == 0xBB &&
+          static_cast<unsigned char>(text[2]) == 0xBF) {
+        text.erase(0, 3);
+      }
+      return ParseTsv(text);
+    };
+    std::vector<uint32_t> instructor_ids;
+    const TsvTable instructors = read_tsv("xml/sPractice/instructor");
+    const int instructor_col = instructors.ColumnIndex("instructor_id");
+    if (instructor_col >= 0) {
+      for (const auto& row : instructors.rows) {
+        if (static_cast<int>(row.size()) <= instructor_col) continue;
+        const uint32_t id =
+            ToU32(&row[static_cast<size_t>(instructor_col)]);
+        if (id == 0) continue;
+        if (special_training_instructors_.insert(id).second) {
+          instructor_ids.push_back(id);
+        }
+      }
+    }
+    const TsvTable camps = read_tsv("xml/sPractice/sPractice");
+    const int id_col = camps.ColumnIndex("sPractice_id");
+    const int name_col = camps.ColumnIndex("sPractice_name");
+    const int camp_col = camps.ColumnIndex("camp_name");
+    if (id_col >= 0) {
+      for (const auto& row : camps.rows) {
+        if (static_cast<int>(row.size()) <= id_col) continue;
+        const uint32_t id = ToU32(&row[static_cast<size_t>(id_col)]);
+        if (id == 0 || id > 0xFF) continue;
+        SpecialTrainingRoomProto proto;
+        proto.id = static_cast<uint8_t>(id);
+        if (name_col >= 0 && static_cast<int>(row.size()) > name_col) {
+          proto.practice_name = row[static_cast<size_t>(name_col)];
+        }
+        if (camp_col >= 0 && static_cast<int>(row.size()) > camp_col) {
+          proto.camp_name = row[static_cast<size_t>(camp_col)];
+        }
+        for (uint32_t instructor_id : instructor_ids) {
+          if (instructor_id / 100 == static_cast<uint32_t>(id)) {
+            proto.instructor_ids.push_back(instructor_id);
+          }
+        }
+        std::sort(proto.instructor_ids.begin(), proto.instructor_ids.end());
+        special_training_rooms_.push_back(std::move(proto));
+      }
+    }
+    for (size_t i = 0; i < special_training_rooms_.size(); ++i) {
+      const uint32_t ultimate_id = 10001u + static_cast<uint32_t>(i);
+      if (special_training_instructors_.count(ultimate_id) != 0) {
+        special_training_rooms_[i].ultimate_instructor_id = ultimate_id;
+      }
+    }
+  }
+
   // 精灵皮肤 (M54 A2 切片 14, PM_GerSkinManager): SuperGer_Skin_2 maps the
   // 39 skin ids onto their owning spirit type, and gertype_remap functionid 834
   // maps the dark-gold forms to the base form so the client's
@@ -4704,6 +4767,9 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               pet_raise_upranks_.size(), pet_raise_rewards_.size());
   std::printf("[catalog] %zu trainer specialization skill rows, %zu character rows\n",
               trainer_special_skills_.size(), trainer_special_characters_.size());
+  std::printf("[catalog] %zu 精灵特训 camps, %zu instructors (xml/sPractice)\n",
+              special_training_rooms_.size(),
+              special_training_instructors_.size());
   std::printf("[catalog] %zu 精灵皮肤 rows, %zu gertype remap rows\n",
               ger_skins_.size(), ger_type_remap_834_.size());
   return !gers_.empty();

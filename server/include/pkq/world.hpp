@@ -607,6 +607,55 @@ inline constexpr uint16_t kScGerSkinSelect = 0x28F7;
 inline constexpr uint16_t kScGerSkinUnlock = 0x28D1;
 inline constexpr uint8_t kGerSkinOk = 1;
 inline constexpr uint8_t kGerSkinFailed = 2;
+// 精灵特训 (M54 A3 切片 15, PM_SpecialTrainingManager, xml/sPractice). Every
+// reply is request + 1. The client's `sc_special_training_info` 0x5BCE is also
+// pre-pushed before a state-changing reply so the open panels rebuild the room
+// roster/buff list before applying the animation check in 0x5BD4.
+//   0x5BCD cs_special_training_info {u64 gerUID} -> 0x5BCE
+//          {u64 gerUID, u16 roomCount, rooms, u32 retrieveCost,
+//           u32 refreshCost, u32 refreshTime}
+//   0x5BCF cs_special_training_refresh {u64,u8 room} -> 0x5BD0
+//          {u64,u8 room,u8 status}
+//   0x5BD1 cs_special_training_fight {u64,u8 room,u32 instructor,u32 token,
+//           u8 index} -> 0x5BD2 {u64,u8,u32,u8,u8 status[, u16 fights +
+//           structDatas, u16 rewards + p_rewardValue]}
+//   0x5BD3 cs_special_training_study {u64,u8,u32,u32,u8} -> 0x5BD4
+//          {u64,u8,u32,u8,u8 status}
+//   0x5BD5 cs_special_training_retrieve {u64,u8 room,u32 instructor,
+//           u32 count} -> 0x5BD6 {u64,u8,u32,u8 status,u32 count}
+// Room record: u8 roomId, u16 masters, masters, u16 buffs, buffs,
+// u32 proficiency, u32 levelThreshold, u8 level. Master record: u32
+// instructorId, u32 monsterTid, u8 quality, u16 rewards + p_rewardValue,
+// u16 costs + p_rewardValue, u8 active. Buff record: u32 instructorId,
+// u32 stack.
+inline constexpr uint16_t kCmdSpecialTrainingInfo = 0x5BCD;
+inline constexpr uint16_t kScSpecialTrainingInfo = 0x5BCE;
+inline constexpr uint16_t kCmdSpecialTrainingRefresh = 0x5BCF;
+inline constexpr uint16_t kScSpecialTrainingRefresh = 0x5BD0;
+inline constexpr uint16_t kCmdSpecialTrainingFight = 0x5BD1;
+inline constexpr uint16_t kScSpecialTrainingFight = 0x5BD2;
+inline constexpr uint16_t kCmdSpecialTrainingStudy = 0x5BD3;
+inline constexpr uint16_t kScSpecialTrainingStudy = 0x5BD4;
+inline constexpr uint16_t kCmdSpecialTrainingRetrieve = 0x5BD5;
+inline constexpr uint16_t kScSpecialTrainingRetrieve = 0x5BD6;
+// No decoded table carries the 特训 costs/thresholds; the client renders the
+// values the server puts on the wire (getRefreshCost/getRetrieveCost/
+// getRefreshTime and room+0x40/+0x44/+0x48) and only checks them against the
+// role diamond balance and the tutorial rule text in functionType 847.
+inline constexpr uint32_t kSpecialTrainingStudyItemId = 20323;  // 特训学习器
+inline constexpr uint32_t kSpecialTrainingStudyItemCount = 1;
+inline constexpr uint32_t kSpecialTrainingMonsterTid = 5020;
+inline constexpr uint8_t kSpecialTrainingMonsterQuality = 0;
+inline constexpr uint32_t kSpecialTrainingRefreshDiamondCost = 50;
+inline constexpr uint32_t kSpecialTrainingRetrieveDiamondCost = 20;
+inline constexpr int64_t kSpecialTrainingRefreshIntervalSeconds = 6 * 3600;
+inline constexpr uint8_t kSpecialTrainingMaxLevel = 10;
+inline constexpr uint32_t kSpecialTrainingProficiencyPerLevel = 10;
+inline constexpr uint32_t kSpecialTrainingMaxProficiency =
+    static_cast<uint32_t>(kSpecialTrainingMaxLevel) *
+    kSpecialTrainingProficiencyPerLevel;
+inline constexpr uint32_t kSpecialTrainingNormalFightItemCount = 1;
+inline constexpr uint32_t kSpecialTrainingUltimateFightItemCount = 3;
 inline constexpr uint16_t kCmdFormationEffect = 0x46BC;
 inline constexpr uint16_t kCmdBattleProgress = 0x27D9;
 // cs_battle_info (0x27DB) is {u8 type, u16 chapterId}. The second field is the
@@ -3925,6 +3974,25 @@ class World {
   void OnGerSavedTag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerSkinList(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerSkinSelect(SessionState* session, SerBuffer* in, SerBuffer* out);
+  // 精灵特训 (M54 A3 切片 15, PM_SpecialTrainingManager 0x5BCD..0x5BD6).
+  void OnSpecialTrainingInfo(SessionState* session, SerBuffer* in,
+                             SerBuffer* out);
+  void OnSpecialTrainingRefresh(SessionState* session, SerBuffer* in,
+                                SerBuffer* out);
+  void OnSpecialTrainingFight(SessionState* session, SerBuffer* in,
+                              SerBuffer* out);
+  void OnSpecialTrainingStudy(SessionState* session, SerBuffer* in,
+                              SerBuffer* out);
+  void OnSpecialTrainingRetrieve(SessionState* session, SerBuffer* in,
+                                 SerBuffer* out);
+  bool IsSpecialTrainingGerEligible(const Ger& ger) const;
+  bool EnsureSpecialTrainingRoster(Role* role, int64_t now);
+  void RollSpecialTrainingRoom(Role* role,
+                               const SpecialTrainingRoomProto& room);
+  uint32_t SpecialTrainingTotal(const Role& role, int64_t ger_id,
+                                uint8_t room_id) const;
+  uint8_t SpecialTrainingPrereqRoom(uint8_t room_id) const;
+  void WriteSpecialTrainingInfo(Role* role, const Ger& ger, SerBuffer* out);
   // Writes the sc_ger_pos_list payload (0x28AC) for the role's current team.
   void WriteGerPosListPayload(const Role* role, SerBuffer* out);
   // Pushes sc_ger_pos_list after the team roster changes so the client clears

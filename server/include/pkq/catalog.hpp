@@ -426,6 +426,19 @@ struct PetRaiseRewardProto {
   std::vector<RewardEntry> entries;
 };
 
+// 精灵特训 (M54 A3, PM_SpecialTrainingManager 0x5BCD..0x5BD6).
+// `xml/sPractice/sPractice` lists the seven camps (`sPractice_id` 11, 12, 21,
+// 31, 32, 41, 42) and `xml/sPractice/instructor` lists their instructors
+// (ids 1101..4208, grouped by `instructor_id / 100 == sPractice_id`; the seven
+// blank-attr rows 10001..10007 are the 终极教官 placeholders).
+struct SpecialTrainingRoomProto {
+  uint8_t id = 0;
+  std::string practice_name;
+  std::string camp_name;
+  std::vector<uint32_t> instructor_ids;
+  uint32_t ultimate_instructor_id = 0;
+};
+
 struct ChapterRewardProto {
   uint32_t id = 0;
   std::vector<RewardEntry> entries;
@@ -1534,6 +1547,21 @@ class Catalog {
   }
   // Largest raise-reward threshold not above `score`; nullptr when below the
   // first tier (1,860 养成度). Rows are parsed in table order (increasing).
+  // 精灵特训 (M54 A3, xml/sPractice/sPractice + instructor).
+  [[nodiscard]] const std::vector<SpecialTrainingRoomProto>&
+  special_training_rooms() const {
+    return special_training_rooms_;
+  }
+  [[nodiscard]] const SpecialTrainingRoomProto* FindSpecialTrainingRoom(
+      uint8_t id) const {
+    for (const SpecialTrainingRoomProto& room : special_training_rooms_) {
+      if (room.id == id) return &room;
+    }
+    return nullptr;
+  }
+  [[nodiscard]] bool IsSpecialTrainingInstructor(uint32_t id) const {
+    return special_training_instructors_.count(id) != 0;
+  }
   [[nodiscard]] const PetRaiseRewardProto* PetRaiseRewardForScore(
       uint32_t score) const {
     const PetRaiseRewardProto* best = nullptr;
@@ -2772,6 +2800,8 @@ class Catalog {
   std::unordered_map<uint8_t, size_t> pet_raise_ground_index_;
   std::vector<PetRaiseRewardProto> pet_raise_rewards_;
   std::vector<PetRaiseRewardProto> pet_raise_rank_rewards_;
+  std::vector<SpecialTrainingRoomProto> special_training_rooms_;
+  std::unordered_set<uint32_t> special_training_instructors_;
   std::unordered_map<uint16_t, std::unordered_map<uint16_t, uint8_t>>
       super_ger_rank_trees_;
   std::unordered_map<uint16_t, uint16_t> super_ger_rank_bases_;

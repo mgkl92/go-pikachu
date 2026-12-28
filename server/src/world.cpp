@@ -2284,6 +2284,11 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGerSavedTag: OnGerSavedTag(session, in, out); break;
     case kCmdGerSkinList: OnGerSkinList(session, in, out); break;
     case kCmdGerSkinSelect: OnGerSkinSelect(session, in, out); break;
+    case kCmdSpecialTrainingInfo: OnSpecialTrainingInfo(session, in, out); break;
+    case kCmdSpecialTrainingRefresh: OnSpecialTrainingRefresh(session, in, out); break;
+    case kCmdSpecialTrainingFight: OnSpecialTrainingFight(session, in, out); break;
+    case kCmdSpecialTrainingStudy: OnSpecialTrainingStudy(session, in, out); break;
+    case kCmdSpecialTrainingRetrieve: OnSpecialTrainingRetrieve(session, in, out); break;
     case kCmdGerDetail: OnGerDetail(session, in, out); break;
     case kCmdAlphaGerBagList: OnAlphaGerBagList(session, in, out); break;
     case kCmdAlphaGerAttr: OnAlphaGerAttr(session, in, out); break;
@@ -7798,6 +7803,732 @@ void World::OnGerSkinSelect(SessionState* session, SerBuffer* in,
   std::printf("[world] ger skin_select role=%lld ger=%llu skin=%u\n",
               static_cast<long long>(role->id),
               static_cast<unsigned long long>(ger_uid), skin_id);
+}
+
+bool World::IsSpecialTrainingGerEligible(const Ger& ger) const {
+  if (catalog_ == nullptr) return false;
+  const GerProto* proto = catalog_->FindAnyGer(ger.type_id);
+  // functionType 847: only 粉宠 (importance 73, 闪光) and 暗金宠
+  // (importance 74) may enter 特训.
+  return proto != nullptr && proto->importance >= 73;
+}
+
+uint32_t World::SpecialTrainingTotal(const Role& role, int64_t ger_id,
+                                     uint8_t room_id) const {
+  const auto ger_it = role.special_training_buffs.find(ger_id);
+  if (ger_it == role.special_training_buffs.end()) return 0;
+  const auto room_it = ger_it->second.find(room_id);
+  if (room_it == ger_it->second.end()) return 0;
+  uint32_t total = 0;
+  for (const auto& [instructor_id, stack] : room_it->second) {
+    (void)instructor_id;
+    total += stack;
+  }
+  if (total > kSpecialTrainingMaxProficiency) {
+    total = kSpecialTrainingMaxProficiency;
+  }
+  return total;
+}
+
+uint8_t World::SpecialTrainingPrereqRoom(uint8_t room_id) const {
+  // functionType 847 rule 7: a later camp's level may not exceed its
+  // prerequisite camp's level. The TSV camp table has no prerequisite column,
+  // so the chain is derived from the camp names/ids: 高级攻击(31) follows 初级攻击(11),
+  // 高级防御(32) follows 初级防御(12), 远古符文(42) follows 符文精通(41).
+  switch (room_id) {
+    case 31: return 11;
+    case 32: return 12;
+    case 42: return 41;
+    default: return 0;
+  }
+}
+
+void World::RollSpecialTrainingRoom(Role* role,
+                                    const SpecialTrainingRoomProto& room) {
+  SpecialTrainingCampState& camp = role->special_training_camps[room.id];
+  for (SpecialTrainingMasterState& master : camp.masters) {
+    master = SpecialTrainingMasterState{};
+    master.active = false;
+  }
+  std::vector<uint32_t> pool = room.instructor_ids;
+  uint32_t state = role->special_training_roll ^
+                   (static_cast<uint32_t>(room.id) * 0x9E3779B1u) ^
+                   static_cast<uint32_t>(role->id) ^ 0xA5A5A5A5u;
+  if (state == 0) state = 1;
+  for (size_t i = pool.size(); i > 1; --i) {
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    const size_t j = state % i;
+    std::swap(pool[i - 1], pool[j]);
+  }
+  const size_t count = std::min<size_t>(pool.size(), kSpecialTrainingMasterSlots);
+  for (size_t i = 0; i < count; ++i) {
+    SpecialTrainingMasterState& master = camp.masters[i];
+    master.instructor_id = pool[i];
+    master.monster_tid = kSpecialTrainingMonsterTid;
+    master.quality = kSpecialTrainingMonsterQuality;
+    master.active = true;
+  }
+  camp.ultimate_available = true;
+}
+
+bool World::EnsureSpecialTrainingRoster(Role* role, int64_t now) {
+  if (role == nullptr || catalog_ == nullptr ||
+      catalog_->special_training_rooms().empty()) {
+    return false;
+  }
+  bool changed = false;
+  bool refresh_all = false;
+  if (role->special_training_next_refresh == 0) {
+    if (role->special_training_roll == 0) {
+      role->special_training_roll =
+          static_cast<uint32_t>(role->id) * 2654435761u + 1u;
+    }
+    refresh_all = true;
+    changed = true;
+  } else if (now >= role->special_training_next_refresh) {
+    // functionType 847 rule 3: all camps refresh six instructors together on
+    // their own timer.
+    role->special_training_roll += 1;
+    refresh_all = true;
+    changed = true;
+  }
+  if (refresh_all) {
+    for (const SpecialTrainingRoomProto& room :
+         catalog_->special_training_rooms()) {
+      RollSpecialTrainingRoom(role, room);
+    }
+    role->special_training_next_refresh =
+        now + kSpecialTrainingRefreshIntervalSeconds;
+    changed = true;
+  }
+  for (const SpecialTrainingRoomProto& room :
+       catalog_->special_training_rooms()) {
+    const auto it = role->special_training_camps.find(room.id);
+    bool has_any_master = false;
+    if (it != role->special_training_camps.end()) {
+      for (const SpecialTrainingMasterState& master : it->second.masters) {
+        if (master.instructor_id != 0) {
+          has_any_master = true;
+          break;
+        }
+      }
+    }
+    // A missing camp (or one whose slots were wiped by an old migration) needs
+    // its roster. Defeated masters keep instructor_id != 0 and stay hidden
+    // until the timer or a paid refresh rerolls them.
+    if (!has_any_master) {
+      role->special_training_roll += 1;
+      RollSpecialTrainingRoom(role, room);
+      changed = true;
+    }
+  }
+  if (changed) role->special_training_dirty = true;
+  return changed;
+}
+
+void World::WriteSpecialTrainingInfo(Role* role, const Ger& ger,
+                                     SerBuffer* out) {
+  if (role == nullptr || catalog_ == nullptr || out == nullptr) return;
+  const std::vector<SpecialTrainingRoomProto>& rooms =
+      catalog_->special_training_rooms();
+  out->WriteU16(static_cast<uint16_t>(rooms.size()));
+  const RewardEntry reward_normal{1, kSpecialTrainingStudyItemId,
+                                  kSpecialTrainingNormalFightItemCount};
+  const RewardEntry reward_ultimate{1, kSpecialTrainingStudyItemId,
+                                    kSpecialTrainingUltimateFightItemCount};
+  const RewardEntry cost_entry{1, kSpecialTrainingStudyItemId,
+                               kSpecialTrainingStudyItemCount};
+  const auto write_reward_list = [&](SerBuffer* frame, const RewardEntry& reward) {
+    frame->WriteU16(1);
+    WriteRewardValue(frame, reward);
+  };
+  const auto write_cost_list = [&](SerBuffer* frame) {
+    frame->WriteU16(1);
+    WriteRewardValue(frame, cost_entry);
+  };
+  for (const SpecialTrainingRoomProto& room : rooms) {
+    const SpecialTrainingCampState* camp = nullptr;
+    const auto camp_it = role->special_training_camps.find(room.id);
+    if (camp_it != role->special_training_camps.end()) {
+      camp = &camp_it->second;
+    }
+    SpecialTrainingCampState local_camp;
+    if (camp == nullptr) {
+      local_camp.ultimate_available = true;
+      camp = &local_camp;
+    }
+    const uint32_t total = SpecialTrainingTotal(*role, ger.id, room.id);
+    const bool ultimate_mode = room.ultimate_instructor_id != 0 &&
+                               total >= kSpecialTrainingMaxProficiency;
+    out->WriteU8(room.id);
+    if (ultimate_mode) {
+      out->WriteU16(1);
+      out->WriteU32(room.ultimate_instructor_id);
+      out->WriteU32(kSpecialTrainingMonsterTid);
+      out->WriteU8(kSpecialTrainingMonsterQuality);
+      write_reward_list(out, reward_ultimate);
+      write_cost_list(out);
+      out->WriteU8(camp->ultimate_available ? 1 : 0);
+    } else {
+      const size_t count =
+          std::min<size_t>(room.instructor_ids.size(), kSpecialTrainingMasterSlots);
+      out->WriteU16(static_cast<uint16_t>(count));
+      for (size_t i = 0; i < count; ++i) {
+        const SpecialTrainingMasterState& master = camp->masters[i];
+        const uint32_t instructor_id =
+            master.instructor_id != 0 ? master.instructor_id
+                                      : room.instructor_ids[i];
+        out->WriteU32(instructor_id);
+        out->WriteU32(master.instructor_id != 0 ? master.monster_tid
+                                                : kSpecialTrainingMonsterTid);
+        out->WriteU8(master.instructor_id != 0 ? master.quality
+                                               : kSpecialTrainingMonsterQuality);
+        write_reward_list(out, reward_normal);
+        write_cost_list(out);
+        const bool active = master.instructor_id != 0 ? master.active : true;
+        out->WriteU8(active ? 1 : 0);
+      }
+    }
+    uint16_t buff_count = 0;
+    const auto ger_it = role->special_training_buffs.find(ger.id);
+    if (ger_it != role->special_training_buffs.end()) {
+      const auto room_it = ger_it->second.find(room.id);
+      if (room_it != ger_it->second.end()) {
+        for (const auto& [instructor_id, stack] : room_it->second) {
+          (void)instructor_id;
+          if (stack > 0) ++buff_count;
+        }
+      }
+    }
+    out->WriteU16(buff_count);
+    if (ger_it != role->special_training_buffs.end()) {
+      const auto room_it = ger_it->second.find(room.id);
+      if (room_it != ger_it->second.end()) {
+        for (const auto& [instructor_id, stack] : room_it->second) {
+          if (stack == 0) continue;
+          out->WriteU32(instructor_id);
+          out->WriteU32(stack);
+        }
+      }
+    }
+    uint32_t threshold = kSpecialTrainingProficiencyPerLevel;
+    if (total >= kSpecialTrainingMaxProficiency) {
+      threshold = kSpecialTrainingMaxProficiency;
+    } else if (total != 0) {
+      const uint32_t rem = total % kSpecialTrainingProficiencyPerLevel;
+      threshold = rem == 0 ? total
+                           : (total / kSpecialTrainingProficiencyPerLevel + 1) *
+                                 kSpecialTrainingProficiencyPerLevel;
+    }
+    const uint8_t level = static_cast<uint8_t>(std::min<uint32_t>(
+        kSpecialTrainingMaxLevel, total / kSpecialTrainingProficiencyPerLevel));
+    out->WriteU32(total);
+    out->WriteU32(threshold);
+    out->WriteU8(level);
+  }
+  out->WriteU32(kSpecialTrainingRetrieveDiamondCost);
+  out->WriteU32(kSpecialTrainingRefreshDiamondCost);
+  out->WriteU32(static_cast<uint32_t>(role->special_training_next_refresh));
+}
+
+void World::OnSpecialTrainingInfo(SessionState* session, SerBuffer* in,
+                                  SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t ger_uid = 0;
+  if (role == nullptr || !in->ReadU64(&ger_uid) || !in->eof()) {
+    out->WriteU64(0);
+    out->WriteU16(0);
+    out->WriteU32(kSpecialTrainingRetrieveDiamondCost);
+    out->WriteU32(kSpecialTrainingRefreshDiamondCost);
+    out->WriteU32(0);
+    return;
+  }
+  Ger* ger = ger_uid != 0 && ger_uid <= static_cast<uint64_t>(INT64_MAX)
+                 ? role->FindGer(static_cast<int64_t>(ger_uid))
+                 : nullptr;
+  if (ger == nullptr || !IsSpecialTrainingGerEligible(*ger)) {
+    out->WriteU64(ger_uid);
+    out->WriteU16(0);
+    out->WriteU32(kSpecialTrainingRetrieveDiamondCost);
+    out->WriteU32(kSpecialTrainingRefreshDiamondCost);
+    out->WriteU32(0);
+    return;
+  }
+  const Role old_role = *role;
+  const bool changed = EnsureSpecialTrainingRoster(role, static_cast<int64_t>(std::time(nullptr)));
+  if ((changed || role->special_training_dirty) &&
+      !repository_->SaveRole(*role)) {
+    *role = old_role;
+    out->WriteU64(ger_uid);
+    out->WriteU16(0);
+    out->WriteU32(kSpecialTrainingRetrieveDiamondCost);
+    out->WriteU32(kSpecialTrainingRefreshDiamondCost);
+    out->WriteU32(0);
+    return;
+  }
+  out->WriteU64(ger_uid);
+  if (Ger* saved_ger = role->FindGer(static_cast<int64_t>(ger_uid))) {
+    WriteSpecialTrainingInfo(role, *saved_ger, out);
+  } else {
+    out->WriteU16(0);
+    out->WriteU32(kSpecialTrainingRetrieveDiamondCost);
+    out->WriteU32(kSpecialTrainingRefreshDiamondCost);
+    out->WriteU32(static_cast<uint32_t>(role->special_training_next_refresh));
+  }
+}
+
+void World::OnSpecialTrainingRefresh(SessionState* session, SerBuffer* in,
+                                     SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t ger_uid = 0;
+  uint8_t room_id = 0;
+  if (role == nullptr || !in->ReadU64(&ger_uid) || !in->ReadU8(&room_id) ||
+      !in->eof()) {
+    out->WriteU64(0);
+    out->WriteU8(0);
+    out->WriteU8(0);
+    return;
+  }
+  const auto write_reply = [&](uint8_t status) {
+    out->WriteU64(ger_uid);
+    out->WriteU8(room_id);
+    out->WriteU8(status);
+  };
+  Ger* ger = ger_uid != 0 && ger_uid <= static_cast<uint64_t>(INT64_MAX)
+                 ? role->FindGer(static_cast<int64_t>(ger_uid))
+                 : nullptr;
+  if (ger == nullptr || !IsSpecialTrainingGerEligible(*ger)) {
+    write_reply(0);
+    return;
+  }
+  const Role old_role = *role;
+  EnsureSpecialTrainingRoster(role, static_cast<int64_t>(std::time(nullptr)));
+  const SpecialTrainingRoomProto* room =
+      catalog_ == nullptr ? nullptr : catalog_->FindSpecialTrainingRoom(room_id);
+  if (room == nullptr) {
+    if (role->special_training_dirty && !repository_->SaveRole(*role)) {
+      *role = old_role;
+    }
+    write_reply(0);
+    return;
+  }
+  if (role->diamond < kSpecialTrainingRefreshDiamondCost) {
+    if (role->special_training_dirty && !repository_->SaveRole(*role)) {
+      *role = old_role;
+    }
+    write_reply(2);
+    return;
+  }
+  role->diamond -= kSpecialTrainingRefreshDiamondCost;
+  role->special_training_roll += 1;
+  RollSpecialTrainingRoom(role, *room);
+  role->special_training_dirty = true;
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    write_reply(0);
+    return;
+  }
+  if (Ger* saved_ger = role->FindGer(static_cast<int64_t>(ger_uid))) {
+    SerBuffer info;
+    info.WriteU64(ger_uid);
+    WriteSpecialTrainingInfo(role, *saved_ger, &info);
+    QueueStatePush(session->id, kScSpecialTrainingInfo, info.raw(), true);
+  }
+  PushCurrency(session, true);
+  write_reply(1);
+  std::printf("[world] special_training refresh role=%lld room=%u cost=%u\n",
+              static_cast<long long>(role->id), room_id,
+              kSpecialTrainingRefreshDiamondCost);
+}
+
+void World::OnSpecialTrainingFight(SessionState* session, SerBuffer* in,
+                                   SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t ger_uid = 0;
+  uint8_t room_id = 0;
+  uint32_t instructor_id = 0;
+  uint32_t refresh_token = 0;
+  uint8_t master_index = 0;
+  if (role == nullptr || !in->ReadU64(&ger_uid) || !in->ReadU8(&room_id) ||
+      !in->ReadU32(&instructor_id) || !in->ReadU32(&refresh_token) ||
+      !in->ReadU8(&master_index) || !in->eof()) {
+    out->WriteU64(0);
+    out->WriteU8(0);
+    out->WriteU32(0);
+    out->WriteU8(0);
+    out->WriteU8(0);
+    return;
+  }
+  const auto write_header = [&](uint8_t status) {
+    out->WriteU64(ger_uid);
+    out->WriteU8(room_id);
+    out->WriteU32(instructor_id);
+    out->WriteU8(master_index);
+    out->WriteU8(status);
+  };
+  Ger* ger = ger_uid != 0 && ger_uid <= static_cast<uint64_t>(INT64_MAX)
+                 ? role->FindGer(static_cast<int64_t>(ger_uid))
+                 : nullptr;
+  if (ger == nullptr || !IsSpecialTrainingGerEligible(*ger)) {
+    write_header(0);
+    return;
+  }
+  const Role old_role = *role;
+  EnsureSpecialTrainingRoster(role, static_cast<int64_t>(std::time(nullptr)));
+  const auto persist_before_error = [&]() {
+    if (role->special_training_dirty) {
+      if (!repository_->SaveRole(*role)) *role = old_role;
+    }
+  };
+  const SpecialTrainingRoomProto* room =
+      catalog_ == nullptr ? nullptr : catalog_->FindSpecialTrainingRoom(room_id);
+  if (room == nullptr || refresh_token == 0 ||
+      refresh_token != static_cast<uint32_t>(role->special_training_next_refresh)) {
+    persist_before_error();
+    write_header(0);
+    return;
+  }
+  const uint32_t total = SpecialTrainingTotal(*role, static_cast<int64_t>(ger_uid), room_id);
+  const bool ultimate_mode = room->ultimate_instructor_id != 0 &&
+                             total >= kSpecialTrainingMaxProficiency;
+  SpecialTrainingCampState* camp = nullptr;
+  const auto camp_it = role->special_training_camps.find(room_id);
+  if (camp_it != role->special_training_camps.end()) camp = &camp_it->second;
+  if (camp == nullptr) {
+    persist_before_error();
+    write_header(0);
+    return;
+  }
+  const size_t normal_count =
+      std::min<size_t>(room->instructor_ids.size(), kSpecialTrainingMasterSlots);
+  const size_t effective_count = ultimate_mode ? 1 : normal_count;
+  if (master_index == 0 || master_index > effective_count) {
+    persist_before_error();
+    write_header(0);
+    return;
+  }
+  bool active = false;
+  uint32_t expected_instructor = 0;
+  if (ultimate_mode) {
+    expected_instructor = room->ultimate_instructor_id;
+    active = camp->ultimate_available;
+  } else {
+    const SpecialTrainingMasterState& master = camp->masters[master_index - 1];
+    expected_instructor = master.instructor_id != 0
+                              ? master.instructor_id
+                              : room->instructor_ids[master_index - 1];
+    active = master.instructor_id != 0 ? master.active : true;
+  }
+  if (instructor_id != expected_instructor || !active) {
+    persist_before_error();
+    write_header(0);
+    return;
+  }
+  if (catalog_ == nullptr) {
+    write_header(0);
+    return;
+  }
+  const GerProto* proto = catalog_->FindAnyGer(ger->type_id);
+  BattleActor player;
+  if (proto != nullptr) {
+    player = MakePlayerActor(*catalog_, *role, *proto, ger->level,
+                             ger->intelligence_lv);
+  }
+  if (player.max_hp == 0) {
+    player = MakeEnemy(*catalog_, kSpecialTrainingMonsterTid, 1);
+  }
+  BattleActor enemy = MakeEnemy(*catalog_, kSpecialTrainingMonsterTid, 1);
+  if (enemy.max_hp == 0) enemy = MakeEnemy(*catalog_, 5020, 1);
+  const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^
+                        (static_cast<uint64_t>(room_id) << 24) ^
+                        (static_cast<uint64_t>(instructor_id) << 8) ^
+                        static_cast<uint64_t>(master_index) ^
+                        static_cast<uint64_t>(role->special_training_roll);
+  BattleResult battle = ResolveBattle(player, enemy, seed, 0, 0);
+  std::vector<RewardEntry> rewards;
+  if (battle.win) {
+    const uint32_t item_count = ultimate_mode
+                                    ? kSpecialTrainingUltimateFightItemCount
+                                    : kSpecialTrainingNormalFightItemCount;
+    rewards.push_back(RewardEntry{1, kSpecialTrainingStudyItemId, item_count});
+    if (ultimate_mode) {
+      camp->ultimate_available = false;
+    } else {
+      camp->masters[master_index - 1].active = false;
+    }
+    role->special_training_dirty = true;
+  }
+  GrantedRewards granted;
+  if (battle.win) granted = GrantRewards(role, rewards);
+  if ((battle.win || role->special_training_dirty) &&
+      !repository_->SaveRole(*role)) {
+    *role = old_role;
+    write_header(0);
+    return;
+  }
+  if (Ger* saved_ger = role->FindGer(static_cast<int64_t>(ger_uid))) {
+    SerBuffer info;
+    info.WriteU64(ger_uid);
+    WriteSpecialTrainingInfo(role, *saved_ger, &info);
+    QueueStatePush(session->id, kScSpecialTrainingInfo, info.raw(), true);
+  }
+  if (battle.win) PushItems(session, granted.items, granted.new_items, true);
+  write_header(battle.win ? 1 : 2);
+  uint64_t damage_dealt = 0;
+  for (const BattleLogEntry& entry : battle.log) {
+    if (entry.actor == 0 && entry.damage > 0) {
+      damage_dealt += entry.damage;
+      if (damage_dealt >= enemy.max_hp) {
+        damage_dealt = enemy.max_hp;
+        break;
+      }
+    }
+  }
+  if (battle.win && damage_dealt < enemy.max_hp) damage_dealt = enemy.max_hp;
+  out->WriteU16(1);
+  WriteStructDatas(out, player, enemy, battle, damage_dealt, enemy.max_hp,
+                   battle.win);
+  if (battle.win && !rewards.empty()) {
+    out->WriteU16(1);
+    WriteRewardValue(out, rewards.front());
+  } else {
+    out->WriteU16(0);
+  }
+  std::printf("[world] special_training fight role=%lld ger=%llu room=%u "
+              "instructor=%u index=%u win=%d\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid), room_id,
+              instructor_id, master_index, battle.win ? 1 : 0);
+}
+
+void World::OnSpecialTrainingStudy(SessionState* session, SerBuffer* in,
+                                   SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t ger_uid = 0;
+  uint8_t room_id = 0;
+  uint32_t instructor_id = 0;
+  uint32_t refresh_token = 0;
+  uint8_t master_index = 0;
+  if (role == nullptr || !in->ReadU64(&ger_uid) || !in->ReadU8(&room_id) ||
+      !in->ReadU32(&instructor_id) || !in->ReadU32(&refresh_token) ||
+      !in->ReadU8(&master_index) || !in->eof()) {
+    out->WriteU64(0);
+    out->WriteU8(0);
+    out->WriteU32(0);
+    out->WriteU8(0);
+    out->WriteU8(0);
+    return;
+  }
+  const auto write_header = [&](uint8_t status) {
+    out->WriteU64(ger_uid);
+    out->WriteU8(room_id);
+    out->WriteU32(instructor_id);
+    out->WriteU8(master_index);
+    out->WriteU8(status);
+  };
+  Ger* ger = ger_uid != 0 && ger_uid <= static_cast<uint64_t>(INT64_MAX)
+                 ? role->FindGer(static_cast<int64_t>(ger_uid))
+                 : nullptr;
+  if (ger == nullptr || !IsSpecialTrainingGerEligible(*ger)) {
+    write_header(0);
+    return;
+  }
+  const Role old_role = *role;
+  EnsureSpecialTrainingRoster(role, static_cast<int64_t>(std::time(nullptr)));
+  const auto persist_before_error = [&]() {
+    if (role->special_training_dirty) {
+      if (!repository_->SaveRole(*role)) *role = old_role;
+    }
+  };
+  const SpecialTrainingRoomProto* room =
+      catalog_ == nullptr ? nullptr : catalog_->FindSpecialTrainingRoom(room_id);
+  if (room == nullptr || refresh_token == 0 ||
+      refresh_token != static_cast<uint32_t>(role->special_training_next_refresh)) {
+    persist_before_error();
+    write_header(0);
+    return;
+  }
+  const uint32_t total =
+      SpecialTrainingTotal(*role, static_cast<int64_t>(ger_uid), room_id);
+  if (total >= kSpecialTrainingMaxProficiency) {
+    persist_before_error();
+    write_header(5);
+    return;
+  }
+  const bool ultimate_mode = room->ultimate_instructor_id != 0 &&
+                             total >= kSpecialTrainingMaxProficiency;
+  (void)ultimate_mode;
+  SpecialTrainingCampState* camp = nullptr;
+  const auto camp_it = role->special_training_camps.find(room_id);
+  if (camp_it != role->special_training_camps.end()) camp = &camp_it->second;
+  if (camp == nullptr) {
+    persist_before_error();
+    write_header(0);
+    return;
+  }
+  const size_t normal_count =
+      std::min<size_t>(room->instructor_ids.size(), kSpecialTrainingMasterSlots);
+  if (master_index == 0 || master_index > normal_count) {
+    persist_before_error();
+    write_header(0);
+    return;
+  }
+  const SpecialTrainingMasterState& master = camp->masters[master_index - 1];
+  const uint32_t expected_instructor = master.instructor_id != 0
+                                           ? master.instructor_id
+                                           : room->instructor_ids[master_index - 1];
+  const bool active = master.instructor_id != 0 ? master.active : true;
+  if (instructor_id != expected_instructor || !active) {
+    persist_before_error();
+    write_header(0);
+    return;
+  }
+  const uint32_t new_total = total + 1;
+  const uint32_t new_level = new_total / kSpecialTrainingProficiencyPerLevel;
+  const uint8_t prereq_room = SpecialTrainingPrereqRoom(room_id);
+  if (prereq_room != 0 &&
+      new_level > SpecialTrainingTotal(*role, static_cast<int64_t>(ger_uid),
+                                       prereq_room) /
+                      kSpecialTrainingProficiencyPerLevel) {
+    persist_before_error();
+    write_header(5);
+    return;
+  }
+  const ItemStack* item = role->FindItem(kSpecialTrainingStudyItemId);
+  if (item == nullptr || item->count < kSpecialTrainingStudyItemCount) {
+    persist_before_error();
+    write_header(4);
+    return;
+  }
+  if (!role->ConsumeItem(kSpecialTrainingStudyItemId,
+                         kSpecialTrainingStudyItemCount)) {
+    persist_before_error();
+    write_header(4);
+    return;
+  }
+  role->special_training_buffs[static_cast<int64_t>(ger_uid)][room_id]
+                              [instructor_id] += 1;
+  role->special_training_buffs_dirty = true;
+  role->special_training_dirty = true;
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    write_header(0);
+    return;
+  }
+  if (Ger* saved_ger = role->FindGer(static_cast<int64_t>(ger_uid))) {
+    SerBuffer info;
+    info.WriteU64(ger_uid);
+    WriteSpecialTrainingInfo(role, *saved_ger, &info);
+    QueueStatePush(session->id, kScSpecialTrainingInfo, info.raw(), true);
+  }
+  PushItemCounts(session, {kSpecialTrainingStudyItemId}, true);
+  write_header(1);
+  std::printf("[world] special_training study role=%lld ger=%llu room=%u "
+              "instructor=%u proficiency=%u\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid), room_id,
+              instructor_id, new_total);
+}
+
+void World::OnSpecialTrainingRetrieve(SessionState* session, SerBuffer* in,
+                                      SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t ger_uid = 0;
+  uint8_t room_id = 0;
+  uint32_t instructor_id = 0;
+  uint32_t count = 0;
+  if (role == nullptr || !in->ReadU64(&ger_uid) || !in->ReadU8(&room_id) ||
+      !in->ReadU32(&instructor_id) || !in->ReadU32(&count) || !in->eof()) {
+    out->WriteU64(0);
+    out->WriteU8(0);
+    out->WriteU32(0);
+    out->WriteU8(0);
+    out->WriteU32(0);
+    return;
+  }
+  const auto write_header = [&](uint8_t status, uint32_t reply_count) {
+    out->WriteU64(ger_uid);
+    out->WriteU8(room_id);
+    out->WriteU32(instructor_id);
+    out->WriteU8(status);
+    out->WriteU32(reply_count);
+  };
+  Ger* ger = ger_uid != 0 && ger_uid <= static_cast<uint64_t>(INT64_MAX)
+                 ? role->FindGer(static_cast<int64_t>(ger_uid))
+                 : nullptr;
+  if (ger == nullptr || !IsSpecialTrainingGerEligible(*ger)) {
+    write_header(0, 0);
+    return;
+  }
+  const Role old_role = *role;
+  EnsureSpecialTrainingRoster(role, static_cast<int64_t>(std::time(nullptr)));
+  const auto persist_before_error = [&]() {
+    if (role->special_training_dirty) {
+      if (!repository_->SaveRole(*role)) *role = old_role;
+    }
+  };
+  if (count == 0 || instructor_id == 0) {
+    persist_before_error();
+    write_header(0, 0);
+    return;
+  }
+  const auto ger_it = role->special_training_buffs.find(static_cast<int64_t>(ger_uid));
+  if (ger_it == role->special_training_buffs.end()) {
+    persist_before_error();
+    write_header(0, 0);
+    return;
+  }
+  const auto room_it = ger_it->second.find(room_id);
+  if (room_it == ger_it->second.end()) {
+    persist_before_error();
+    write_header(0, 0);
+    return;
+  }
+  const auto stack_it = room_it->second.find(instructor_id);
+  if (stack_it == room_it->second.end() || stack_it->second == 0 ||
+      count > stack_it->second) {
+    persist_before_error();
+    write_header(0, 0);
+    return;
+  }
+  if (count > UINT32_MAX / kSpecialTrainingRetrieveDiamondCost) {
+    persist_before_error();
+    write_header(0, 0);
+    return;
+  }
+  const uint32_t cost = count * kSpecialTrainingRetrieveDiamondCost;
+  if (role->diamond < cost) {
+    persist_before_error();
+    write_header(2, 0);
+    return;
+  }
+  role->diamond -= cost;
+  stack_it->second -= count;
+  if (stack_it->second == 0) room_it->second.erase(stack_it);
+  if (room_it->second.empty()) ger_it->second.erase(room_it);
+  if (ger_it->second.empty()) role->special_training_buffs.erase(ger_it);
+  role->special_training_buffs_dirty = true;
+  role->special_training_dirty = true;
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    write_header(0, 0);
+    return;
+  }
+  if (Ger* saved_ger = role->FindGer(static_cast<int64_t>(ger_uid))) {
+    SerBuffer info;
+    info.WriteU64(ger_uid);
+    WriteSpecialTrainingInfo(role, *saved_ger, &info);
+    QueueStatePush(session->id, kScSpecialTrainingInfo, info.raw(), true);
+  }
+  PushCurrency(session, true);
+  write_header(1, count);
+  std::printf("[world] special_training retrieve role=%lld ger=%llu room=%u "
+              "instructor=%u count=%u cost=%u\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid), room_id,
+              instructor_id, count, cost);
 }
 
 void World::OnGerSavedTag(SessionState* session, SerBuffer* in,

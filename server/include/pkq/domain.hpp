@@ -419,6 +419,23 @@ struct BroodMachine {
   [[nodiscard]] bool occupied() const { return finish_at > 0; }
 };
 
+// 精灵特训 (M54 A3 切片 15, PM_SpecialTrainingManager 0x5BCD..0x5BD6,
+// schema v83). Camps and their six instructors are shared by all pets of a
+// role; the training buffs/proficiency/level are per pet per camp.
+inline constexpr size_t kSpecialTrainingMasterSlots = 6;
+
+struct SpecialTrainingMasterState {
+  uint32_t instructor_id = 0;
+  uint32_t monster_tid = 0;
+  uint8_t quality = 0;
+  bool active = true;
+};
+
+struct SpecialTrainingCampState {
+  std::array<SpecialTrainingMasterState, kSpecialTrainingMasterSlots> masters{};
+  bool ultimate_available = true;
+};
+
 // `exp_to_next` is injected by the caller so the curve stays configurable.
 using ExpCurve = uint32_t (*)(uint32_t level);
 
@@ -541,6 +558,17 @@ struct Role {
   // selected skin lives in Ger::skin_id.
   std::unordered_set<uint32_t> owned_ger_skins;
   bool ger_skins_dirty = false;
+  // 精灵特训 (M54 A3 切片 15, schema v83), persisted in
+  // role_special_training*, role_special_training_master/camp and
+  // role_special_training_buff. Buff stacks per pet/room/instructor drive both
+  // the buff list and the derived proficiency/level.
+  std::map<uint8_t, SpecialTrainingCampState> special_training_camps;
+  std::map<int64_t, std::map<uint8_t, std::map<uint32_t, uint32_t>>>
+      special_training_buffs;
+  int64_t special_training_next_refresh = 0;
+  uint32_t special_training_roll = 0;
+  bool special_training_dirty = false;
+  bool special_training_buffs_dirty = false;
   // 训练师专精 (M46i, schema v57), persisted in role_trainer.
   uint32_t trainer_id = 0;
   uint16_t trainer_special_id = 0;

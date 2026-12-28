@@ -979,6 +979,68 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   DROP COLUMN `ger.skin_id` 启动迁移重建、所有 skin_id 归 0 且重新选择未拥有回 2，
   共 **527 PASS**）；`stub_report --no-log` 当前 **387 implemented / 869 stubs**。
 
+## 4.18 精灵特训（M54 A3 切片 15）
+
+- `PM_SpecialTrainingManager` 五条主流程命令与线序（应答均为 `请求+1`，`frame.hpp`
+  显式登记，`main.cpp` self-test 覆盖）：
+  - `0x5bcd cs_special_training_info → 0x5bce sc_special_training_info`：
+    请求 `{u64 gerUID}`；应答 `{u64 gerUID, u16 roomCount, roomCount×{u8 roomId,
+    u16 masterCount, masterCount×{u32 instructorId, u32 monsterTid, u8 quality,
+    u16 rewardCount + WriteRewardValue…, u16 costCount + WriteRewardValue…,
+    u8 active}, u16 buffCount, buffCount×{u32 instructorId, u32 stack},
+    u32 proficiency, u32 threshold, u8 level}, u32 retrieveCost, u32 refreshCost,
+    u32 nextRefresh}`。未知/畸形 ger 回空列表骨架。
+  - `0x5bcf cs_special_training_refresh → 0x5bd0 sc_special_training_refresh`：
+    请求 `{u8 roomId, u64 gerUID, u32 token}`，`token` 须等于当前
+    `special_training_next_refresh`；扣 50 钻石重摇单个营地（其余营地不动）。
+  - `0x5bd1 cs_special_training_fight → 0x5bd2 sc_special_training_fight`：
+    请求 `{u8 roomId, u32 instructorId, u64 gerUID, u32 token}`；用本人精灵
+    `MakePlayerActor` 对 5020 确定性 1v1 `ResolveBattle`，应答
+    `{u16 1, WriteStructDatas(...), u16 rewardCount + WriteRewardValue…}`（首条
+    胜利；失败 `{u16 1, …, u16 0}`），胜利把该教官置 `active=0` 并给
+    `1×20323`（终极教官给 3×20323）。
+  - `0x5bd3 cs_special_training_study → 0x5bd4 sc_special_training_study`：
+    请求 `{u8 roomId, u32 instructorId, u64 gerUID}`；消耗 1×20323
+    （特训学习器）加 10 熟练/层，校验前置营地 `31→11`、`32→12`、`42→41`
+    与满级（100 熟练 / 10 级）。
+  - `0x5bd5 cs_special_training_retrieve → 0x5bd6 sc_special_training_retrieve`：
+    请求 `{u8 roomId, u32 instructorId, u64 gerUID, u16 count}`；按 20 钻石/层
+    取回已学 buff 并清对应层。
+- 状态码：1 成功 / 0 非法参数或过期 token / 2 钻石不足 / 4 道具不足 /
+  5 满级或前置营地等级未达。
+- 配表：`xml/sPractice` 7 营地（11 初级攻击、12 初级防御、21 装备精通、
+  31 高级攻击、32 高级防御、41 符文精通、42 远古符文），`xml/sPractice/instructor`
+  46 教官池（1101-1103/1201-1203/2101-2111/3101-3105/3201-3205/4101-4104/
+  4201-4208 与 `10001..10007` 终极教官占位），`Catalog::special_training_rooms()`
+  / `FindSpecialTrainingRoom` / `IsSpecialTrainingInstructor`。
+- 资格：精灵 importance ≥ 73（粉/闪光 73、暗金 74），来自函数类型 847 文本与
+  `getGerImportance()` 0x49/0x4a 比较；不合资格回 status 0。
+- 状态与持久化（schema v83）：`Role` 增 `special_training_camps`（营地×6 教官槽 +
+  `ultimate_available`）、`special_training_buffs`（ger→room→instructor→stack）、
+  `special_training_next_refresh/roll/dirty/buffs_dirty`；`repository.cpp` 升
+  `kSchemaVersion = 83`，v82→v83 `CREATE TABLE IF NOT EXISTS
+  role_special_training_state(role_id,next_refresh,roll)` /
+  `role_special_training_camp(role_id,room_id,ultimate_available)` /
+  `role_special_training_master(role_id,room_id,slot,instructor_id,monster_tid,
+  quality,active)` / `role_special_training_buff(role_id,ger_id,room_id,
+  instructor_id,stack)`；`LoadSpecialTraining`/`SaveSpecialTraining` 同事务
+  DELETE+INSERT，变更前整份 `Role` 快照回滚。
+- 本地闭环常量（无配表证据）：刷新 50 钻、取回 20 钻/层、6 小时刷新周期、
+  每级 10 熟练、满级 10 级 / 100 熟练、战斗卡面 5020 品质 0、学习消耗
+  1×20323、战斗奖励 1（终极 3）×20323。
+- 推送：所有状态变更前 pre-push `0x5bce sc_special_training_info` 以重建面板，
+  再按命令推货币（`0x277f`/`0x277d`）/道具数量（`0x2976`）/新道具
+  （`0x2975`）。
+- 验证：`vertical_slice.py` 新增 1 条 7 步（info 7 营地/教官池/成本/不合格与畸形；
+  refresh 50 钻单营地重摇与坏 token；study 消耗 20323 + 双推送；前置门槛
+  status 5 不扣料、11 号营地升级解锁 31；retrieve 40 钻 2 层；fight 确定性胜利 +
+  structDatas + 1×20323 + 教官隐藏 + 重放/过期/不合格拒绝；付费刷新恢复阵容且
+  buff 保留、钻石轨迹收在 860，共 **566 PASS**）；`persistence_check.py` 新增
+  phase 136 五步（直查四表与 v83、SIGKILL 保留、SQL 置满熟练切终极教官
+  10007/3 奖励、击杀落 `ultimate_available=0`、再次 SIGKILL 保留、回拨 v82 删表
+  迁移重建空表，共 **532 PASS**）；`stub_report --no-log` 当前
+  **392 implemented / 864 stubs**。
+
 ---
 
 ## 5. 缺口（下一刀）

@@ -612,6 +612,16 @@ int SelfTest() {
          "cs_ger_skin_list reply is 0x28BD");
   expect(pkq::ResponseCommandFor(0x28F6) == 0x28F7,
          "cs_ger_skin_select reply is 0x28F7");
+  expect(pkq::ResponseCommandFor(0x5BCD) == 0x5BCE,
+         "cs_special_training_info reply is 0x5BCE");
+  expect(pkq::ResponseCommandFor(0x5BCF) == 0x5BD0,
+         "cs_special_training_refresh reply is 0x5BD0");
+  expect(pkq::ResponseCommandFor(0x5BD1) == 0x5BD2,
+         "cs_special_training_fight reply is 0x5BD2");
+  expect(pkq::ResponseCommandFor(0x5BD3) == 0x5BD4,
+         "cs_special_training_study reply is 0x5BD4");
+  expect(pkq::ResponseCommandFor(0x5BD5) == 0x5BD6,
+         "cs_special_training_retrieve reply is 0x5BD6");
   expect(pkq::ResponseCommandFor(0x5B69) == 0x5B6B, "cs_rate_info reply is 0x5B6B");
   expect(pkq::ResponseCommandFor(0x5B6C) == 0x5B6F, "cs_rate_class reply is 0x5B6F");
   expect(pkq::ResponseCommandFor(0x5B70) == 0x5B71, "cs_rate_search reply is 0x5B71");

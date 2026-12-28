@@ -43,6 +43,11 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
   // client's cs_/sc_ pairs skip ids it uses for other commands, so the table has
   // to be listed. Anything not in it keeps the generic +1.
   switch (request_cmd) {
+    case 0x5BCD: return 0x5BCE;  // cs_special_training_info -> sc_special_training_info
+    case 0x5BCF: return 0x5BD0;  // cs_special_training_refresh -> sc_special_training_refresh
+    case 0x5BD1: return 0x5BD2;  // cs_special_training_fight -> sc_special_training_fight
+    case 0x5BD3: return 0x5BD4;  // cs_special_training_study -> sc_special_training_study
+    case 0x5BD5: return 0x5BD6;  // cs_special_training_retrieve -> sc_special_training_retrieve
     case 0x5AA1: return 0x5AA3;  // cs_gerBook_info -> sc_gerBook_info
     case 0x5AA4: return 0x5AA6;  // cs_gerBook_rank -> sc_gerBook_rank
     case 0x5AA7: return 0x5AA9;  // cs_gerBook_task -> sc_gerBook_task

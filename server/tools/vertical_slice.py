@@ -741,6 +741,18 @@ CMD_GER_SKIN_LIST = 0x28BC
 SC_GER_SKIN_LIST = 0x28BD
 CMD_GER_SKIN_SELECT = 0x28F6
 SC_GER_SKIN_SELECT = 0x28F7
+# 精灵特训 (M54 A3 切片 15): PM_SpecialTrainingManager, all replies request+1.
+CMD_SPECIAL_TRAINING_INFO = 0x5BCD
+SC_SPECIAL_TRAINING_INFO = 0x5BCE
+CMD_SPECIAL_TRAINING_REFRESH = 0x5BCF
+SC_SPECIAL_TRAINING_REFRESH = 0x5BD0
+CMD_SPECIAL_TRAINING_FIGHT = 0x5BD1
+SC_SPECIAL_TRAINING_FIGHT = 0x5BD2
+CMD_SPECIAL_TRAINING_STUDY = 0x5BD3
+SC_SPECIAL_TRAINING_STUDY = 0x5BD4
+CMD_SPECIAL_TRAINING_RETRIEVE = 0x5BD5
+SC_SPECIAL_TRAINING_RETRIEVE = 0x5BD6
+SPECIAL_TRAINING_STUDY_ITEM = 20323
 SC_GER_SKIN_UNLOCK = 0x28D1
 CMD_HOME_BUILD = 0x5143
 CMD_HOME_UP_STAGE = 0x5145
@@ -2162,6 +2174,119 @@ def item_use_real(client: "Client", uid: int, count: int = 1) -> dict:
     return out
 
 
+def read_reward_template_value(r: "Reader") -> dict:
+    """PM_RewardView::readRewardTemplateValue: u8 kind + u32 packed value."""
+    kind = r.u8()
+    raw = r.u32()
+    if kind >= 6:
+        return {"kind": kind, "item": raw >> 16, "count": raw & 0xFFFF}
+    return {"kind": kind, "item": None, "count": raw}
+
+
+def special_training_info(client: "Client", ger_uid: int) -> dict:
+    """cs_special_training_info 0x5BCD -> 0x5BCE."""
+    reply = client.call(CMD_SPECIAL_TRAINING_INFO, struct.pack(">Q", ger_uid))
+    assert reply.cmd == SC_SPECIAL_TRAINING_INFO, hex(reply.cmd)
+    r = Reader(reply.payload)
+    uid = r.u64()
+    rooms = []
+    for _ in range(r.u16()):
+        room = {"room_id": r.u8(), "masters": []}
+        for _ in range(r.u16()):
+            master = {
+                "instructor_id": r.u32(),
+                "monster_tid": r.u32(),
+                "quality": r.u8(),
+                "rewards": [read_reward_template_value(r)
+                            for _ in range(r.u16())],
+                "costs": [read_reward_template_value(r)
+                          for _ in range(r.u16())],
+                "active": r.u8(),
+            }
+            room["masters"].append(master)
+        room["buffs"] = [(r.u32(), r.u32()) for _ in range(r.u16())]
+        room["proficiency"] = r.u32()
+        room["threshold"] = r.u32()
+        room["level"] = r.u8()
+        rooms.append(room)
+    out = {
+        "uid": uid,
+        "rooms": rooms,
+        "retrieve_cost": r.u32(),
+        "refresh_cost": r.u32(),
+        "refresh_time": r.u32(),
+        "consumed": r.pos == len(r.data),
+    }
+    return out
+
+
+def special_training_refresh(client: "Client", ger_uid: int,
+                             room_id: int) -> dict:
+    """cs_special_training_refresh 0x5BCF {u64,u8} -> 0x5BD0."""
+    reply = client.call(CMD_SPECIAL_TRAINING_REFRESH,
+                        struct.pack(">QB", ger_uid, room_id))
+    assert reply.cmd == SC_SPECIAL_TRAINING_REFRESH, hex(reply.cmd)
+    r = Reader(reply.payload)
+    return {
+        "uid": r.u64(), "room_id": r.u8(), "status": r.u8(),
+        "consumed": r.pos == len(r.data),
+    }
+
+
+def special_training_fight(client: "Client", ger_uid: int, room_id: int,
+                           instructor_id: int, refresh_time: int,
+                           master_index: int) -> dict:
+    """cs_special_training_fight 0x5BD1 -> 0x5BD2."""
+    reply = client.call(
+        CMD_SPECIAL_TRAINING_FIGHT,
+        struct.pack(">QBIIB", ger_uid, room_id, instructor_id, refresh_time,
+                    master_index))
+    assert reply.cmd == SC_SPECIAL_TRAINING_FIGHT, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = {
+        "uid": r.u64(), "room_id": r.u8(), "instructor_id": r.u32(),
+        "master_index": r.u8(), "status": r.u8(),
+    }
+    if out["status"] in (1, 2):
+        out["fights"] = [read_fight_block(r) for _ in range(r.u16())]
+        out["rewards"] = [read_reward_template_value(r)
+                          for _ in range(r.u16())]
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def special_training_study(client: "Client", ger_uid: int, room_id: int,
+                           instructor_id: int, refresh_time: int,
+                           master_index: int) -> dict:
+    """cs_special_training_study 0x5BD3 -> 0x5BD4."""
+    reply = client.call(
+        CMD_SPECIAL_TRAINING_STUDY,
+        struct.pack(">QBIIB", ger_uid, room_id, instructor_id, refresh_time,
+                    master_index))
+    assert reply.cmd == SC_SPECIAL_TRAINING_STUDY, hex(reply.cmd)
+    r = Reader(reply.payload)
+    return {
+        "uid": r.u64(), "room_id": r.u8(), "instructor_id": r.u32(),
+        "master_index": r.u8(), "status": r.u8(),
+        "consumed": r.pos == len(r.data),
+    }
+
+
+def special_training_retrieve(client: "Client", ger_uid: int, room_id: int,
+                              instructor_id: int, count: int) -> dict:
+    """cs_special_training_retrieve 0x5BD5 -> 0x5BD6."""
+    reply = client.call(
+        CMD_SPECIAL_TRAINING_RETRIEVE,
+        struct.pack(">QBII", ger_uid, room_id, instructor_id, count))
+    assert reply.cmd == SC_SPECIAL_TRAINING_RETRIEVE, hex(reply.cmd)
+    r = Reader(reply.payload)
+    return {
+        "uid": r.u64(), "room_id": r.u8(), "instructor_id": r.u32(),
+        "status": r.u8(), "count": r.u32(),
+        "consumed": r.pos == len(r.data),
+    }
+
+
 def _ger_encode_save_members(members: list[dict]) -> bytes:
     body = struct.pack(">H", len(members))
     for member in members:
@@ -2558,7 +2683,9 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # M41 Alpha 巨化推精灵更新 0x48B0.
                                SC_ALPHA_GER_UPDATE,
                                # M54 精灵皮肤解锁推送 0x28D1.
-                               SC_GER_SKIN_UNLOCK):
+                               SC_GER_SKIN_UNLOCK,
+                               # M54 A3 精灵特训状态 pre-push 0x5BCE.
+                               SC_SPECIAL_TRAINING_INFO):
             if response.cmd == reply_cmd:
                 break
             self.pushes.append(response)
@@ -20729,6 +20856,378 @@ def run(port: int, account: str) -> bool:
         f"1381={sk_sel_38090}/{sk_rec_38090.get('skin_id')} "
         f"bad={sk_sel_bad_ger} final={sk_sel_final}/{sk_records_final}")
     sk.close()
+
+    # 28y. M54 A3 切片 15 — 精灵特训 (0x5BCD/0x5BCF/0x5BD1/0x5BD3/0x5BD5,
+    # schema v83). functionType 847 + xml/sPractice: only 粉宠/暗金宠
+    # (importance 73/74) train; seven camps share instructors per role; every
+    # reply is request+1; state changes pre-push 0x5BCE so the open panel
+    # rebuilds before 0x5BD4 playSuccess. Study consumes 特训学习器 20323 and
+    # raises proficiency by one; 31/32/42 are level-gated by 11/12/41; diamond
+    # refresh rerolls only the requested camp; retrieve refunds up to the
+    # trained stack for 20 diamonds each; fight clears the master and pays one
+    # 20323 (ultimate pays three).
+    st = login_extra(account + "st")
+    drain_pushes(st)
+    st_draw_ger = mail_draw(st, mail_grant(
+        st, MAIL_BOX, MAIL_TID, "st ger 37010", 0, 0, 37010, 1))
+    drain_pushes(st)
+    st_gers0 = all_ger_records(st)
+    st_starter = next(row for row in st_gers0 if row["type_id"] == 5020)
+    st_37010 = next(row for row in st_gers0 if row["type_id"] == 37010)
+    st_uid = st_37010["ger_id"]
+    st_uid_starter = st_starter["ger_id"]
+    st_snap0 = role_snapshot(st)
+    st_info0 = special_training_info(st, st_uid)
+    st_info_ineligible = special_training_info(st, st_uid_starter)
+    st_info_trailing_reply = st.call(
+        CMD_SPECIAL_TRAINING_INFO, struct.pack(">Q", st_uid) + b"\x00")
+    st_info_trailing = Reader(st_info_trailing_reply.payload)
+    st_info_trailing_uid = st_info_trailing.u64()
+    st_info_trailing_rooms = st_info_trailing.u16()
+    st_info_trailing_ret = st_info_trailing.u32()
+    st_info_trailing_ref = st_info_trailing.u32()
+    st_info_trailing_time = st_info_trailing.u32()
+    st_info_trailing_done = st_info_trailing.pos == len(st_info_trailing.data)
+    st_rooms0 = {r["room_id"]: r for r in st_info0["rooms"]}
+    st_room_ids = [r["room_id"] for r in st_info0["rooms"]]
+    st_room_pools = {
+        11: {1101, 1102, 1103},
+        12: {1201, 1202, 1203},
+        21: set(range(2101, 2112)),
+        31: {3101, 3102, 3103, 3104, 3105},
+        32: {3201, 3202, 3203, 3204, 3205},
+        41: {4101, 4102, 4103, 4104},
+        42: set(range(4201, 4209)),
+    }
+    st_room_counts = {r: len(st_rooms0[r]["masters"])
+                      for r in st_rooms0}
+    st_all_masters_ok = all(
+        m["monster_tid"] == 5020 and m["quality"] == 0 and m["active"] == 1
+        and m["rewards"] == [{"kind": 6, "item": 20323, "count": 1}]
+        and m["costs"] == [{"kind": 6, "item": 20323, "count": 1}]
+        for room in st_info0["rooms"] for m in room["masters"])
+    st_room_pools_ok = all(
+        all(m["instructor_id"] in st_room_pools[room_id]
+            for m in st_rooms0[room_id]["masters"])
+        and len({m["instructor_id"] for m in st_rooms0[room_id]["masters"]})
+        == len(st_rooms0[room_id]["masters"])
+        for room_id in st_room_pools)
+    st_token = st_info0["refresh_time"]
+    st_m11 = st_rooms0[11]["masters"][0]
+    st_m11_id = st_m11["instructor_id"]
+    st_m31 = st_rooms0[31]["masters"][0]
+    st_m31_id = st_m31["instructor_id"]
+    st_m21_before = [(m["instructor_id"], m["active"])
+                     for m in st_rooms0[21]["masters"]]
+    st_m11_roster0 = [m["instructor_id"] for m in st_rooms0[11]["masters"]]
+    st_refresh_insuff = special_training_refresh(st, st_uid, 21)
+    st_study_insuff = special_training_study(
+        st, st_uid, 11, st_m11_id, st_token, 1)
+    st_info_after_insuff = special_training_info(st, st_uid)
+    st_rooms_after_insuff = {
+        r["room_id"]: r for r in st_info_after_insuff["rooms"]}
+    failures += not step(
+        "M54 0x5BCD cs_special_training_info returns seven camps with all "
+        "six-slot pools for importance 73, one shared refresh timer and "
+        "20/50 diamond costs; ineligible spirits get zero rooms and malformed "
+        "requests an empty reply",
+        st_draw_ger == 1
+        and st_snap0["gold"] == 0
+        and st_room_ids == [11, 12, 21, 31, 32, 41, 42]
+        and st_room_counts == {11: 3, 12: 3, 21: 6, 31: 5, 32: 5, 41: 4,
+                               42: 6}
+        and st_all_masters_ok and st_room_pools_ok
+        and st_info0["uid"] == st_uid and st_info0["consumed"]
+        and st_info0["retrieve_cost"] == 20
+        and st_info0["refresh_cost"] == 50
+        and st_token > 0
+        and all(r["proficiency"] == 0 and r["threshold"] == 10
+                and r["level"] == 0 and r["buffs"] == []
+                for r in st_info0["rooms"])
+        and st_info_ineligible["uid"] == st_uid_starter
+        and st_info_ineligible["rooms"] == []
+        and st_info_ineligible["consumed"]
+        and st_info_trailing_uid == 0 and st_info_trailing_rooms == 0
+        and st_info_trailing_ret == 20 and st_info_trailing_ref == 50
+        and st_info_trailing_time == 0 and st_info_trailing_done
+        and st_refresh_insuff["status"] == 2
+        and st_refresh_insuff["consumed"]
+        and st_study_insuff["status"] == 4
+        and st_study_insuff["consumed"]
+        and st_rooms_after_insuff[21]["masters"]
+            == st_rooms0[21]["masters"]
+        and [(m["instructor_id"], m["active"])
+             for m in st_rooms_after_insuff[21]["masters"]]
+            == st_m21_before
+        and role_snapshot(st)["gold"] == 0,
+        f"draw={st_draw_ger} snap0={(st_snap0['uid'], st_snap0['gold'])} "
+        f"ids={st_room_ids} counts={st_room_counts} "
+        f"masters_ok={st_all_masters_ok}/{st_room_pools_ok} "
+        f"info0={st_info0} ineligible={st_info_ineligible} trailing="
+        f"({st_info_trailing_uid},{st_info_trailing_rooms},"
+        f"{st_info_trailing_ret},{st_info_trailing_ref},"
+        f"{st_info_trailing_time},{st_info_trailing_done}) "
+        f"insuff=({st_refresh_insuff},{st_study_insuff}) "
+        f"after={ {k: (v['proficiency'], v['threshold'], v['level'], len(v['masters'])) for k, v in st_rooms_after_insuff.items()} }")
+
+    st_fund_draws = [
+        mail_draw(st, mail_grant(
+            st, MAIL_BOX, MAIL_TID, "st diamonds", 20008, 1000)),
+        mail_draw(st, mail_grant(
+            st, MAIL_BOX, MAIL_TID, "st study items 20323",
+            SPECIAL_TRAINING_STUDY_ITEM, 20)),
+    ]
+    drain_pushes(st)
+    st_snap_funded = role_snapshot(st)
+    st_bag_funded = dict(bag_items(st))
+    st_refresh_cmd = special_training_refresh(st, st_uid, 21)
+    st_snap_after_refresh = role_snapshot(st)
+    st_info_after_refresh = special_training_info(st, st_uid)
+    st_rooms_after_refresh = {
+        r["room_id"]: r for r in st_info_after_refresh["rooms"]}
+    st_room21_after = [(m["instructor_id"], m["active"])
+                       for m in st_rooms_after_refresh[21]["masters"]]
+    st_m11_roster_after_refresh = [
+        m["instructor_id"] for m in st_rooms_after_refresh[11]["masters"]]
+    st_refresh_bad_room = special_training_refresh(st, st_uid, 99)
+    st_refresh_bad_ger = special_training_refresh(st, st_uid_starter, 21)
+    st_refresh_trailing_reply = st.call(
+        CMD_SPECIAL_TRAINING_REFRESH,
+        struct.pack(">QB", st_uid, 21) + b"\x00")
+    st_refresh_trailing_reader = Reader(st_refresh_trailing_reply.payload)
+    st_refresh_trailing = {
+        "uid": st_refresh_trailing_reader.u64(),
+        "room_id": st_refresh_trailing_reader.u8(),
+        "status": st_refresh_trailing_reader.u8(),
+        "consumed": (st_refresh_trailing_reader.pos
+                     == len(st_refresh_trailing_reader.data)),
+    }
+    failures += not step(
+        "M54 cs_special_training_refresh 0x5BCF spends 50 diamonds, rerolls "
+        "only the requested camp on a new roll, keeps the shared timer and "
+        "other camps intact, and refuses unknown rooms/ineligible spirits",
+        st_fund_draws == [1, 1]
+        and st_snap_funded["gold"] == 1000
+        and st_bag_funded.get(SPECIAL_TRAINING_STUDY_ITEM) == 20
+        and st_refresh_cmd == {
+            "uid": st_uid, "room_id": 21, "status": 1, "consumed": True}
+        and st_snap_after_refresh["gold"] == 950
+        and st_info_after_refresh["consumed"]
+        and st_info_after_refresh["refresh_time"] == st_token
+        and st_room21_after != st_m21_before
+        and len(set(st_room21_after)) == 6
+        and all(instr in st_room_pools[21] and active == 1
+                for instr, active in st_room21_after)
+        and st_m11_roster_after_refresh == st_m11_roster0
+        and st_rooms_after_refresh[11]["masters"] == st_rooms0[11]["masters"]
+        and st_refresh_bad_room["status"] == 0
+        and st_refresh_bad_room["consumed"]
+        and st_refresh_bad_ger["status"] == 0
+        and st_refresh_bad_ger["consumed"]
+        and st_refresh_trailing["status"] == 0
+        and st_refresh_trailing["consumed"]
+        and role_snapshot(st)["gold"] == 950,
+        f"draws={st_fund_draws} funded={st_snap_funded['gold']} "
+        f"bag={st_bag_funded.get(SPECIAL_TRAINING_STUDY_ITEM)} "
+        f"refresh={st_refresh_cmd} gold={st_snap_after_refresh['gold']} "
+        f"room21={st_m21_before}->{st_room21_after} "
+        f"room11={st_m11_roster0}->{st_m11_roster_after_refresh} "
+        f"bad=({st_refresh_bad_room},{st_refresh_bad_ger}) "
+        f"trailing={st_refresh_trailing} final_gold="
+        f"{role_snapshot(st)['gold']}")
+
+    # Study once on room 11 so its level can gate room 31.
+    st.pushes.clear()
+    st_study1 = special_training_study(
+        st, st_uid, 11, st_m11_id, st_token, 1)
+    st.call(CMD_VERSION)
+    st_study1_frames = list(st.pushes)
+    st_info_study1 = special_training_info(st, st_uid)
+    st_rooms_study1 = {r["room_id"]: r for r in st_info_study1["rooms"]}
+    st_bag_study1 = dict(bag_items(st))
+    st_study1_push_kinds = sorted({f.cmd for f in st_study1_frames})
+    failures += not step(
+        "M54 cs_special_training_study 0x5BD3 consumes one 特训学习器 20323, "
+        "raises room proficiency/buff stack and pre-pushes 0x5BCE plus the "
+        "item update",
+        st_study1 == {
+            "uid": st_uid, "room_id": 11, "instructor_id": st_m11_id,
+            "master_index": 1, "status": 1, "consumed": True}
+        and SC_SPECIAL_TRAINING_INFO in st_study1_push_kinds
+        and 0x2976 in st_study1_push_kinds
+        and st_rooms_study1[11]["proficiency"] == 1
+        and st_rooms_study1[11]["threshold"] == 10
+        and st_rooms_study1[11]["level"] == 0
+        and st_rooms_study1[11]["buffs"] == [(st_m11_id, 1)]
+        and st_rooms_study1[11]["masters"][0]["active"] == 1
+        and st_bag_study1.get(SPECIAL_TRAINING_STUDY_ITEM) == 19
+        and role_snapshot(st)["gold"] == 950,
+        f"study1={st_study1} pushes={st_study1_push_kinds} "
+        f"room11={st_rooms_study1.get(11)} "
+        f"bag={st_bag_study1.get(SPECIAL_TRAINING_STUDY_ITEM)} "
+        f"gold={role_snapshot(st)['gold']}")
+
+    st_m31_now = st_rooms_after_refresh[31]["masters"][0]
+    st_m31_id = st_m31_now["instructor_id"]
+    st_study31_9 = [
+        special_training_study(st, st_uid, 31, st_m31_id, st_token, 1)
+        for _ in range(9)
+    ]
+    st_study31_blocked = special_training_study(
+        st, st_uid, 31, st_m31_id, st_token, 1)
+    st_info_blocked = special_training_info(st, st_uid)
+    st_rooms_blocked = {r["room_id"]: r for r in st_info_blocked["rooms"]}
+    st_bag_blocked = dict(bag_items(st))
+    failures += not step(
+        "M54 special-training prerequisite gate refuses the tenth room-31 "
+        "study (level 1 > room 11 level 0) with status 5 without consuming an "
+        "item",
+        all(r["status"] == 1 for r in st_study31_9)
+        and st_study31_blocked["status"] == 5
+        and st_study31_blocked["consumed"]
+        and st_rooms_blocked[31]["proficiency"] == 9
+        and st_rooms_blocked[31]["level"] == 0
+        and st_rooms_blocked[31]["threshold"] == 10
+        and st_rooms_blocked[31]["buffs"] == [(st_m31_id, 9)]
+        and st_bag_blocked.get(SPECIAL_TRAINING_STUDY_ITEM) == 10,
+        f"nine={[r['status'] for r in st_study31_9]} "
+        f"blocked={st_study31_blocked} room31={st_rooms_blocked.get(31)} "
+        f"bag={st_bag_blocked.get(SPECIAL_TRAINING_STUDY_ITEM)}")
+
+    # Lift room 11 from 1 to 10 (level 1), then the last 20323 unlocks room 31.
+    st_study11_9 = [
+        special_training_study(st, st_uid, 11, st_m11_id, st_token, 1)
+        for _ in range(9)
+    ]
+    st_study31_ok = special_training_study(
+        st, st_uid, 31, st_m31_id, st_token, 1)
+    st_info_lvl1 = special_training_info(st, st_uid)
+    st_rooms_lvl1 = {r["room_id"]: r for r in st_info_lvl1["rooms"]}
+    st_bag_empty = dict(bag_items(st))
+    st_snap_lvl1 = role_snapshot(st)
+    failures += not step(
+        "M54 room-11 reaches proficiency 10 / level 1 and unlocks the room-31 "
+        "tenth study; both threshold labels move to the next level",
+        all(r["status"] == 1 for r in st_study11_9)
+        and st_study31_ok["status"] == 1
+        and st_rooms_lvl1[11]["proficiency"] == 10
+        and st_rooms_lvl1[11]["threshold"] == 10
+        and st_rooms_lvl1[11]["level"] == 1
+        and st_rooms_lvl1[11]["buffs"] == [(st_m11_id, 10)]
+        and st_rooms_lvl1[31]["proficiency"] == 10
+        and st_rooms_lvl1[31]["threshold"] == 10
+        and st_rooms_lvl1[31]["level"] == 1
+        and st_rooms_lvl1[31]["buffs"] == [(st_m31_id, 10)]
+        and st_bag_empty.get(SPECIAL_TRAINING_STUDY_ITEM, 0) == 0
+        and st_snap_lvl1["gold"] == 950,
+        f"study11={[r['status'] for r in st_study11_9]} "
+        f"study31={st_study31_ok} room11={st_rooms_lvl1.get(11)} "
+        f"room31={st_rooms_lvl1.get(31)} "
+        f"bag={st_bag_empty.get(SPECIAL_TRAINING_STUDY_ITEM)}")
+
+    st_retrieve_bad_count = special_training_retrieve(
+        st, st_uid, 11, st_m11_id, 99)
+    st_retrieve_bad_ger = special_training_retrieve(
+        st, st_uid_starter, 11, st_m11_id, 1)
+    st_retrieve_ok = special_training_retrieve(
+        st, st_uid, 11, st_m11_id, 2)
+    st_snap_after_retrieve = role_snapshot(st)
+    st_info_retrieved = special_training_info(st, st_uid)
+    st_rooms_retrieved = {
+        r["room_id"]: r for r in st_info_retrieved["rooms"]}
+    failures += not step(
+        "M54 cs_special_training_retrieve 0x5BD5 refunds two studies for 40 "
+        "diamonds, lowers room proficiency/buff stack and refuses over-count "
+        "or ineligible requests without spending",
+        st_retrieve_bad_count["status"] == 0
+        and st_retrieve_bad_count["count"] == 0
+        and st_retrieve_bad_count["consumed"]
+        and st_retrieve_bad_ger["status"] == 0
+        and st_retrieve_bad_ger["consumed"]
+        and st_retrieve_ok["status"] == 1
+        and st_retrieve_ok["count"] == 2
+        and st_retrieve_ok["consumed"]
+        and st_snap_after_retrieve["gold"] == 910
+        and st_rooms_retrieved[11]["proficiency"] == 8
+        and st_rooms_retrieved[11]["threshold"] == 10
+        and st_rooms_retrieved[11]["level"] == 0
+        and st_rooms_retrieved[11]["buffs"] == [(st_m11_id, 8)]
+        and st_rooms_retrieved[31]["proficiency"] == 10
+        and st_rooms_retrieved[31]["buffs"] == [(st_m31_id, 10)],
+        f"bad=({st_retrieve_bad_count},{st_retrieve_bad_ger}) "
+        f"ok={st_retrieve_ok} gold={st_snap_after_retrieve['gold']} "
+        f"room11={st_rooms_retrieved.get(11)} "
+        f"room31={st_rooms_retrieved.get(31)}")
+
+    # Fight the room-11 index-1 master (still active after study). The enemy is
+    # the fixed 5020 level-1 training monster, so 37010 wins and the reward is
+    # one 20323 (which becomes a fresh stack after the bag hit 0).
+    st_fight = special_training_fight(
+        st, st_uid, 11, st_m11_id, st_token, 1)
+    st_info_fought = special_training_info(st, st_uid)
+    st_rooms_fought = {r["room_id"]: r for r in st_info_fought["rooms"]}
+    st_bag_fought = dict(bag_items(st))
+    st_fight_again = special_training_fight(
+        st, st_uid, 11, st_m11_id, st_token, 1)
+    st_fight_bad_token = special_training_fight(
+        st, st_uid, 11, st_m11_id, st_token + 1, 1)
+    st_fight_bad_ger = special_training_fight(
+        st, st_uid_starter, 11, st_m11_id, st_token, 1)
+    failures += not step(
+        "M54 cs_special_training_fight 0x5BD1 wins a deterministic fight, "
+        "returns structDatas + one 20323 reward, hides the defeated master "
+        "and refuses a second challenge / stale timer / ineligible spirit",
+        st_fight["uid"] == st_uid and st_fight["room_id"] == 11
+        and st_fight["instructor_id"] == st_m11_id
+        and st_fight["master_index"] == 1
+        and st_fight["status"] == 1 and st_fight["consumed"]
+        and len(st_fight.get("fights", [])) == 1
+        and st_fight["fights"][0]["win"] == 1
+        and len(st_fight["fights"][0]["fighters"]) == 2
+        and st_fight["fights"][0]["fighters"][0]["type"] == 37010
+        and st_fight["fights"][0]["fighters"][1]["type"] == 5020
+        and st_fight["rewards"] == [{"kind": 6, "item": 20323, "count": 1}]
+        and st_rooms_fought[11]["masters"][0]["active"] == 0
+        and st_rooms_fought[11]["proficiency"] == 8
+        and st_rooms_fought[11]["buffs"] == [(st_m11_id, 8)]
+        and st_bag_fought.get(SPECIAL_TRAINING_STUDY_ITEM) == 1
+        and st_fight_again["status"] == 0
+        and st_fight_again["consumed"]
+        and st_fight_bad_token["status"] == 0
+        and st_fight_bad_token["consumed"]
+        and st_fight_bad_ger["status"] == 0
+        and st_fight_bad_ger["consumed"]
+        and dict(bag_items(st)).get(SPECIAL_TRAINING_STUDY_ITEM) == 1,
+        f"fight={st_fight} again={st_fight_again} "
+        f"bad_token={st_fight_bad_token} bad_ger={st_fight_bad_ger} "
+        f"room11={st_rooms_fought.get(11)} "
+        f"bag={st_bag_fought.get(SPECIAL_TRAINING_STUDY_ITEM)}")
+
+    st_refresh_after_fight = special_training_refresh(st, st_uid, 11)
+    st_info_after_reset = special_training_info(st, st_uid)
+    st_rooms_after_reset = {
+        r["room_id"]: r for r in st_info_after_reset["rooms"]}
+    st_snap_final = role_snapshot(st)
+    failures += not step(
+        "M54 paid refresh after a fight restores the room-11 roster (all "
+        "masters active again), keeps learned buffs/proficiency and leaves "
+        "the other camps untouched",
+        st_refresh_after_fight["status"] == 1
+        and st_refresh_after_fight["consumed"]
+        and st_rooms_after_reset[11]["proficiency"] == 8
+        and st_rooms_after_reset[11]["buffs"] == [(st_m11_id, 8)]
+        and all(m["active"] == 1
+                for m in st_rooms_after_reset[11]["masters"])
+        and len(st_rooms_after_reset[11]["masters"]) == 3
+        and st_rooms_after_reset[31]["proficiency"] == 10
+        and st_rooms_after_reset[31]["buffs"] == [(st_m31_id, 10)]
+        and st_rooms_after_reset[31]["masters"]
+            == st_rooms_retrieved[31]["masters"]
+        and st_snap_final["gold"] == 860,
+        f"refresh={st_refresh_after_fight} room11="
+        f"{st_rooms_after_reset.get(11)} room31="
+        f"{st_rooms_after_reset.get(31)} gold={st_snap_final['gold']}")
+    st.close()
 
     viewer.close()
     client.close()

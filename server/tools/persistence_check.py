@@ -455,6 +455,10 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             ger_set_tag, ger_saved_tag, ger_change_tag,
                             ger_skin_list, ger_skin_select, item_use_real,
                             all_ger_records,
+                            special_training_info, special_training_refresh,
+                            special_training_fight, special_training_study,
+                            special_training_retrieve,
+                            SPECIAL_TRAINING_STUDY_ITEM,
                             alpha_ger_bag_list, alpha_ger_attr,
                             alpha_ger_up_fight, alpha_ger_down_fight,
                             alpha_ger_up_enormous_exp,
@@ -574,7 +578,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 82
+SCHEMA_VERSION = 83
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -21212,6 +21216,314 @@ def main() -> int:
             f"list37010={ae135_mig_list_37010} "
             f"list38090={ae135_mig_list_38090} rec={ae135_mig_records} "
             f"sel={ae135_mig_sel} uid={ae135_mig_uid}/{ae135_role}")
+
+        print("\nPhase 136: 精灵特训 (0x5BCD/0x5BCF/0x5BD1/0x5BD3/0x5BD5, schema v83)")
+        ae136_acct = "ae136_" + str(args.port)
+        ae136 = login(args.port, ae136_acct)
+        drain_pushes(ae136)
+        ae136_role = role_snapshot(ae136)["uid"]
+        ae136_draws = [
+            mail_draw(ae136, mail_grant(
+                ae136, MAIL_BOX, MAIL_TID, "ae136 ger 37010", 0, 0, 37010, 1)),
+            mail_draw(ae136, mail_grant(
+                ae136, MAIL_BOX, MAIL_TID, "ae136 item 20323",
+                SPECIAL_TRAINING_STUDY_ITEM, 5)),
+            mail_draw(ae136, mail_grant(
+                ae136, MAIL_BOX, MAIL_TID, "ae136 diamonds", 20008, 2000)),
+        ]
+        drain_pushes(ae136)
+        ae136_gers = all_ger_records(ae136)
+        ae136_uid = next(
+            row["ger_id"] for row in ae136_gers if row["type_id"] == 37010)
+        ae136_info0 = special_training_info(ae136, ae136_uid)
+        ae136_token = ae136_info0["refresh_time"]
+        ae136_rooms0 = {r["room_id"]: r for r in ae136_info0["rooms"]}
+        ae136_refresh = special_training_refresh(ae136, ae136_uid, 11)
+        ae136_info_ref = special_training_info(ae136, ae136_uid)
+        ae136_rooms_ref = {r["room_id"]: r for r in ae136_info_ref["rooms"]}
+        ae136_m11 = ae136_rooms_ref[11]["masters"][0]["instructor_id"]
+        ae136_study1 = special_training_study(
+            ae136, ae136_uid, 11, ae136_m11, ae136_token, 1)
+        ae136_study2 = special_training_study(
+            ae136, ae136_uid, 11, ae136_m11, ae136_token, 1)
+        ae136_retrieve = special_training_retrieve(
+            ae136, ae136_uid, 11, ae136_m11, 1)
+        ae136_info_pre = special_training_info(ae136, ae136_uid)
+        ae136_rooms_pre = {r["room_id"]: r for r in ae136_info_pre["rooms"]}
+        ae136_fight = special_training_fight(
+            ae136, ae136_uid, 11, ae136_m11, ae136_token, 1)
+        ae136_info_fight = special_training_info(ae136, ae136_uid)
+        ae136_rooms_fight = {
+            r["room_id"]: r for r in ae136_info_fight["rooms"]}
+        ae136_pre_bag = dict(bag_items(ae136))
+        ae136_pre_snap = role_snapshot(ae136)
+        ae136.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        ae136_db_state = con.execute(
+            "SELECT next_refresh,roll FROM role_special_training_state "
+            "WHERE role_id=?", (ae136_role,)).fetchone()
+        ae136_db_camps = con.execute(
+            "SELECT room_id,ultimate_available FROM role_special_training_camp "
+            "WHERE role_id=? ORDER BY room_id", (ae136_role,)).fetchall()
+        ae136_db_masters = con.execute(
+            "SELECT room_id,slot,instructor_id,monster_tid,quality,active FROM "
+            "role_special_training_master WHERE role_id=? "
+            "ORDER BY room_id,slot", (ae136_role,)).fetchall()
+        ae136_db_buffs = con.execute(
+            "SELECT ger_id,room_id,instructor_id,stack FROM "
+            "role_special_training_buff WHERE role_id=?",
+            (ae136_role,)).fetchall()
+        ae136_db_items = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? AND item_id=?",
+            (ae136_role, SPECIAL_TRAINING_STUDY_ITEM)).fetchall()
+        ae136_pre_schema = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        ae136_masters11 = [
+            row for row in ae136_db_masters if row[0] == 11]
+        ae136_masters21 = [
+            row for row in ae136_db_masters if row[0] == 21]
+        ae136_pre_db_ok = (
+            ae136_db_state is not None
+            and ae136_db_state[0] == ae136_token
+            and ae136_db_state[1] > 0
+            and ae136_db_camps == [
+                (11, 1), (12, 1), (21, 1), (31, 1), (32, 1), (41, 1),
+                (42, 1)]
+            and len(ae136_db_masters) == 42
+            and ae136_masters11 == [
+                (11, 0, ae136_m11, 5020, 0, 0),
+                (11, 1, ae136_rooms_ref[11]["masters"][1]["instructor_id"],
+                 5020, 0, 1),
+                (11, 2, ae136_rooms_ref[11]["masters"][2]["instructor_id"],
+                 5020, 0, 1),
+                (11, 3, 0, 0, 0, 0),
+                (11, 4, 0, 0, 0, 0),
+                (11, 5, 0, 0, 0, 0)]
+            and ae136_masters21[0] == (
+                21, 0,
+                ae136_rooms_ref[21]["masters"][0]["instructor_id"],
+                5020, 0, 1)
+            and ae136_db_buffs == [(ae136_uid, 11, ae136_m11, 1)]
+            and ae136_db_items == [(SPECIAL_TRAINING_STUDY_ITEM, 4)]
+            and ae136_pre_schema == SCHEMA_VERSION)
+        failures += not step(
+            "0x5BCD..0x5BD6 refresh/study/retrieve/fight write "
+            "role_special_training_state/camp/master/buff rows (7 camps, 42 "
+            "master slots, one stack-1 buff, defeated slot active 0) and the "
+            "20323 bag count lands at 4 before SIGKILL",
+            ae136_draws == [1, 1, 1]
+            and ae136_refresh["status"] == 1
+            and ae136_study1["status"] == 1
+            and ae136_study2["status"] == 1
+            and ae136_retrieve == {
+                "uid": ae136_uid, "room_id": 11,
+                "instructor_id": ae136_m11, "status": 1, "count": 1,
+                "consumed": True}
+            and ae136_rooms_pre[11]["proficiency"] == 1
+            and ae136_rooms_pre[11]["buffs"] == [(ae136_m11, 1)]
+            and ae136_fight["status"] == 1
+            and ae136_fight["rewards"] == [
+                {"kind": 6, "item": SPECIAL_TRAINING_STUDY_ITEM,
+                 "count": 1}]
+            and ae136_rooms_fight[11]["masters"][0]["active"] == 0
+            and ae136_rooms_fight[11]["proficiency"] == 1
+            and ae136_rooms_fight[11]["buffs"] == [(ae136_m11, 1)]
+            and ae136_rooms_fight[21] == ae136_rooms_ref[21]
+            and ae136_pre_bag.get(SPECIAL_TRAINING_STUDY_ITEM) == 4
+            and ae136_pre_snap["gold"] == 1930
+            and ae136_pre_db_ok,
+            f"draws={ae136_draws} refresh={ae136_refresh} "
+            f"study=({ae136_study1},{ae136_study2}) "
+            f"retrieve={ae136_retrieve} fight={ae136_fight} "
+            f"pre11={ae136_rooms_pre.get(11)} "
+            f"fight11={ae136_rooms_fight.get(11)} "
+            f"bag={ae136_pre_bag.get(SPECIAL_TRAINING_STUDY_ITEM)} "
+            f"gold={ae136_pre_snap['gold']} "
+            f"db=({ae136_db_state},{ae136_db_camps},"
+            f"{len(ae136_db_masters)},{ae136_masters11},{ae136_masters21},"
+            f"{ae136_db_buffs},{ae136_db_items},v{ae136_pre_schema})")
+
+        server.start()
+        ae136_re = login(args.port, ae136_acct)
+        drain_pushes(ae136_re)
+        ae136_re_info = special_training_info(ae136_re, ae136_uid)
+        ae136_re_rooms = {
+            r["room_id"]: r for r in ae136_re_info["rooms"]}
+        ae136_re_bag = dict(bag_items(ae136_re))
+        ae136_re_snap = role_snapshot(ae136_re)
+        ae136_re_fight = special_training_fight(
+            ae136_re, ae136_uid, 11, ae136_m11, ae136_token, 1)
+        ae136_re.close()
+        failures += not step(
+            "SIGKILL reload restores the shared timer, room-11 roster/active "
+            "flags, room-21 roster, proficiency/buff and the 20323 stack; the "
+            "defeated master stays refused",
+            ae136_re_info["refresh_time"] == ae136_token
+            and ae136_re_info["consumed"]
+            and ae136_re_info["rooms"] == ae136_info_fight["rooms"]
+            and ae136_re_rooms[11]["masters"][0]["active"] == 0
+            and ae136_re_rooms[11]["proficiency"] == 1
+            and ae136_re_rooms[11]["buffs"] == [(ae136_m11, 1)]
+            and ae136_re_bag.get(SPECIAL_TRAINING_STUDY_ITEM) == 4
+            and ae136_re_snap["gold"] == 1930
+            and ae136_re_fight["status"] == 0
+            and ae136_re_fight["consumed"],
+            f"info={ae136_re_info} bag="
+            f"{ae136_re_bag.get(SPECIAL_TRAINING_STUDY_ITEM)} "
+            f"gold={ae136_re_snap['gold']} again={ae136_re_fight}")
+
+        # Seed a maxed room-42 stack to exercise the single ultimate master
+        # (instructor 10007), its 3-item reward and ultimate_available=0.
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute(
+            "INSERT OR REPLACE INTO role_special_training_buff(role_id,ger_id,"
+            "room_id,instructor_id,stack) VALUES(?,?,42,4201,100)",
+            (ae136_role, ae136_uid))
+        con.commit()
+        con.close()
+        server.start()
+        ae136_ult = login(args.port, ae136_acct)
+        drain_pushes(ae136_ult)
+        ae136_ult_info = special_training_info(ae136_ult, ae136_uid)
+        ae136_ult_rooms = {
+            r["room_id"]: r for r in ae136_ult_info["rooms"]}
+        ae136_ult_fight = special_training_fight(
+            ae136_ult, ae136_uid, 42, 10007, ae136_token, 1)
+        ae136_ult_info2 = special_training_info(ae136_ult, ae136_uid)
+        ae136_ult_rooms2 = {
+            r["room_id"]: r for r in ae136_ult_info2["rooms"]}
+        ae136_ult_bag = dict(bag_items(ae136_ult))
+        ae136_ult.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        ae136_ult_camp = con.execute(
+            "SELECT ultimate_available FROM role_special_training_camp "
+            "WHERE role_id=? AND room_id=42", (ae136_role,)).fetchone()
+        ae136_ult_buff = con.execute(
+            "SELECT stack FROM role_special_training_buff WHERE role_id=? "
+            "AND ger_id=? AND room_id=42 AND instructor_id=4201",
+            (ae136_role, ae136_uid)).fetchone()
+        con.close()
+        failures += not step(
+            "a seeded proficiency-100 room switches 0x5BCE to one ultimate "
+            "master (10007, 3-item reward, level 10); defeating it spends "
+            "ultimate_available=0, pays three 20323 and persists the buff",
+            ae136_ult_rooms[42]["masters"] == [{
+                "instructor_id": 10007, "monster_tid": 5020, "quality": 0,
+                "rewards": [{"kind": 6, "item": SPECIAL_TRAINING_STUDY_ITEM,
+                             "count": 3}],
+                "costs": [{"kind": 6, "item": SPECIAL_TRAINING_STUDY_ITEM,
+                           "count": 1}],
+                "active": 1}]
+            and ae136_ult_rooms[42]["proficiency"] == 100
+            and ae136_ult_rooms[42]["threshold"] == 100
+            and ae136_ult_rooms[42]["level"] == 10
+            and ae136_ult_rooms[42]["buffs"] == [(4201, 100)]
+            and ae136_ult_fight["status"] == 1
+            and ae136_ult_fight["rewards"] == [
+                {"kind": 6, "item": SPECIAL_TRAINING_STUDY_ITEM,
+                 "count": 3}]
+            and ae136_ult_rooms2[42]["masters"][0]["active"] == 0
+            and ae136_ult_bag.get(SPECIAL_TRAINING_STUDY_ITEM) == 7
+            and ae136_ult_camp == (0,)
+            and ae136_ult_buff == (100,),
+            f"info={ae136_ult_rooms.get(42)} fight={ae136_ult_fight} "
+            f"after={ae136_ult_rooms2.get(42)} bag="
+            f"{ae136_ult_bag.get(SPECIAL_TRAINING_STUDY_ITEM)} "
+            f"db=({ae136_ult_camp},{ae136_ult_buff})")
+
+        server.start()
+        ae136_final = login(args.port, ae136_acct)
+        drain_pushes(ae136_final)
+        ae136_final_info = special_training_info(ae136_final, ae136_uid)
+        ae136_final_rooms = {
+            r["room_id"]: r for r in ae136_final_info["rooms"]}
+        ae136_final_bag = dict(bag_items(ae136_final))
+        ae136_final.close()
+        failures += not step(
+            "SIGKILL reload keeps room 42 in ultimate mode with the defeated "
+            "ultimate hidden, buff 100 and the three-item reward in the bag",
+            ae136_final_rooms[42]["masters"][0]["instructor_id"] == 10007
+            and ae136_final_rooms[42]["masters"][0]["active"] == 0
+            and ae136_final_rooms[42]["proficiency"] == 100
+            and ae136_final_rooms[42]["buffs"] == [(4201, 100)]
+            and ae136_final_rooms[11]["masters"][0]["active"] == 0
+            and ae136_final_rooms[11]["buffs"] == [(ae136_m11, 1)]
+            and ae136_final_bag.get(SPECIAL_TRAINING_STUDY_ITEM) == 7,
+            f"info={ae136_final_rooms} bag="
+            f"{ae136_final_bag.get(SPECIAL_TRAINING_STUDY_ITEM)}")
+
+        # v82 downgrade fixture: drop the four v83 tables and let the next
+        # startup migrate them from scratch.
+        server.kill()
+        con = sqlite3.connect(args.db)
+        for table in ("role_special_training_buff",
+                      "role_special_training_master",
+                      "role_special_training_camp",
+                      "role_special_training_state"):
+            con.execute(f"DROP TABLE {table}")
+        con.execute("PRAGMA user_version=82")
+        con.commit()
+        con.close()
+        server.start()
+        ae136_mig = login(args.port, ae136_acct)
+        drain_pushes(ae136_mig)
+        ae136_mig_info = special_training_info(ae136_mig, ae136_uid)
+        ae136_mig_rooms = {
+            r["room_id"]: r for r in ae136_mig_info["rooms"]}
+        ae136_mig_role = role_snapshot(ae136_mig)["uid"]
+        ae136_mig_bag = dict(bag_items(ae136_mig))
+        ae136_mig.close()
+        con = sqlite3.connect(args.db)
+        ae136_mig_tables = sorted(row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE "
+            "'role_special_training%'"))
+        ae136_mig_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        ae136_mig_counts = (
+            con.execute(
+                "SELECT COUNT(*) FROM role_special_training_state "
+                "WHERE role_id=?", (ae136_role,)).fetchone()[0],
+            con.execute(
+                "SELECT COUNT(*) FROM role_special_training_camp "
+                "WHERE role_id=?", (ae136_role,)).fetchone()[0],
+            con.execute(
+                "SELECT COUNT(*) FROM role_special_training_master "
+                "WHERE role_id=?", (ae136_role,)).fetchone()[0],
+            con.execute(
+                "SELECT COUNT(*) FROM role_special_training_buff "
+                "WHERE role_id=?", (ae136_role,)).fetchone()[0],
+        )
+        con.close()
+        failures += not step(
+            "a v82 database without role_special_training* migrates to "
+            "schema v83, recreates the four tables and starts fresh seven-camp "
+            "rosters with no buffs while preserving the bag and role uid",
+            ae136_mig_version == SCHEMA_VERSION
+            and ae136_mig_tables == [
+                "role_special_training_buff",
+                "role_special_training_camp",
+                "role_special_training_master",
+                "role_special_training_state"]
+            and ae136_mig_counts == (1, 7, 42, 0)
+            and [r["room_id"] for r in ae136_mig_info["rooms"]]
+                == [11, 12, 21, 31, 32, 41, 42]
+            and all(r["proficiency"] == 0 and r["buffs"] == []
+                    and r["threshold"] == 10 and r["level"] == 0
+                    for r in ae136_mig_info["rooms"])
+            and len(ae136_mig_rooms[11]["masters"]) == 3
+            and len(ae136_mig_rooms[21]["masters"]) == 6
+            and ae136_mig_info["refresh_time"] > 0
+            and ae136_mig_info["consumed"]
+            and ae136_mig_bag.get(SPECIAL_TRAINING_STUDY_ITEM) == 7
+            and ae136_mig_role == ae136_role,
+            f"version={ae136_mig_version} tables={ae136_mig_tables} "
+            f"counts={ae136_mig_counts} info={ae136_mig_info} "
+            f"bag={ae136_mig_bag.get(SPECIAL_TRAINING_STUDY_ITEM)} "
+            f"uid={ae136_mig_role}/{ae136_role}")
 
     finally:
         server.stop()
