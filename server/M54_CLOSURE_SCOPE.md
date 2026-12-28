@@ -133,7 +133,24 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 30 已完成 `PM_EatKingManager` 干饭王 10 条取证冻结
+- **A3b 进展**：切片 31 已完成 `PM_FishingMatchManager` 钓鱼大赛 5 条取证冻结
+  （`0x5655 cs_fishingCompetition_info→0x5656`、
+  `0x5657 cs_fishingCompetition_rod_open→0x5658`、
+  `0x5659 cs_fishingCompetition_rod_close→0x565a`、
+  `0x565b cs_fishingCompetition_rank→0x565d`、
+  `0x565f cs_fishingCompetition_reward→0x5661`，另推送 `0x565e finishTarget`；
+  入口 `xml/functions`/`courtmoudle` type 828（90 级）及启动自动 `0x5655`、
+  Court/Proving/FunctionManager 的 `0x33c` 分支均可达；配表仅
+  `xml/fishingmatch` 8 条 preview 鱼类与 11 档排名展示区间（无奖励内容）、
+  `xml/fishing` 静态鱼竿/鱼篓/渔场与 `xml/item/item` 33060..33067 Type 92
+  特殊鱼，规则 828 仅写明周末 10:00-12:00/目标鱼种数量/按完成用时排行/
+  邮件发奖，缺场次与目标排期、咬钩概率/权重、每档排名奖励道具与数量、
+  邮件发奖状态；服务端 5 条 stub 中 `info/rank/reward` 全 0，`rod_open`/
+  `rod_close` 回 status=0 伪成功，普通钓鱼 `PM_FishManager` 9 条也全为
+  generated stub，Role/Catalog/repository 无钓鱼与比赛状态，2 组非连续应答
+  及 `0x565e` 推送未登记，5 条保留 generated stub，移入
+  `M54_CLOSURE_SCOPE.md` §6，无代码/schema 改动，基线 575/538/407-849
+  不变，见 `M18_GROWTH.md` §4.34），叠加此前 M54 A3 切片 30 已完成 `PM_EatKingManager` 干饭王 10 条取证冻结
   （`0x4b01 cs_foodie_time→0x4b02`、`0x4b03 cs_foodie_info→0x4b04`、
   `0x4b05 cs_foodie_start→0x4b06`、`0x4b07 cs_foodie_eat→0x4b08`、
   `0x4b09 cs_foodie_end→0x4b0a`、`0x4b0b cs_foodie_task→0x4b0d`、
@@ -261,7 +278,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   （`0x5bcd/0x5bcf/0x5bd1/0x5bd3/0x5bd5`，schema v83 四表 + v82→v83 迁移，
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
-  `PM_FishingMatchManager` 等）
+  `PM_FriendshipCompetitionManager` 等）
   按入口/结算证据重新排序；3v3 其余刷新/战斗/调序/自己战报/回放写接口仍留在
   A3b-core 待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
@@ -946,3 +963,70 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     称号/邮件发奖；Catalog/Role/repository 无任何 foodie 状态。属于全服排行
     与多系统任务进度玩法，且关键数值与奖励表缺失，10 条保留 generated stub，
     无代码/schema 改动（仍 v85），575/538/407-849 不变。
+
+- `PM_FishingMatchManager` 钓鱼大赛 5 条（`0x5655 cs_fishingCompetition_info →
+  0x5656`、`0x5657 cs_fishingCompetition_rod_open → 0x5658`、
+  `0x5659 cs_fishingCompetition_rod_close → 0x565a`、
+  `0x565b cs_fishingCompetition_rank → 0x565d`、
+  `0x565f cs_fishingCompetition_reward → 0x5661`，另推送
+  `0x565e sc_fishingCompetition_finishTarget`；切片 31 冻结）：
+  - 入口为 `xml/functions` type 828「钓鱼大赛」level=90/vip=1 与
+    `xml/courtmoudle` court type 828 unlocklv=90；
+    `TK_SceneLoading::initDataOnFrame` 启动即发 `0x5655`，
+    `PM_LayerCourtMain::onFunctionClick`、`PM_LayerProvingMain::onFunctionClick`、
+    `PM_FunctionManager::taskFunctionJump` 的 `0x33c` 分支也发 `0x5655`；
+    `PM_FunctionManager::onServerMsgRecv` 收到 `0x5656` 后按 `matchState`
+    （!=2 发 `0x565b` 拉排行，==2 开 `PM_LayerFishingMatchMain`）分派，
+    `PM_LayerFishingMatchMain` 在 `matchState==3` 弹提示并 `goFunction(0x2d4)`
+    退出。
+  - 线序（`0x565b→0x565d`、`0x565f→0x5661` 两组非连续，
+    `frame.hpp` 未登记、generated 按 `request+1` 会回 `0x565c/0x5660`；
+    `0x565e` 穿插其间为推送）：
+    `info` 回 `{u8 state,u32 timestampStart,u32 timestampBite,
+    u32 timestampTimeout,u8 rodLevel,u8 rodSkinId,u32 targetId,
+    u8 targetNum,u8 targetTotalNum,u8 matchState,u32 matchTimestamp,
+    u16 rank}`，客户端用 `timestampStart + fishing.xml` 鱼竿 `time1` 本地算
+    `timestampEnd`；`rod_open` 回 `{u8 status[,u32 timestampStart,
+    u32 timestampBite,u32 timestampTimeout]}`，status=0 成功；
+    `rod_close` 请求 `{u32 timestamp}`（0 时填 serverTime）回
+    `{u8 status[,u32 itemID,u16 count,u8 targetNum]}`，status=0 成功并存入
+    `tmpFishDataArray` 供起竿动画，失败立刻重发 `info`；
+    `rank` 回 `self{u16 rank,u32 uid,string name,u32 headID,u8 vip,
+    u8 vipFlag,u16 level,u8 sex,u8 targetNum,u16 elapsed,u32 serverID} +
+    u16 count + count×{同 11 字段}`（protocol.yaml 漏循环语义，`elapsed`
+    为完成用时秒数）；`reward` 回 `{u16 count,count×{u16 id,u16 flag,
+    PM_RewardInfo}}`（protocol.yaml 漏 `PM_RewardInfo`，`id` 匹配
+    `fishingmatch.xml` 的 `startRank`）；推送 `0x565e` 为 `{u16 rank}`，
+    置 `missionCompleted` 并关闭任务页。
+  - 客户端状态机：`PM_LayerFishingMatchMain` 按 `state` 切空闲/垂钓按钮，
+    点击开始发 `rod_open` 后 `triggerAction(0xb)` 抛竿；`countdownTick` 按
+    `serverTime` 比较 `bite/timeout/end` 切 spine 动作(0xc/0xe)并在结束发
+    `info`；手动收竿发 `rod_close(serverTime)`，成功后按末项 Type 92 鱼播
+    `fish_%d` 动画并刷新 `targetNum/missionCompleted`，完成后可继续钓；
+    任务/图鉴/排行/奖励页分别读 `target/targetTotal/rank/elapsed` 与配置档位，
+    排行页领奖按钮发 `0x565f`。
+  - 本地配表：`xml/fishingmatch` 27 行（末行截断 `</reward>` 且带尾垃圾字节）
+    仅 8 条 preview（33060..33067，全部 `istarget="0"`）与 11 档排名展示区间
+    （1..999999，只有 `startRank/endRank/Rankicon/strings`，无奖励道具/数量）；
+    `xml/fishing` 221 行（尾垃圾字节）含 10 级钓鱼等级、8 根鱼竿 lv0..7
+    （`maxlevel="6"` 与 lv7 并存，`time1` 25..120 秒/`time2` 360..1200 秒）、
+    30 档鱼篓、3 个渔场（各 24 条 preview 与目标标记），全是静态配置；
+    `xml/item/item` 的 33060..33067 为 Type=92「钓鱼大赛中的特殊鱼类」，
+    `xml/develop` 67 条 `<fish>` 喂食属性，33101/33102 为 Type=19 鱼竿物品；
+    `xml/function_rule` 828 仅中文说明：周末 10:00-12:00 开启、开赛派发目标
+    鱼种与数量、按完成目标用时排名、只有完成者可上榜领奖、鱼竿等级生效、
+    鱼直接获得且完成后可继续钓、结束后统计排名并邮件发奖；822/521 为普通
+    钓鱼与果实喂食说明；`xml/email_system` tid 1183/1184 只有个人/参与奖文案，
+    无奖励附件与领取状态。
+  - 缺口/冻结结论：`generated_handlers.cpp` 5 条全为 generated stub
+    （`4576–4662` 注册 `17934–17938`）：`info` 12 字段全 0、`rod_open`
+    回 status=0 加三段 0 时刻、`rod_close` 回 status=0 加 0 物品/0 数量/
+    0 进度、`rank` 回全 0 自己行加空榜、`reward` 回 3 个 u16 0；同链普通
+    钓鱼 `PM_FishManager` 9 条（`4443–4575` 注册 `17925–17933`）也全是
+    只回 0/空占位的 generated stub，Catalog/Role/repository 无钓鱼鱼竿、鱼篓、
+    渔获或比赛状态，导致比赛 `rodLevel`、产出目标鱼与进度均无来源。缺周末
+    场次与目标鱼/数量排期、咬钩概率与鱼种权重、服务端对 `time1/time2` 的
+    校验、全服完成用时排行、11 档排名奖励道具与数量、邮件发奖与领取去重、
+    跨局/赛季持久化；属于全服计时排行 + 活动赛季结算 + 邮件发奖玩法且关键
+    奖励/目标配表缺失，5 条保留 generated stub，无代码/schema 改动（仍 v85），
+    575/538/407-849 不变。

@@ -341,6 +341,12 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > 食物分数与加倍中毒概率/任务进度/全服排行与奖励邮件均无配表与 Role
 > 状态），无代码/schema 改动、无新增持久化 phase，仍 **schema v85 /
 > 538 条断言**。
+> M54 A3 切片 31 完成 `PM_FishingMatchManager` 钓鱼大赛 5 条取证冻结
+> （`xml/fishingmatch` 仅 8 条 preview 与 11 档无奖励内容的排名展示区间，
+> `xml/fishing` 为静态鱼竿/鱼篓/渔场，规则 828 仅周末 10:00-12:00 与按完成
+> 用时排行/邮件发奖文字，缺场次/目标鱼排期、咬钩概率、排名奖励与邮件发奖
+> 状态且普通钓鱼 9 条也全是 stub），无代码/schema 改动、无新增持久化
+> phase，仍 **schema v85 / 538 条断言**。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

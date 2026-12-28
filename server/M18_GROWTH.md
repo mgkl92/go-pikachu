@@ -2381,6 +2381,103 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 
 ---
 
+## 4.34 钓鱼大赛冻结（M54 A3 切片 31）
+
+- 结论：`PM_FishingMatchManager` 5 条 `cs_fishingCompetition_*` 命令仅做协议/入口/
+  配表/客户端状态机取证后冻结，全部保留 generated stub，不写空 handler；无代码/
+  schema 改动（仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
+  `stub_report --no-log` 407/849 不变，登记 `M54_CLOSURE_SCOPE.md` §6。
+- 5 组请求/应答 + 1 条推送（`0x565b→0x565d`、`0x565f→0x5661` 两组应答
+  不连续，`frame.hpp::ResponseCommandFor` 均未登记，generated 分派按 `request+1`
+  会回 `0x565c/0x5660`；中间 `0x565e` 是推送而非应答）：
+  - `0x5655 cs_fishingCompetition_info`（空参）`→ 0x5656`：
+    `{u8 state,u32 timestampStart,u32 timestampBite,u32 timestampTimeout,
+    u8 rodLevel,u8 rodSkinId,u32 targetId,u8 targetNum,u8 targetTotalNum,
+    u8 matchState,u32 matchTimestamp,u16 rank}`。`state` 0 空闲/1 垂钓中；
+    `timestampStart/Bite/Timeout` 用于 `countdownTick`，客户端另以
+    `timestampStart + fishing.xml 鱼竿 time1` 本地算 `timestampEnd`；
+    `rodLevel/rodSkinId` 决定主界面 spine 动画与后续 `rod_open` 时长
+    （第二项 >= 鱼竿 `maxlevel` 时会覆盖第一项）；`targetId` 为
+    `fishingmatch.xml` 的 33060..33067 特殊鱼类，`targetNum/targetTotalNum`
+    为目标进度，`matchState` 驱动主界面/排行页分派与结束提示（主界面收到
+    `matchState==3` 弹提示关闭；`PM_FunctionManager` 在 `matchState!=2` 时发
+    `rank`，`==2` 时开 `PM_LayerFishingMatchMain`）；`matchTimestamp` 供主界面/
+    排行页倒计时（负数钳 0，>1 天显示天时分秒）；`rank` 0 表示未上榜。
+  - `0x5657 cs_fishingCompetition_rod_open`（空参）`→ 0x5658`：
+    `{u8 status[,u32 timestampStart,u32 timestampBite,u32 timestampTimeout]}`；
+    `status=0` 成功，置连杆状态=1、写入三段时刻并按鱼竿配置 `time1` 计算
+    结束时刻；非 0 弹错误码。
+  - `0x5659 cs_fishingCompetition_rod_close`（请求 `{u32 timestamp}`，0 时客户端
+    填 `serverTime`）`→ 0x565a`：`{u8 status[,u32 itemID,u16 count,u8 targetNum]}`；
+    `status=0` 成功时更新 `targetNum`/`missionCompleted`、把 `itemID/count`
+    存入 `tmpFishDataArray` 供 `triggerAction(0xd)` 播起竿动画，并把 `state`
+    清 0；非 0 播 `triggerAction(0xf)`、弹提示并立刻重发 `info`。
+  - `0x565b cs_fishingCompetition_rank`（空参）`→ 0x565d`（+2）：
+    `self{u16 rank,u32 uid,string name,u32 headID,u8 vip,u8 vipFlag,
+    u16 level,u8 sex,u8 targetNum,u16 elapsed,u32 serverID} + u16 count +
+    count×{同 11 字段}`；`sc_rank` 先清 `playerDataArray`，写入自己行后再按
+    `count` 追加榜单行，`sc_rank` 依 `uid==getUID && serverID==getNowServerID`
+    标自己；`elapsed` 为完成用时（秒，HMS 展示），`targetNum` 与当前
+    `targetTotalNum` 拼进度；`protocol.yaml` 只列到 `count` 后一行，漏循环语义。
+  - `0x565f cs_fishingCompetition_reward`（空参）`→ 0x5661`（+2）：
+    `{u16 count,count×{u16 id,u16 flag,PM_RewardInfo}}`；客户端以 `id` 匹配
+    `fishingmatch.xml` 奖励段的 `startRank` 并用 `RewardInfo` 填充该档奖励
+    列表，`protocol.yaml` 只列 `u16,u16,u16`，漏 `PM_RewardInfo`。
+  - 推送 `0x565e sc_fishingCompetition_finishTarget`：`{u16 rank}`；写
+    `PM_FishingMatchManager::rank` 同时置 `missionCompleted=1`，任务页收到即
+    关闭，主界面在无提示队列时弹完成提示。
+- 入口/可达性：`xml/functions` type 828「钓鱼大赛」level=90/vip=1，
+  `xml/courtmoudle` court type 828 unlocklv=90；`TK_SceneLoading::initDataOnFrame`
+  启动即注册并发 `0x5655 info`，`PM_LayerCourtMain::onFunctionClick`、
+  `PM_LayerProvingMain::onFunctionClick`、`PM_FunctionManager::taskFunctionJump`
+  的 `0x33c` 分支也会发 `0x5655`；`PM_LayerCourtMain`/`PM_LayerProvingMain`/
+  `PM_FunctionManager` 的 `onServerMsgRecv` 持有 `0x5656` 回调，再按 matchState
+  进入主界面或排行页。当前服务端 `0x5656` generated stub 12 字段全 0
+  （`matchState=0`），入口流程会转向 `0x565b rank`，但回包 id 错为 `0x565c`，
+  排行/主界面均拿不到有效数据；`0x565e` 推送也未登记。
+- 客户端状态机：`PM_LayerFishingMatchMain` 依据 `state` 切换空闲/垂钓按钮，
+  任务进度读 `targetNum/targetTotalNum`；点击开始需无阻塞标志并发 `rod_open`，
+  成功后 `triggerAction(0xb)` 抛竿；`countdownTick` 用 `serverTime` 比较
+  `timestampBite/timestampTimeout/timestampEnd`，在咬钩(0xc)/等待(0xe)/结束
+  自动调 `manualEnd` 时切换 spine 动作并重发 `info`；手动收竿发 `rod_close`
+  并带 `serverTime`，成功后按 `tmpFishDataArray` 末项 Type 92 物品播
+  `fish_%d` 动画（否则 `pullrod_box`），再读 `targetNum`/`missionCompleted`
+  刷新；完成目标后仍可继续钓；任务/图鉴/排行/奖励页分别打开
+  `PM_LayerFishingMatchTask`/`PM_LayerFishingMatchPreview`/
+  `PM_LayerFishingMatchRank`/`PM_LayerFishingMatchReward`，排行页领奖按钮发
+  `0x565f reward`。
+- 本地配表：`xml/fishingmatch` 27 行（末行截断 `</reward>` 且带尾垃圾字节）：
+  `fishpool` 8 条 preview（33060..33067 全部 `istarget="0"`）、`rewards` 11 档
+  排名区间（1/2/3/4-10/11-20/21-50/51-100/101-200/201-500/501-1000/
+  1001-999999），每档只有 `startRank/endRank/Rankicon/strings`，没有任何
+  奖励道具 id/数量；`xml/fishing` 221 行（尾垃圾字节）含 10 级钓鱼等级、
+  8 根鱼竿 lv0..7（`maxlevel="6"` 与 lv7 配置并存，`time1` 25..120 秒 /
+  `time2` 360..1200 秒，升级奖励金币或 33101/33102 鱼竿物品）、30 档鱼篓、
+  3 个渔场（各 24 条 preview 与隐藏目标标记）；`xml/item/item` 中
+  33060..33067 为 Type=92「钓鱼大赛中的特殊鱼类」并有 `xml/develop` 67 条
+  `<fish>` 喂食属性，33101/33102 为 Type=19 鱼竿物品，`itemsource` 对这些
+  鱼仅列 Type 305 来源。规则 `xml/function_rule` 828 只给中文流程：周末
+  10:00-12:00 开启、开赛时为所有选手派发目标鱼种与数量、按完成目标用时
+  排名、只有完成者可上榜领奖、鱼竿等级生效、比赛中鱼直接获得且完成后仍可
+  继续钓、结束后统计排名并通过邮件发奖；822/521 补充普通钓鱼与果实喂食。
+  `xml/email_system` tid 1183「钓鱼大赛个人奖励」与 1184「钓鱼大赛参与奖」
+  仅有带排名占位的文本，无奖励附件/领取状态。
+- 服务端现状与冻结原因：`generated_handlers.cpp` 5 条全为 generated stub
+  （`4576–4662`，注册 `17934–17938`）：`info` 12 字段全 0、`rod_open` 写
+  `{u8 0,u32 0,u32 0,u32 0}` 伪成功、`rod_close` 写
+  `{u8 0,u32 0,u16 0,u8 0}` 伪成功、`rank` 写全 0 自己行加空榜、`reward`
+  写 3 个 u16 0；同链普通钓鱼 `PM_FishManager` 9 条（`0x5529/0x552b/0x552d/
+  0x5531/0x5533/0x5535/0x5537/0x5539/0x553b`，`4443–4575` 注册
+  `17925–17933`）也全是只回 0/空占位的 generated stub，Catalog/Role/
+  repository 无钓鱼鱼竿等级、鱼篓、鱼类背包或比赛状态，故比赛 `rodLevel` 与
+  收竿产物也无来源。缺周末场次与目标鱼/数量排期、鱼种咬钩/成功概率与
+  权重、`time1/time2` 在比赛中的服务端校验、全服完成用时排行、11 档排名
+  奖励道具与数量、邮件发奖与领取去重、跨局/赛季持久化；5 条属于全服
+  计时排行 + 活动赛季结算 + 邮件发奖玩法，且关键奖励与目标配表缺失，
+  保留 generated stub，冻结登记 `M54_CLOSURE_SCOPE.md` §6。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。
