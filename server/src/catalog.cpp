@@ -4600,6 +4600,64 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // 双打联赛 (M54 A3, PM_DoubleBattleManager): xml/doublebattle is a single XML
+  // file with `<rank type=.. name=..>` blocks, each holding `<level num=.. score=..>`
+  // thresholds and a `<rewards><reward rewardtype=.. rewardvalue=.. rewardnum=..>`
+  // block. The client's initTemplete parses this exact tree (Resource1/2 aside).
+  {
+    const std::string text = ReadFile(decoded_dir + "/xml/doublebattle");
+    size_t pos = 0;
+    while ((pos = text.find("<rank", pos)) != std::string::npos) {
+      const size_t after = pos + 5;
+      if (after < text.size() && text[after] != ' ' && text[after] != '\t' &&
+          text[after] != '\r' && text[after] != '\n' && text[after] != '>') {
+        pos = after;
+        continue;
+      }
+      const size_t tag_end = text.find('>', pos);
+      if (tag_end == std::string::npos) break;
+      size_t next = text.find("<rank", tag_end);
+      if (next != std::string::npos) {
+        const size_t next_after = next + 5;
+        if (next_after < text.size() && text[next_after] != ' ' &&
+            text[next_after] != '\t' && text[next_after] != '\r' &&
+            text[next_after] != '\n' && text[next_after] != '>') {
+          next = std::string::npos;
+        }
+      }
+      const std::string block =
+          text.substr(pos, (next == std::string::npos ? text.size() : next) - pos);
+      std::vector<XmlRow> rows =
+          ParseXmlRows(block.substr(0, tag_end - pos + 1), "rank");
+      if (!rows.empty()) {
+        DoubleBattleRankProto proto;
+        const XmlRow& row = rows.front();
+        const uint32_t type = ToU32(row.Get("type"));
+        if (type != 0 && type <= 0xFF) {
+          proto.type = static_cast<uint8_t>(type);
+          if (const std::string* name = row.Get("name")) proto.name = *name;
+          for (const XmlRow& level : ParseXmlRows(block, "level")) {
+            DoubleBattleRankLevelProto entry;
+            entry.num = static_cast<uint16_t>(ToU32(level.Get("num")));
+            if (const std::string* score = level.Get("score")) {
+              entry.score = std::strtoull(score->c_str(), nullptr, 10);
+            }
+            proto.levels.push_back(entry);
+          }
+          for (const XmlRow& reward : ParseXmlRows(block, "reward")) {
+            RewardEntry entry;
+            entry.type = static_cast<uint8_t>(ToU32(reward.Get("rewardtype")));
+            entry.value = ToU32(reward.Get("rewardvalue"));
+            entry.count = ToU32(reward.Get("rewardnum"));
+            proto.rewards.push_back(entry);
+          }
+          double_battle_ranks_.push_back(std::move(proto));
+        }
+      }
+      pos = tag_end;
+    }
+  }
+
   // 精灵皮肤 (M54 A2 切片 14, PM_GerSkinManager): SuperGer_Skin_2 maps the
   // 39 skin ids onto their owning spirit type, and gertype_remap functionid 834
   // maps the dark-gold forms to the base form so the client's
@@ -4772,6 +4830,8 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               special_training_instructors_.size());
   std::printf("[catalog] %zu 精灵皮肤 rows, %zu gertype remap rows\n",
               ger_skins_.size(), ger_type_remap_834_.size());
+  std::printf("[catalog] %zu 双打联赛 ranks (xml/doublebattle)\n",
+              double_battle_ranks_.size());
   return !gers_.empty();
 }
 
@@ -5110,6 +5170,26 @@ const MedalCombinationProto* Catalog::FindMedalCombination(uint16_t id) const {
   const auto it = medal_combination_index_.find(id);
   if (it == medal_combination_index_.end()) return nullptr;
   return &medal_combinations_[it->second];
+}
+
+void Catalog::ResolveDoubleBattleRank(uint64_t score, uint8_t* type,
+                                       uint16_t* level) const {
+  uint8_t best_type = 1;
+  uint16_t best_level = 0;
+  bool matched = false;
+  for (const DoubleBattleRankProto& rank : double_battle_ranks_) {
+    for (const DoubleBattleRankLevelProto& row : rank.levels) {
+      if (row.score > score) continue;
+      if (!matched || rank.type > best_type ||
+          (rank.type == best_type && row.num > best_level)) {
+        best_type = rank.type;
+        best_level = row.num;
+        matched = true;
+      }
+    }
+  }
+  if (type != nullptr) *type = best_type;
+  if (level != nullptr) *level = best_level;
 }
 
 uint32_t Catalog::FindGerByCardImage(std::string_view image) const {

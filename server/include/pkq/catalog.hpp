@@ -439,6 +439,24 @@ struct SpecialTrainingRoomProto {
   uint32_t ultimate_instructor_id = 0;
 };
 
+// 双打联赛 (M54 A3, PM_DoubleBattleManager 0x52DB..0x52EA).
+// `xml/doublebattle` is a single XML file with seven `rank` rows (type 1..7,
+// names 英勇青铜..最强王者); each row carries `level num/score` thresholds and a
+// `rewards` block of `rewardtype/rewardvalue/rewardnum` season rewards. The
+// client's PM_DoubleBattleManager::initTemplete inserts one template per type
+// and derives the player's current rank/level from the score.
+struct DoubleBattleRankLevelProto {
+  uint16_t num = 0;      // 1..5 (type 1 also has num 0 at score 0)
+  uint64_t score = 0;
+};
+
+struct DoubleBattleRankProto {
+  uint8_t type = 0;
+  std::string name;
+  std::vector<DoubleBattleRankLevelProto> levels;
+  std::vector<RewardEntry> rewards;
+};
+
 struct ChapterRewardProto {
   uint32_t id = 0;
   std::vector<RewardEntry> entries;
@@ -1562,6 +1580,21 @@ class Catalog {
   [[nodiscard]] bool IsSpecialTrainingInstructor(uint32_t id) const {
     return special_training_instructors_.count(id) != 0;
   }
+  // 双打联赛 (xml/doublebattle): rank templates keyed by rank type 1..7 and the
+  // score -> (type, level) lookup the client performs against `level` rows.
+  [[nodiscard]] const std::vector<DoubleBattleRankProto>&
+  double_battle_ranks() const {
+    return double_battle_ranks_;
+  }
+  [[nodiscard]] const DoubleBattleRankProto* FindDoubleBattleRank(
+      uint8_t type) const {
+    for (const DoubleBattleRankProto& rank : double_battle_ranks_) {
+      if (rank.type == type) return &rank;
+    }
+    return nullptr;
+  }
+  void ResolveDoubleBattleRank(uint64_t score, uint8_t* type,
+                               uint16_t* level) const;
   [[nodiscard]] const PetRaiseRewardProto* PetRaiseRewardForScore(
       uint32_t score) const {
     const PetRaiseRewardProto* best = nullptr;
@@ -2802,6 +2835,7 @@ class Catalog {
   std::vector<PetRaiseRewardProto> pet_raise_rank_rewards_;
   std::vector<SpecialTrainingRoomProto> special_training_rooms_;
   std::unordered_set<uint32_t> special_training_instructors_;
+  std::vector<DoubleBattleRankProto> double_battle_ranks_;
   std::unordered_map<uint16_t, std::unordered_map<uint16_t, uint8_t>>
       super_ger_rank_trees_;
   std::unordered_map<uint16_t, uint16_t> super_ger_rank_bases_;

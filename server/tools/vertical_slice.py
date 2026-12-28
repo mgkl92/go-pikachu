@@ -753,6 +753,29 @@ SC_SPECIAL_TRAINING_STUDY = 0x5BD4
 CMD_SPECIAL_TRAINING_RETRIEVE = 0x5BD5
 SC_SPECIAL_TRAINING_RETRIEVE = 0x5BD6
 SPECIAL_TRAINING_STUDY_ITEM = 20323
+# 双打联赛 (M54 A3 切片 16): PM_DoubleBattleManager + TK_GroupData lineup.
+# All request/reply pairs are request+1; 0x52EC is the post-sign match push.
+CMD_GENERALTEAM_INFO = 0x502A
+SC_GENERALTEAM_INFO = 0x502B
+CMD_DOUBLEMATCH_LINEUP = 0x52D3
+SC_DOUBLEMATCH_LINEUP = 0x52D4
+CMD_DOUBLEMATCH_UPDATE_LINEUP = 0x52D8
+SC_DOUBLEMATCH_UPDATE_LINEUP = 0x52D9
+CMD_DOUBLEMATCH_SIGN = 0x52DB
+SC_DOUBLEMATCH_SIGN = 0x52DC
+CMD_DOUBLEMATCH_CANCEL = 0x52DD
+SC_DOUBLEMATCH_CANCEL = 0x52DE
+CMD_DOUBLEMATCH_TIMES_BUY = 0x52DF
+SC_DOUBLEMATCH_TIMES_BUY = 0x52E0
+CMD_DOUBLEMATCH_ROLEINFO = 0x52E1
+SC_DOUBLEMATCH_ROLEINFO = 0x52E2
+CMD_DOUBLEMATCH_RANKINFO = 0x52E3
+SC_DOUBLEMATCH_RANKINFO = 0x52E4
+CMD_DOUBLEMATCH_RECORD_LIST = 0x52E7
+SC_DOUBLEMATCH_RECORD_LIST = 0x52E8
+CMD_DOUBLEMATCH_REPLAY = 0x52E9
+SC_DOUBLEMATCH_REPLAY = 0x52EA
+SC_DOUBLEMATCH_FIGHT = 0x52EC
 SC_GER_SKIN_UNLOCK = 0x28D1
 CMD_HOME_BUILD = 0x5143
 CMD_HOME_UP_STAGE = 0x5145
@@ -2287,6 +2310,213 @@ def special_training_retrieve(client: "Client", ger_uid: int, room_id: int,
     }
 
 
+def doublematch_role_row(r: "Reader") -> dict:
+    role_id = r.u32()
+    row = {"role_id": role_id, "name": r.string(), "sex": r.u8(),
+           "title": r.u8(), "head": r.u32(), "level": r.u16(),
+           "server_id": r.u32(), "rank_type": r.u8(),
+           "rank_level": r.u16(), "score": r.u32(), "rank_num": r.u32()}
+    change = r.u32()
+    row["score_change"] = change if change < 0x80000000 else change - 0x100000000
+    row["vip"] = r.u8()
+    return row
+
+
+def doublematch_general_team_info(client: "Client") -> dict:
+    """cs_generalteam_info 0x502A -> 0x502B (TK_GroupData::sc_generalteam_info)."""
+    reply = client.call(CMD_GENERALTEAM_INFO)
+    assert reply.cmd == SC_GENERALTEAM_INFO, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    out = {"status": status, "members": [], "consumed": False}
+    if status == 2:
+        out["team_type"] = r.u8()
+        out["team_id"] = r.u64()
+        out["leader_id"] = r.u32()
+        out["flag_ids"] = [r.u32() for _ in range(r.u16())]
+        for _ in range(r.u16()):
+            member = {"role_id": r.u32(), "name": r.string(), "sex": r.u8(),
+                      "head": r.u32(), "title": r.u8(), "level": r.u16(),
+                      "fight_power": r.u128(), "position": r.u32()}
+            out["members"].append(member)
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def _read_doublematch_lineup_payload(payload: bytes) -> dict:
+    r = Reader(payload)
+    status = r.u8()
+    out = {"status": status, "members": [], "consumed": False}
+    if status == 1:
+        for _ in range(r.u16()):
+            member = {"role_id": r.u32(), "name": r.string(),
+                      "sex": r.u8(), "title": r.u8(), "head": r.u32(),
+                      "skin": r.u32(), "level": r.u16(), "title2": r.u32(),
+                      "gers": []}
+            for _ in range(r.u16()):
+                pos = r.u32()
+                unused = r.u32()
+                ger = read_ger_record(r)
+                equips = [read_equip_record(r) for _ in range(r.u16())]
+                member["gers"].append({"pos": pos, "unused": unused,
+                                       "ger": ger, "equips": equips})
+            out["members"].append(member)
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def doublematch_lineup(client: "Client") -> dict:
+    """cs_doublematch_lineup 0x52D3 (empty) -> 0x52D4."""
+    reply = client.call(CMD_DOUBLEMATCH_LINEUP)
+    assert reply.cmd == SC_DOUBLEMATCH_LINEUP, hex(reply.cmd)
+    return _read_doublematch_lineup_payload(reply.payload)
+
+
+def doublematch_update_lineup(client: "Client", rows: list[tuple[int, int]],
+                              raw_tail: bytes = b"",
+                              raw_count: int | None = None) -> dict:
+    """cs_doublematch_update_lineup 0x52D8 -> 0x52D9."""
+    count = len(rows) if raw_count is None else raw_count
+    body = struct.pack(">H", count)
+    for uid, pos in rows:
+        body += struct.pack(">QI", uid, pos)
+    body += raw_tail
+    reply = client.call(CMD_DOUBLEMATCH_UPDATE_LINEUP, body)
+    assert reply.cmd == SC_DOUBLEMATCH_UPDATE_LINEUP, hex(reply.cmd)
+    return _read_doublematch_lineup_payload(reply.payload)
+
+
+def doublematch_roleinfo(client: "Client") -> dict:
+    """cs_doublematch_roleinfo 0x52E1 -> 0x52E2."""
+    reply = client.call(CMD_DOUBLEMATCH_ROLEINFO)
+    assert reply.cmd == SC_DOUBLEMATCH_ROLEINFO, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    out = {"status": status, "consumed": False}
+    if status == 1:
+        out.update({
+            "rank_type": r.u8(), "rank_level": r.u16(), "score": r.u32(),
+            "can_battle_time": r.u32(), "next_buy_cost": r.u32(),
+            "season_time": r.u32(), "rank_num": r.u32(),
+            "max_time": r.u32(), "local_rank": r.u32(),
+            "last_rank": r.u32(), "last_grade": r.u8(),
+            "last_grade_level": r.u16(), "last_score": r.u32()})
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def doublematch_rankinfo(client: "Client", list_type: int, page: int,
+                         count: int) -> dict:
+    """cs_doublematch_rankinfo 0x52E3 -> 0x52E4."""
+    reply = client.call(CMD_DOUBLEMATCH_RANKINFO,
+                        struct.pack(">BII", list_type, page, count))
+    assert reply.cmd == SC_DOUBLEMATCH_RANKINFO, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    out = {"status": status, "rows": [], "consumed": False}
+    if status == 1:
+        out["list_type"] = r.u8()
+        out["page"] = r.u32()
+        out["rows"] = [doublematch_role_row(r) for _ in range(r.u16())]
+    out["total"] = r.u32()
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def doublematch_record_list(client: "Client", cursor: int, list_type: int,
+                            count: int) -> dict:
+    """cs_doublematch_record_list 0x52E7 -> 0x52E8."""
+    reply = client.call(CMD_DOUBLEMATCH_RECORD_LIST,
+                        struct.pack(">IBI", cursor, list_type, count))
+    assert reply.cmd == SC_DOUBLEMATCH_RECORD_LIST, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    out = {"status": status, "rows": [], "consumed": False}
+    if status == 1:
+        for _ in range(r.u16()):
+            record_id = r.u64()
+            roles = [doublematch_role_row(r) for _ in range(r.u16())]
+            timestamp = r.u32()
+            out["rows"].append({"record_id": record_id, "roles": roles,
+                                "timestamp": timestamp})
+    out["next_cursor"] = r.u32()
+    out["list_type"] = r.u8()
+    out["total"] = r.u32()
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def doublematch_replay(client: "Client", record_id: int | None) -> dict:
+    """cs_doublematch_replay 0x52E9 {u64 recordID} -> 0x52EA."""
+    body = b"" if record_id is None else struct.pack(">Q", record_id)
+    reply = client.call(CMD_DOUBLEMATCH_REPLAY, body)
+    assert reply.cmd == SC_DOUBLEMATCH_REPLAY, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    out = {"status": status, "consumed": False}
+    if status == 1:
+        out["fight"] = read_fight_block(r)
+        out["flag0"] = r.u8()
+        out["flag1"] = r.u8()
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def read_doublematch_fight(payload: bytes) -> dict:
+    """0x52EC sc_doublematch_fight: roles, flags, structDatas, timestamp."""
+    r = Reader(payload)
+    roles = [doublematch_role_row(r) for _ in range(r.u16())]
+    flag0 = r.u8()
+    flag1 = r.u8()
+    fight = read_fight_block(r)
+    timestamp = r.u32()
+    return {"roles": roles, "flag0": flag0, "flag1": flag1,
+            "fight": fight, "timestamp": timestamp,
+            "consumed": r.pos == len(r.data)}
+
+
+def doublematch_sign(client: "Client") -> dict:
+    """cs_doublematch_sign 0x52DB -> 0x52DC plus post-reply 0x52EC push."""
+    client.pushes.clear()
+    reply = client.call(CMD_DOUBLEMATCH_SIGN)
+    assert reply.cmd == SC_DOUBLEMATCH_SIGN, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = {"status": r.u8(), "consumed": r.pos == len(r.data),
+           "fight_push": None}
+    if out["status"] == 1:
+        client.call(CMD_VERSION)
+        push = next((p for p in client.pushes
+                     if p.cmd == SC_DOUBLEMATCH_FIGHT), None)
+        if push is not None:
+            out["fight_push"] = read_doublematch_fight(push.payload)
+        client.pushes.clear()
+    return out
+
+
+def doublematch_cancel(client: "Client") -> dict:
+    """cs_doublematch_cancel 0x52DD -> 0x52DE."""
+    reply = client.call(CMD_DOUBLEMATCH_CANCEL)
+    assert reply.cmd == SC_DOUBLEMATCH_CANCEL, hex(reply.cmd)
+    r = Reader(reply.payload)
+    out = {"status": r.u8(), "consumed": r.pos == len(r.data)}
+    return out
+
+
+def doublematch_times_buy(client: "Client") -> dict:
+    """cs_doublematch_times_buy 0x52DF -> 0x52E0."""
+    reply = client.call(CMD_DOUBLEMATCH_TIMES_BUY)
+    assert reply.cmd == SC_DOUBLEMATCH_TIMES_BUY, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    out = {"status": status, "can_battle_time": None, "next_buy_cost": None,
+           "consumed": False}
+    if status == 1:
+        out["can_battle_time"] = r.u16()
+        out["next_buy_cost"] = r.u32()
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
 def _ger_encode_save_members(members: list[dict]) -> bytes:
     body = struct.pack(">H", len(members))
     for member in members:
@@ -2685,7 +2915,9 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # M54 精灵皮肤解锁推送 0x28D1.
                                SC_GER_SKIN_UNLOCK,
                                # M54 A3 精灵特训状态 pre-push 0x5BCE.
-                               SC_SPECIAL_TRAINING_INFO):
+                               SC_SPECIAL_TRAINING_INFO,
+                               # M54 A3 双打联赛 sign 后的对局推送 0x52EC.
+                               SC_DOUBLEMATCH_FIGHT):
             if response.cmd == reply_cmd:
                 break
             self.pushes.append(response)
@@ -21228,6 +21460,272 @@ def run(port: int, account: str) -> bool:
         f"{st_rooms_after_reset.get(11)} room31="
         f"{st_rooms_after_reset.get(31)} gold={st_snap_final['gold']}")
     st.close()
+
+    # 28z. M54 A3 切片 16 — 双打联赛 (0x502A, 0x52D3/0x52D8/0x52DB/0x52DD/
+    # 0x52DF/0x52E1/0x52E3/0x52E7/0x52E9, push 0x52EC, schema v84). The
+    # single-player server answers cs_generalteam_info with a solo team, pairs a
+    # sign with a deterministic mirror AI match (enemy at half attack/HP), stores
+    # the four PM_DoubleBattleRole rows + structDatas replay per record, and
+    # derives the rank from the 7 xml/doublebattle ranks.
+    dm = login_extra(account + "dm")
+    drain_pushes(dm)
+    dm_base_snap = role_snapshot(dm)
+    dm_base_coin = dm_base_snap["coin"]
+    dm_uid = dm_base_snap["uid"]
+    dm_draws = [
+        mail_draw(dm, mail_grant(
+            dm, MAIL_BOX, MAIL_TID, "dm ger 37010", 0, 0, 37010, 1)),
+        mail_draw(dm, mail_grant(
+            dm, MAIL_BOX, MAIL_TID, "dm coin 25000", 20007, 25000)),
+    ]
+    drain_pushes(dm)
+    dm_gers = all_ger_records(dm)
+    dm_starter = next(r for r in dm_gers if r["type_id"] == 5020)
+    dm_strong = next(r for r in dm_gers if r["type_id"] == 37010)
+    dm_starter_uid = dm_starter["ger_id"]
+    dm_strong_uid = dm_strong["ger_id"]
+
+    dm_info0 = doublematch_roleinfo(dm)
+    dm_team = doublematch_general_team_info(dm)
+    dm_lineup0 = doublematch_lineup(dm)
+    dm_lineup0_gers = (dm_lineup0["members"][0]["gers"]
+                       if dm_lineup0["members"] else [])
+    dm_update_unordered = doublematch_update_lineup(
+        dm, [(dm_strong_uid, 2), (dm_starter_uid, 1)])
+    dm_update_final = doublematch_update_lineup(
+        dm, [(dm_strong_uid, 1), (dm_starter_uid, 2)])
+    dm_update_bad_uid = doublematch_update_lineup(dm, [(999999, 1)])
+    dm_update_too_many = doublematch_update_lineup(
+        dm, [(dm_strong_uid, 1)], raw_count=7)
+    dm_update_trailing = doublematch_update_lineup(
+        dm, [(dm_strong_uid, 1)], raw_tail=b"\x00")
+    dm_update_bad_pos = doublematch_update_lineup(dm, [(dm_strong_uid, 7)])
+    failures += not step(
+        "M54 双打联赛 roleinfo/generalteam_info/lineup serve the solo team, "
+        "fresh period (can 5, max 5, next 10000, rank type 1 level 0) and the "
+        "starter fallback lineup; update_lineup sorts by pos and rejects bad "
+        "spirits, counts, trailing bytes and slots",
+        dm_info0 == {"status": 1, "rank_type": 1, "rank_level": 0,
+                     "score": 0, "can_battle_time": 5, "next_buy_cost": 10000,
+                     "season_time": dm_info0.get("season_time"),
+                     "rank_num": 0, "max_time": 5, "local_rank": 0,
+                     "last_rank": 0, "last_grade": 0, "last_grade_level": 0,
+                     "last_score": 0, "consumed": True}
+        and dm_info0["season_time"] > 0
+        and dm_team["status"] == 2 and dm_team["consumed"]
+        and dm_team["team_type"] == 1 and dm_team["team_id"] == dm_uid
+        and dm_team["leader_id"] == dm_uid and dm_team["flag_ids"] == []
+        and len(dm_team["members"]) == 1
+        and dm_team["members"][0]["role_id"] == dm_uid
+        and dm_team["members"][0]["name"] == dm_base_snap["name"]
+        and dm_team["members"][0]["level"] == dm_base_snap["level"]
+        and dm_team["members"][0]["fight_power"] > 0
+        and dm_team["members"][0]["position"] == 1
+        and dm_lineup0["status"] == 1 and dm_lineup0["consumed"]
+        and len(dm_lineup0["members"]) == 1
+        and dm_lineup0["members"][0]["role_id"] == dm_uid
+        and len(dm_lineup0_gers) == 2
+        and [g["ger"]["type_id"] for g in dm_lineup0_gers]
+            == [5020, 37010]
+        and [g["pos"] for g in dm_lineup0_gers] == [1, 2]
+        and dm_lineup0_gers[0]["equips"] != []
+        and dm_update_unordered["status"] == 1
+        and dm_update_unordered["consumed"]
+        and [g["ger"]["type_id"]
+             for g in dm_update_unordered["members"][0]["gers"]]
+            == [5020, 37010]
+        and [g["pos"] for g in dm_update_unordered["members"][0]["gers"]]
+            == [1, 2]
+        and dm_update_final["status"] == 1 and dm_update_final["consumed"]
+        and [g["ger"]["type_id"]
+             for g in dm_update_final["members"][0]["gers"]]
+            == [37010, 5020]
+        and [g["pos"] for g in dm_update_final["members"][0]["gers"]]
+            == [1, 2]
+        and dm_update_bad_uid["status"] == 3
+        and dm_update_bad_uid["consumed"]
+        and dm_update_too_many["status"] == 2
+        and dm_update_too_many["consumed"]
+        and dm_update_trailing["status"] == 3
+        and dm_update_trailing["consumed"]
+        and dm_update_bad_pos["status"] == 3
+        and dm_update_bad_pos["consumed"],
+        f"info0={dm_info0} team={dm_team} lineup0={dm_lineup0} "
+        f"unordered={dm_update_unordered} final={dm_update_final} "
+        f"bad=({dm_update_bad_uid['status']},{dm_update_too_many['status']},"
+        f"{dm_update_trailing['status']},{dm_update_bad_pos['status']})")
+
+    dm_signs = [doublematch_sign(dm) for _ in range(5)]
+    dm_sign_no_times = doublematch_sign(dm)
+    dm_info_after5 = doublematch_roleinfo(dm)
+    dm_push1 = dm_signs[0]["fight_push"]
+    failures += not step(
+        "M54 cs_doublematch_sign wins five deterministic 2v2 matches, pushes "
+        "0x52EC (4 role rows + structDatas + timestamp) after each reply, "
+        "raises score 30/win through rank level 1 at 100 and answers status 5 "
+        "when the daily count is exhausted",
+        all(s["status"] == 1 and s["consumed"]
+            and s["fight_push"] is not None for s in dm_signs)
+        and dm_sign_no_times == {"status": 5, "consumed": True,
+                                 "fight_push": None}
+        and dm_push1["consumed"]
+        and len(dm_push1["roles"]) == 4
+        and dm_push1["roles"][0]["role_id"] == dm_uid
+        and dm_push1["roles"][0]["name"] == dm_base_snap["name"]
+        and dm_push1["roles"][0]["score"] == 30
+        and dm_push1["roles"][0]["score_change"] == 30
+        and dm_push1["roles"][0]["rank_type"] == 1
+        and dm_push1["roles"][0]["rank_level"] == 0
+        and dm_push1["roles"][1]["name"] == "Ally"
+        and dm_push1["roles"][1]["role_id"] == 0x80000001
+        and dm_push1["flag0"] == 0 and dm_push1["flag1"] == 0
+        and dm_push1["timestamp"] > 0
+        and dm_push1["fight"]["win"] == 1
+        and len(dm_push1["fight"]["fighters"]) == 4
+        and [f["type"] for f in dm_push1["fight"]["fighters"]]
+            == [37010, 5020, 37010, 5020]
+        and all(s["fight_push"]["fight"]["win"] == 1
+                and len(s["fight_push"]["fight"]["fighters"]) == 4
+                for s in dm_signs)
+        and dm_info_after5["status"] == 1
+        and dm_info_after5["score"] == 150
+        and dm_info_after5["rank_type"] == 1
+        and dm_info_after5["rank_level"] == 1
+        and dm_info_after5["rank_num"] == 1
+        and dm_info_after5["local_rank"] == 1
+        and dm_info_after5["can_battle_time"] == 0
+        and dm_info_after5["max_time"] == 5,
+        f"signs={[(s['status'], s['fight_push'] is not None) for s in dm_signs]} "
+        f"no_times={dm_sign_no_times} info5={dm_info_after5} push1={dm_push1}")
+
+    dm_rank1 = doublematch_rankinfo(dm, 1, 1, 10)
+    dm_rank_last = doublematch_rankinfo(dm, 4, 1, 10)
+    dm_rank_bad = doublematch_rankinfo(dm, 9, 1, 10)
+    dm_rank_page2 = doublematch_rankinfo(dm, 2, 2, 10)
+    failures += not step(
+        "M54 rankinfo advertises the self row in list types 1..3, leaves the "
+        "previous-season page 3 empty before a rollover and rejects bad types",
+        dm_rank1["status"] == 1 and dm_rank1["consumed"]
+        and dm_rank1["list_type"] == 1 and dm_rank1["page"] == 1
+        and dm_rank1["total"] == 1 and len(dm_rank1["rows"]) == 1
+        and dm_rank1["rows"][0]["role_id"] == dm_uid
+        and dm_rank1["rows"][0]["score"] == 150
+        and dm_rank1["rows"][0]["rank_type"] == 1
+        and dm_rank1["rows"][0]["rank_level"] == 1
+        and dm_rank1["rows"][0]["rank_num"] == 1
+        and dm_rank_last["status"] == 1 and dm_rank_last["consumed"]
+        and dm_rank_last["list_type"] == 4 and dm_rank_last["page"] == 1
+        and dm_rank_last["rows"] == [] and dm_rank_last["total"] == 0
+        and dm_rank_bad["status"] == 0 and dm_rank_bad["consumed"]
+        and dm_rank_bad["total"] == 0
+        and dm_rank_page2["status"] == 1 and dm_rank_page2["consumed"]
+        and dm_rank_page2["rows"] == [] and dm_rank_page2["total"] == 1,
+        f"rank1={dm_rank1} last={dm_rank_last} bad={dm_rank_bad} "
+        f"page2={dm_rank_page2}")
+
+    dm_records0 = doublematch_record_list(dm, 0, 1, 2)
+    dm_records_page2 = doublematch_record_list(dm, 4, 2, 10)
+    dm_records_bad = doublematch_record_list(dm, 0, 3, 10)
+    dm_rec_id1 = (dm_uid << 32) | 1
+    dm_rec_id5 = (dm_uid << 32) | 5
+    dm_replay1 = doublematch_replay(dm, dm_rec_id1)
+    dm_replay5 = doublematch_replay(dm, dm_rec_id5)
+    dm_replay_missing = doublematch_replay(dm, 12345)
+    dm_replay_malformed = doublematch_replay(dm, None)
+    failures += not step(
+        "M54 record_list pages newest-first match units with four role rows, "
+        "replies with a cursor/listType/total tail, and replay returns the "
+        "stored structDatas for a listed record while refusing unknown ids",
+        dm_records0["status"] == 1 and dm_records0["consumed"]
+        and dm_records0["next_cursor"] == 2
+        and dm_records0["list_type"] == 1 and dm_records0["total"] == 5
+        and [row["record_id"] for row in dm_records0["rows"]]
+            == [dm_rec_id5, (dm_uid << 32) | 4]
+        and all(len(row["roles"]) == 4 and row["timestamp"] > 0
+                for row in dm_records0["rows"])
+        and dm_records_page2["status"] == 1
+        and dm_records_page2["consumed"]
+        and dm_records_page2["next_cursor"] == 5
+        and dm_records_page2["list_type"] == 2
+        and dm_records_page2["total"] == 5
+        and [row["record_id"] for row in dm_records_page2["rows"]]
+            == [dm_rec_id1]
+        and dm_records_bad["status"] == 0 and dm_records_bad["consumed"]
+        and dm_records_bad["total"] == 0
+        and dm_replay1["status"] == 1 and dm_replay1["consumed"]
+        and dm_replay1["fight"]["win"] == 1
+        and len(dm_replay1["fight"]["fighters"]) == 4
+        and dm_replay1["flag0"] == 0 and dm_replay1["flag1"] == 0
+        and dm_replay5["status"] == 1 and dm_replay5["consumed"]
+        and dm_replay5["fight"]["win"] == 1
+        and dm_replay_missing == {"status": 3, "consumed": True}
+        and dm_replay_malformed == {"status": 3, "consumed": True},
+        f"records0={dm_records0} page2={dm_records_page2} "
+        f"bad={dm_records_bad} replay1={dm_replay1} replay5={dm_replay5} "
+        f"missing={dm_replay_missing} malformed={dm_replay_malformed}")
+
+    dm_cancel = doublematch_cancel(dm)
+    dm_buy1 = doublematch_times_buy(dm)
+    dm_coin1 = role_snapshot(dm)["coin"]
+    dm_buy2 = doublematch_times_buy(dm)
+    dm_coin2 = role_snapshot(dm)["coin"]
+    dm_buy_no_gold = doublematch_times_buy(dm)
+    dm_coin3 = role_snapshot(dm)["coin"]
+    dm_sign_after_buy = doublematch_sign(dm)
+    dm_info_after_buy = doublematch_roleinfo(dm)
+    failures += not step(
+        "M54 cancel is idempotent, times_buy charges 10000 then 15000 金币, "
+        "raises can/max and the next price by 5000, answers status 2 when the "
+        "wallet is short and re-enables sign",
+        dm_cancel == {"status": 1, "consumed": True}
+        and dm_buy1["status"] == 1 and dm_buy1["consumed"]
+        and dm_buy1["can_battle_time"] == 1
+        and dm_buy1["next_buy_cost"] == 15000
+        and dm_coin1 == dm_base_coin + 25000 - 10000
+        and dm_buy2["status"] == 1 and dm_buy2["consumed"]
+        and dm_buy2["can_battle_time"] == 2
+        and dm_buy2["next_buy_cost"] == 20000
+        and dm_coin2 == dm_base_coin
+        and dm_buy_no_gold == {"status": 2, "can_battle_time": None,
+                               "next_buy_cost": None, "consumed": True}
+        and dm_coin3 == dm_base_coin
+        and dm_sign_after_buy["status"] == 1
+        and dm_sign_after_buy["consumed"]
+        and dm_sign_after_buy["fight_push"] is not None
+        and dm_sign_after_buy["fight_push"]["roles"][0]["score"] == 180
+        and dm_info_after_buy["score"] == 180
+        and dm_info_after_buy["can_battle_time"] == 1
+        and dm_info_after_buy["max_time"] == 7
+        and dm_info_after_buy["next_buy_cost"] == 20000,
+        f"cancel={dm_cancel} buy1={dm_buy1} coin1={dm_coin1} "
+        f"buy2={dm_buy2} coin2={dm_coin2} no_gold={dm_buy_no_gold} "
+        f"coin3={dm_coin3} sign={dm_sign_after_buy} info={dm_info_after_buy}")
+
+    dm_grant2 = mail_draw(dm, mail_grant(
+        dm, MAIL_BOX, MAIL_TID, "dm coin 660000", 20007, 660000))
+    drain_pushes(dm)
+    dm_buys = [doublematch_times_buy(dm) for _ in range(13)]
+    dm_buy_max = doublematch_times_buy(dm)
+    dm_info_max = doublematch_roleinfo(dm)
+    dm_coin_final = role_snapshot(dm)["coin"]
+    failures += not step(
+        "M54 times_buy walks the remaining 13 purchases up to max_time 20 "
+        "(next cost 85000), refuses the 21st with status 3 and leaves coin at "
+        "base + 10000",
+        dm_grant2 == 1
+        and all(b["status"] == 1 and b["consumed"] for b in dm_buys)
+        and [b["next_buy_cost"] for b in dm_buys]
+            == [20000 + 5000 * i for i in range(1, 14)]
+        and dm_buys[-1]["can_battle_time"] == 14
+        and dm_buy_max == {"status": 3, "can_battle_time": None,
+                           "next_buy_cost": None, "consumed": True}
+        and dm_info_max["max_time"] == 20
+        and dm_info_max["next_buy_cost"] == 85000
+        and dm_coin_final == dm_base_coin + 10000,
+        f"grant2={dm_grant2} buys_last={dm_buys[-1:]} max={dm_buy_max} "
+        f"info_max={dm_info_max} coin={dm_coin_final}/"
+        f"{dm_base_coin + 10000}")
+    dm.close()
 
     viewer.close()
     client.close()

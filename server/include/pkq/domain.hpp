@@ -436,6 +436,43 @@ struct SpecialTrainingCampState {
   bool ultimate_available = true;
 };
 
+// 双打联赛 (M54 A3 切片 16, PM_DoubleBattleManager 0x52DB..0x52EA + TK_GroupData
+// 0x52D3/0x52D8). One record row is a finished 2v2 match: four PM_DoubleBattleRole
+// rows serialized once into `players_blob` (u16 4 + 4 rows, exactly the wire
+// layout of sc_doublematch_record_list / sc_doublematch_fight) and the encoded
+// structDatas fight body replayed by sc_doublematch_replay.
+struct DoubleBattleRecordState {
+  uint64_t record_id = 0;
+  uint32_t timestamp = 0;
+  uint8_t win = 0;
+  uint8_t flag0 = 0;
+  uint8_t flag1 = 0;
+  std::vector<uint8_t> players_blob;
+  std::vector<uint8_t> fight_blob;
+};
+
+struct DoubleBattleState {
+  bool signed_up = false;
+  uint32_t score = 0;
+  uint32_t can_battle_time = 0;  // remaining matches today
+  uint32_t max_time = 0;         // daily cap (5 free + bought)
+  uint32_t next_buy_cost = 0;    // gold cost of the next purchase
+  uint32_t season_time = 0;      // unix seconds when the season rolls over
+  uint8_t rank_type = 1;
+  uint16_t rank_level = 0;
+  uint32_t rank_num = 0;
+  uint32_t local_rank = 0;
+  uint32_t last_rank = 0;
+  uint8_t last_grade = 0;
+  uint16_t last_grade_level = 0;
+  uint32_t last_score = 0;
+  uint32_t last_sign_time = 0;
+  uint32_t day = 0;          // local YYYYMMDD of the last daily reset
+  uint32_t record_seq = 0;   // monotonically grows record ids
+  std::vector<int64_t> lineup;  // ger ids of the saved double-battle lineup
+  std::vector<DoubleBattleRecordState> records;  // newest appended last
+};
+
 // `exp_to_next` is injected by the caller so the curve stays configurable.
 using ExpCurve = uint32_t (*)(uint32_t level);
 
@@ -569,6 +606,10 @@ struct Role {
   uint32_t special_training_roll = 0;
   bool special_training_dirty = false;
   bool special_training_buffs_dirty = false;
+  // 双打联赛 (M54 A3 切片 16, schema v84), persisted in
+  // role_double_battle_state/lineup/record.
+  DoubleBattleState double_battle;
+  bool double_battle_dirty = false;
   // 训练师专精 (M46i, schema v57), persisted in role_trainer.
   uint32_t trainer_id = 0;
   uint16_t trainer_special_id = 0;

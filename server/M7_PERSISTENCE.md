@@ -95,13 +95,16 @@
 | `role_special_training_camp` (v83) | `role_id`, `room_id`, `ultimate_available`；PK `(role_id,room_id)` | 每个特训营地一行（7 营地）；熟练度满 100 且营地有终极教官时 `0x5bce` 切单终极教官，击杀后置 `ultimate_available=0` 并落库 | 阶段 136 / v82→v83 fixture |
 | `role_special_training_master` (v83) | `role_id`, `room_id`, `slot`, `instructor_id`, `monster_tid`, `quality`, `active`；PK `(role_id,room_id,slot)` | 每营地 6 个教官槽（7×6=42 行）；`refresh 0x5bcf` 重摇单营地、`fight 0x5bd1` 胜利把对应槽 `active=0` 隐藏；与 `role_special_training_camp/state` 同事务保存 | 阶段 136 / v82→v83 fixture |
 | `role_special_training_buff` (v83) | `role_id`, `ger_id`, `room_id`, `instructor_id`, `stack`；PK `(role_id,ger_id,room_id,instructor_id)` | `study 0x5bd3` 学习累加层数、`retrieve 0x5bd5` 消耗钻石取回并清层；每精灵按 `(room_id,instructor_id)` 存 stack，随刷新/击杀保留 | 阶段 136 / v82→v83 fixture |
+| `role_double_battle_state` (v84) | `role_id` PK, `signed_up`, `score`, `can_battle_time`, `max_time`, `next_buy_cost`, `season_time`, `rank_type`, `rank_level`, `rank_num`, `local_rank`, `last_rank`, `last_grade`, `last_grade_level`, `last_score`, `last_sign_time`, `day`, `record_seq` | M54 A3 切片 16 双打联赛 `0x52db` 签到后写分数/段位/次数/记录序号并置 `double_battle_dirty`，`0x52df` 买次数更新 can/max/next/金币，`0x52e1`/`0x52e3`/`0x52e7` 只读展示；`SaveDoubleBattle` 在 `SaveRole` 同事务保存，`LoadDoubleBattle` 读回并补默认；v83→v84 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 137 / v83→v84 fixture |
+| `role_double_battle_lineup` (v84) | `role_id`, `pos` (0 起内部序号), `ger_id`；PK `(role_id,pos)` | `0x52d8 cs_doublematch_update_lineup` 按 pos 排序保存本人双打阵容（上限 6），`0x52d3` 空阵容/坏行按主阵与背包精灵回退补满；`0x52db` 用该阵容生成 2v2 镜像战斗 | 阶段 137 / v83→v84 fixture |
+| `role_double_battle_record` (v84) | `role_id`, `record_id`, `timestamp`, `win`, `flag0`, `flag1`, `players_blob` BLOB, `fight_blob` BLOB；PK `(role_id,record_id)` | `0x52db` 每场写一条 `record_id=(roleID<<32)|seq`，`players_blob` 为 4×`PM_DoubleBattleRole` 行、`fight_blob` 为 `structDatas` replay；`0x52e7` 最新在前分页、`0x52e9` 回放，最多保留 20 条 | 阶段 137 / v83→v84 fixture |
 | `role`.**daily_reward_claimed_day / daily_reward_generic_id / daily_reward_title_mask** (v69) | 上次 type2 领取的本地 YYYYMMDD、上次领取的 `reward_daily` 行号（0/1..90，30→31、90→31 循环）与 `reward_title` 0..9 领取位图；默认 0 | M41 切片 24 `cs_daily_draw 0x2AFD`（type 1 title / type 2 daily）成功后置字段 + `daily_reward_dirty` 并 `SaveRole`；`LoadRoleBy*` 读回；`cs_daily_get_list 0x2AF9` 只读推导下一条/已领；v68→v69 条件 ADD COLUMN（检查 `PRAGMA table_info(role)`，兼容 v36 回拨 fixture） | 阶段 110 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（至 phase 136，**532 条断言**，含
+验收脚本：`python3 tools/persistence_check.py`（至 phase 137，**535 条断言**，含
 v60→v61 `role_homeboss`、v61→v62 `item_level`、v62→v63 `item_enchant`、
 v63→v64 `item_up_star`、v64→v65 `item_rank`、v65→v66 `item_legend`、
-v66→v67 `item_exp`、v67→v68 `item_rank_over_tim`、v68→v69 `role.daily_reward_*`、v69→v70 `item_z_attr`/`item_z_refine`、v70→v71 `item_formation_attr`/`item_formation_refine`、v71→v72 `ger.enormous_*`、v72→v73 `item_alpha_diamond`、v73→v74 `item_alpha_rank`、v74→v75 `item_alpha_soul`、v75→v76 `ger_crystal`、v76→v77 `item_soul_attr`、v77→v78 `role_brood`、v78→v79 `role_balance_trainer`、v79→v80 `role_pet_raise*`、v80→v81 `role_team_tag*`、v81→v82 `ger.skin_id`/`role_ger_skin`、v82→v83 `role_special_training*` 迁移，M41 单次/一键/精灵一键/
+v66→v67 `item_exp`、v67→v68 `item_rank_over_tim`、v68→v69 `role.daily_reward_*`、v69→v70 `item_z_attr`/`item_z_refine`、v70→v71 `item_formation_attr`/`item_formation_refine`、v71→v72 `ger.enormous_*`、v72→v73 `item_alpha_diamond`、v73→v74 `item_alpha_rank`、v74→v75 `item_alpha_soul`、v75→v76 `ger_crystal`、v76→v77 `item_soul_attr`、v77→v78 `role_brood`、v78→v79 `role_balance_trainer`、v79→v80 `role_pet_raise*`、v80→v81 `role_team_tag*`、v81→v82 `ger.skin_id`/`role_ger_skin`、v82→v83 `role_special_training*`、v83→v84 `role_double_battle*` 迁移，M41 单次/一键/精灵一键/
 装备附魔/粉色升星/装备升品/传奇锻造/完美精炼/传奇锻造进阶/神赐锻造/符文精炼升品/
 符文传奇锻造/粉色装备升品与 SIGKILL；phase 96 断言
 costtype 1/2/5 材料组扣除、legend 1..5 与 SIGKILL；phase 97 断言
@@ -264,6 +267,14 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > 熟练 100 后切单终极教官 10007/3 奖励/10 级，击杀写 `ultimate_available=0`
 > 并发 3×20323、buff 落库；第二次 SIGKILL 保留终极教官已击败状态；回拨 v82
 > 删四表启动迁移重建空表且新阵容/背包/uid 保留；断言共 **532 条**；schema v83。
+> M54 A3 切片 16 的 `0x502A/0x52D3/0x52D8/0x52DB/0x52E1/0x52E7/0x52E9` 双打联赛
+> 将 schema 升至 v84，新增幂等 `role_double_battle_state` /
+> `role_double_battle_lineup` / `role_double_battle_record` 三表，新增 phase 137
+> 三条：新号 2v2 两次 sign 后直查三表（state score=60/can=3/max=5/next=10000/
+> rank 1-0/seq=2，lineup 两行，record 两条含 players_blob/fight_blob 与
+> `user_version=84`）；SIGKILL 重载保留分数/次数/阵容/战报且 replay 可用，
+> times_buy 扣 10000 金币并升 can/max/next 为 4/6/15000；回拨 v83 删三表启动迁移
+> 重建空表并重置周期/战报、保留角色；断言共 **535 条**；schema v84。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

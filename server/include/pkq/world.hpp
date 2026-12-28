@@ -656,6 +656,71 @@ inline constexpr uint32_t kSpecialTrainingMaxProficiency =
     kSpecialTrainingProficiencyPerLevel;
 inline constexpr uint32_t kSpecialTrainingNormalFightItemCount = 1;
 inline constexpr uint32_t kSpecialTrainingUltimateFightItemCount = 3;
+// 双打联赛 (M54 A3 切片 16, PM_DoubleBattleManager + TK_GroupData).
+// Requests/replies (all request+1 except the 0x52EC match push):
+//   0x502A cs_generalteam_info {} -> 0x502B sc_generalteam_info
+//   0x52D3 cs_doublematch_lineup {} -> 0x52D4 sc_doublematch_lineup
+//   0x52D8 cs_doublematch_update_lineup {u16 n, n x {u64 gerUID, u32 pos}}
+//          -> 0x52D9 sc_doublematch_update_lineup
+//   0x52DB cs_doublematch_sign {} -> 0x52DC sc_doublematch_sign {u8 status}
+//   0x52DD cs_doublematch_cancel {} -> 0x52DE sc_doublematch_cancel {u8 status}
+//   0x52DF cs_doublematch_times_buy {} -> 0x52E0 {u8 status[,u16 can,u32 cost]}
+//   0x52E1 cs_doublematch_roleinfo {} -> 0x52E2 {u8 status, u8 rankType,
+//          u16 rankLevel, u32 score, u32 canBattleTime, u32 nextBuyCost,
+//          u32 seasonTime, u32 rankNum, u32 maxTime, u32 localRank,
+//          u32 lastRank, u8 lastGrade, u16 lastGradeLevel, u32 lastScore}
+//   0x52E3 cs_doublematch_rankinfo {u8 listType, u32 page, u32 count}
+//          -> 0x52E4 {u8 status[,u8 listType,u32 page,u16 n,n x roleRow,u32 total]}
+//   0x52E7 cs_doublematch_record_list {u32 cursor, u8 listType, u32 count}
+//          -> 0x52E8 {u8 status[,u16 n, n x matchUnit], u32 nextCursor,
+//          u8 listType, u32 total}
+//   0x52E9 cs_doublematch_replay {u64 recordID} -> 0x52EA {u8 status
+//          [, fightStruct, u8 flag0, u8 flag1]}
+//   0x52EC sc_doublematch_fight push {u16 4, 4 x roleRow, u8 flag0, u8 flag1,
+//          fightStruct, u32 timestamp}
+// roleRow: u32 roleID, string name, u8 sex, u8 title, u8 head? (u32),
+//   u16 level, u32 serverID, u8 rankType, u16 rankLevel, u32 score,
+//   u32 rankNum, u32 scoreChange, u8 vip.
+inline constexpr uint16_t kCmdGeneralTeamInfo = 0x502A;
+inline constexpr uint16_t kScGeneralTeamInfo = 0x502B;
+inline constexpr uint16_t kCmdDoubleMatchLineup = 0x52D3;
+inline constexpr uint16_t kScDoubleMatchLineup = 0x52D4;
+inline constexpr uint16_t kCmdDoubleMatchUpdateLineup = 0x52D8;
+inline constexpr uint16_t kScDoubleMatchUpdateLineup = 0x52D9;
+inline constexpr uint16_t kCmdDoubleMatchSign = 0x52DB;
+inline constexpr uint16_t kScDoubleMatchSign = 0x52DC;
+inline constexpr uint16_t kCmdDoubleMatchCancel = 0x52DD;
+inline constexpr uint16_t kScDoubleMatchCancel = 0x52DE;
+inline constexpr uint16_t kCmdDoubleMatchTimesBuy = 0x52DF;
+inline constexpr uint16_t kScDoubleMatchTimesBuy = 0x52E0;
+inline constexpr uint16_t kCmdDoubleMatchRoleInfo = 0x52E1;
+inline constexpr uint16_t kScDoubleMatchRoleInfo = 0x52E2;
+inline constexpr uint16_t kCmdDoubleMatchRankInfo = 0x52E3;
+inline constexpr uint16_t kScDoubleMatchRankInfo = 0x52E4;
+inline constexpr uint16_t kCmdDoubleMatchRecordList = 0x52E7;
+inline constexpr uint16_t kScDoubleMatchRecordList = 0x52E8;
+inline constexpr uint16_t kCmdDoubleMatchReplay = 0x52E9;
+inline constexpr uint16_t kScDoubleMatchReplay = 0x52EA;
+inline constexpr uint16_t kScDoubleMatchFight = 0x52EC;
+// No decoded table carries the double-battle daily count, gold price or
+// score delta: the client renders them from the wire and compares the price
+// against role gold + bound gold (onBuyClick). Closed-loop constants:
+inline constexpr uint32_t kDoubleBattleDailyTimes = 5;
+inline constexpr uint32_t kDoubleBattleMaxTimesCap = 20;
+inline constexpr uint32_t kDoubleBattleBuyCostBase = 10000;
+inline constexpr uint32_t kDoubleBattleBuyCostStep = 5000;
+inline constexpr uint32_t kDoubleBattleWinScore = 30;
+inline constexpr uint32_t kDoubleBattleLoseScore = 10;
+inline constexpr int64_t kDoubleBattleSeasonSeconds = 7 * 24 * 3600;
+inline constexpr size_t kDoubleBattleRecordLimit = 20;
+inline constexpr size_t kDoubleBattleLineupLimit = 6;
+inline constexpr uint8_t kDoubleBattleSignOk = 1;
+inline constexpr uint8_t kDoubleBattleSignAlready = 3;
+inline constexpr uint8_t kDoubleBattleSignNoTimes = 5;
+inline constexpr uint8_t kDoubleBattleSignNoLineup = 7;
+inline constexpr uint8_t kDoubleBattleBuyOk = 1;
+inline constexpr uint8_t kDoubleBattleBuyNoGold = 2;
+inline constexpr uint8_t kDoubleBattleBuyMax = 3;
 inline constexpr uint16_t kCmdFormationEffect = 0x46BC;
 inline constexpr uint16_t kCmdBattleProgress = 0x27D9;
 // cs_battle_info (0x27DB) is {u8 type, u16 chapterId}. The second field is the
@@ -3993,6 +4058,32 @@ class World {
                                 uint8_t room_id) const;
   uint8_t SpecialTrainingPrereqRoom(uint8_t room_id) const;
   void WriteSpecialTrainingInfo(Role* role, const Ger& ger, SerBuffer* out);
+  // 双打联赛 (M54 A3 切片 16, PM_DoubleBattleManager 0x52DB..0x52EA and the
+  // TK_GroupData lineup/team-info entry 0x502A/0x52D3/0x52D8).
+  void OnGeneralTeamInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDoubleMatchLineup(SessionState* session, SerBuffer* in,
+                           SerBuffer* out);
+  void OnDoubleMatchUpdateLineup(SessionState* session, SerBuffer* in,
+                                 SerBuffer* out);
+  void OnDoubleMatchSign(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnDoubleMatchCancel(SessionState* session, SerBuffer* in,
+                           SerBuffer* out);
+  void OnDoubleMatchTimesBuy(SessionState* session, SerBuffer* in,
+                             SerBuffer* out);
+  void OnDoubleMatchRoleInfo(SessionState* session, SerBuffer* in,
+                             SerBuffer* out);
+  void OnDoubleMatchRankInfo(SessionState* session, SerBuffer* in,
+                             SerBuffer* out);
+  void OnDoubleMatchRecordList(SessionState* session, SerBuffer* in,
+                               SerBuffer* out);
+  void OnDoubleMatchReplay(SessionState* session, SerBuffer* in,
+                           SerBuffer* out);
+  bool EnsureDoubleBattlePeriod(Role* role, int64_t now);
+  bool EnsureDoubleBattleLineup(Role* role);
+  void WriteDoubleBattleRoleRow(const Role& role, uint32_t rank_num,
+                                uint32_t score_change, SerBuffer* out) const;
+  void WriteDoubleBattleLineupPayload(Role* role, uint8_t status,
+                                      SerBuffer* out);
   // Writes the sc_ger_pos_list payload (0x28AC) for the role's current team.
   void WriteGerPosListPayload(const Role* role, SerBuffer* out);
   // Pushes sc_ger_pos_list after the team roster changes so the client clears

@@ -622,6 +622,26 @@ int SelfTest() {
          "cs_special_training_study reply is 0x5BD4");
   expect(pkq::ResponseCommandFor(0x5BD5) == 0x5BD6,
          "cs_special_training_retrieve reply is 0x5BD6");
+  expect(pkq::ResponseCommandFor(0x502A) == 0x502B,
+         "cs_generalteam_info reply is 0x502B");
+  expect(pkq::ResponseCommandFor(0x52D3) == 0x52D4,
+         "cs_doublematch_lineup reply is 0x52D4");
+  expect(pkq::ResponseCommandFor(0x52D8) == 0x52D9,
+         "cs_doublematch_update_lineup reply is 0x52D9");
+  expect(pkq::ResponseCommandFor(0x52DB) == 0x52DC,
+         "cs_doublematch_sign reply is 0x52DC");
+  expect(pkq::ResponseCommandFor(0x52DD) == 0x52DE,
+         "cs_doublematch_cancel reply is 0x52DE");
+  expect(pkq::ResponseCommandFor(0x52DF) == 0x52E0,
+         "cs_doublematch_times_buy reply is 0x52E0");
+  expect(pkq::ResponseCommandFor(0x52E1) == 0x52E2,
+         "cs_doublematch_roleinfo reply is 0x52E2");
+  expect(pkq::ResponseCommandFor(0x52E3) == 0x52E4,
+         "cs_doublematch_rankinfo reply is 0x52E4");
+  expect(pkq::ResponseCommandFor(0x52E7) == 0x52E8,
+         "cs_doublematch_record_list reply is 0x52E8");
+  expect(pkq::ResponseCommandFor(0x52E9) == 0x52EA,
+         "cs_doublematch_replay reply is 0x52EA");
   expect(pkq::ResponseCommandFor(0x5B69) == 0x5B6B, "cs_rate_info reply is 0x5B6B");
   expect(pkq::ResponseCommandFor(0x5B6C) == 0x5B6F, "cs_rate_class reply is 0x5B6F");
   expect(pkq::ResponseCommandFor(0x5B70) == 0x5B71, "cs_rate_search reply is 0x5B71");

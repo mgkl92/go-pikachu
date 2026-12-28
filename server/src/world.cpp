@@ -2289,6 +2289,20 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdSpecialTrainingFight: OnSpecialTrainingFight(session, in, out); break;
     case kCmdSpecialTrainingStudy: OnSpecialTrainingStudy(session, in, out); break;
     case kCmdSpecialTrainingRetrieve: OnSpecialTrainingRetrieve(session, in, out); break;
+    case kCmdGeneralTeamInfo: OnGeneralTeamInfo(session, in, out); break;
+    case kCmdDoubleMatchLineup: OnDoubleMatchLineup(session, in, out); break;
+    case kCmdDoubleMatchUpdateLineup:
+      OnDoubleMatchUpdateLineup(session, in, out);
+      break;
+    case kCmdDoubleMatchSign: OnDoubleMatchSign(session, in, out); break;
+    case kCmdDoubleMatchCancel: OnDoubleMatchCancel(session, in, out); break;
+    case kCmdDoubleMatchTimesBuy: OnDoubleMatchTimesBuy(session, in, out); break;
+    case kCmdDoubleMatchRoleInfo: OnDoubleMatchRoleInfo(session, in, out); break;
+    case kCmdDoubleMatchRankInfo: OnDoubleMatchRankInfo(session, in, out); break;
+    case kCmdDoubleMatchRecordList:
+      OnDoubleMatchRecordList(session, in, out);
+      break;
+    case kCmdDoubleMatchReplay: OnDoubleMatchReplay(session, in, out); break;
     case kCmdGerDetail: OnGerDetail(session, in, out); break;
     case kCmdAlphaGerBagList: OnAlphaGerBagList(session, in, out); break;
     case kCmdAlphaGerAttr: OnAlphaGerAttr(session, in, out); break;
@@ -8529,6 +8543,685 @@ void World::OnSpecialTrainingRetrieve(SessionState* session, SerBuffer* in,
               static_cast<long long>(role->id),
               static_cast<unsigned long long>(ger_uid), room_id,
               instructor_id, count, cost);
+}
+
+namespace {
+
+// One row of PM_DoubleBattleRole::create 0x1363424 (u32 roleID, string name,
+// u8 sex, u8 title, u32 head, u16 level, u32 serverID, u8 rankType,
+// u16 rankLevel, u32 score, u32 rankNum, u32 scoreChange, u8 vip). Shared by
+// the self row and the three synthetic players (partner + two rivals).
+void AppendRawBytes(SerBuffer* out, std::span<const uint8_t> bytes) {
+  std::vector<uint8_t>& raw = out->raw();
+  raw.insert(raw.end(), bytes.begin(), bytes.end());
+}
+
+void WriteDoubleBattleRoleRecord(SerBuffer* out, uint32_t role_id,
+                                 const std::string& name, uint16_t level,
+                                 uint8_t rank_type, uint16_t rank_level,
+                                 uint32_t score, uint32_t rank_num,
+                                 uint32_t score_change, uint8_t vip) {
+  out->WriteU32(role_id);
+  out->WriteString(name);
+  out->WriteU8(0);         // sex
+  out->WriteU8(0);         // title
+  out->WriteU32(0);        // head
+  out->WriteU16(level);
+  out->WriteU32(1);        // serverID (single-server world)
+  out->WriteU8(rank_type);
+  out->WriteU16(rank_level);
+  out->WriteU32(score);
+  out->WriteU32(rank_num);
+  out->WriteU32(score_change);
+  out->WriteU8(vip);
+}
+
+// Build one side of the double-battle match from the saved lineup. The AI
+// side is a deterministic mirror of the player's lineup with a 50% attack/HP
+// handicap so a fresh role has a repeatable path to a win; no decoded table
+// carries AI team strength for this mode.
+BattleTeam MakeDoubleBattleTeam(const Catalog& catalog, const Role& role,
+                                const std::vector<int64_t>& lineup,
+                                bool enemy) {
+  BattleTeam team;
+  team.camp = enemy ? 1 : 0;
+  for (int64_t ger_id : lineup) {
+    if (team.count >= kMaxBattleTeamSize) break;
+    const Ger* ger = role.FindGer(ger_id);
+    const GerProto* proto =
+        ger == nullptr ? nullptr : catalog.FindAnyGer(ger->type_id);
+    if (ger == nullptr || proto == nullptr) continue;
+    BattleActor actor = MakePlayerActor(catalog, role, *proto, ger->level,
+                                        ger->intelligence_lv);
+    actor.uid = 0;
+    actor.camp = enemy ? 1 : 0;
+    const int slot = static_cast<int>(team.count) + 1;
+    actor.slot = static_cast<int8_t>(enemy ? -slot : slot);
+    if (enemy) {
+      actor.max_hp = std::max<uint64_t>(1, actor.max_hp / 2);
+      actor.hp = actor.max_hp;
+      actor.attack = std::max<uint32_t>(1, actor.attack / 2);
+    }
+    team.Add(actor);
+  }
+  return team;
+}
+
+}  // namespace
+
+bool World::EnsureDoubleBattlePeriod(Role* role, int64_t now) {
+  if (role == nullptr) return false;
+  DoubleBattleState& state = role->double_battle;
+  const uint32_t today = LocalDay(now);
+  bool changed = false;
+  if (state.day == 0) {
+    state.day = today;
+    state.can_battle_time = kDoubleBattleDailyTimes;
+    state.max_time = kDoubleBattleDailyTimes;
+    state.next_buy_cost = kDoubleBattleBuyCostBase;
+    state.season_time =
+        static_cast<uint32_t>(now + kDoubleBattleSeasonSeconds);
+    state.rank_type = 1;
+    state.rank_level = 0;
+    changed = true;
+  } else if (now >= static_cast<int64_t>(state.season_time) &&
+             state.season_time != 0) {
+    state.last_rank = state.local_rank != 0 ? state.local_rank : state.rank_num;
+    state.last_grade = state.rank_type;
+    state.last_grade_level = state.rank_level;
+    state.last_score = state.score;
+    state.score = 0;
+    state.rank_type = 1;
+    state.rank_level = 0;
+    state.rank_num = 0;
+    state.local_rank = 0;
+    state.signed_up = false;
+    state.season_time =
+        static_cast<uint32_t>(now + kDoubleBattleSeasonSeconds);
+    state.day = today;
+    state.can_battle_time = kDoubleBattleDailyTimes;
+    state.max_time = kDoubleBattleDailyTimes;
+    state.next_buy_cost = kDoubleBattleBuyCostBase;
+    changed = true;
+  } else if (state.day != today) {
+    state.day = today;
+    state.can_battle_time = kDoubleBattleDailyTimes;
+    state.max_time = kDoubleBattleDailyTimes;
+    state.next_buy_cost = kDoubleBattleBuyCostBase;
+    state.signed_up = false;
+    changed = true;
+  }
+  if (changed) role->double_battle_dirty = true;
+  return changed;
+}
+
+bool World::EnsureDoubleBattleLineup(Role* role) {
+  if (role == nullptr) return false;
+  DoubleBattleState& state = role->double_battle;
+  const std::vector<int64_t> old = state.lineup;
+  std::vector<int64_t> lineup;
+  std::unordered_set<int64_t> seen;
+  for (int64_t id : old) {
+    if (lineup.size() >= kDoubleBattleLineupLimit) break;
+    if (id <= 0 || role->FindGer(id) == nullptr || !seen.insert(id).second) {
+      continue;
+    }
+    lineup.push_back(id);
+  }
+  if (lineup.empty()) {
+    for (size_t slot = 0; slot < Role::kFormationSlots; ++slot) {
+      if (lineup.size() >= kDoubleBattleLineupLimit) break;
+      const int64_t id = role->formation[slot];
+      if (id <= 0 || role->FindGer(id) == nullptr ||
+          !seen.insert(id).second) {
+        continue;
+      }
+      lineup.push_back(id);
+    }
+    for (const Ger& ger : role->gers) {
+      if (lineup.size() >= kDoubleBattleLineupLimit) break;
+      if (ger.id <= 0 || !seen.insert(ger.id).second) continue;
+      lineup.push_back(ger.id);
+    }
+  }
+  if (lineup != old) {
+    state.lineup = std::move(lineup);
+    role->double_battle_dirty = true;
+    return true;
+  }
+  return false;
+}
+
+void World::WriteDoubleBattleRoleRow(const Role& role, uint32_t rank_num,
+                                     uint32_t score_change,
+                                     SerBuffer* out) const {
+  const DoubleBattleState& state = role.double_battle;
+  WriteDoubleBattleRoleRecord(
+      out, static_cast<uint32_t>(role.id), role.name, role.level,
+      state.rank_type, state.rank_level, state.score, rank_num, score_change,
+      0);
+}
+
+void World::WriteDoubleBattleLineupPayload(Role* role, uint8_t status,
+                                           SerBuffer* out) {
+  out->WriteU8(status);
+  if (status != 1 || role == nullptr) return;
+  const DoubleBattleState& state = role->double_battle;
+  out->WriteU16(1);  // solo group world: only the role itself
+  out->WriteU32(static_cast<uint32_t>(role->id));
+  out->WriteString(role->name);
+  out->WriteU8(0);   // sex
+  out->WriteU8(0);   // title / vip byte
+  out->WriteU32(0);  // head
+  out->WriteU32(0);  // skin id read at +0x30
+  out->WriteU16(role->level);
+  out->WriteU32(0);  // title read at +0x38
+  out->WriteU16(static_cast<uint16_t>(state.lineup.size()));
+  for (size_t i = 0; i < state.lineup.size(); ++i) {
+    const Ger* ger = role->FindGer(state.lineup[i]);
+    if (ger == nullptr) continue;
+    out->WriteU32(static_cast<uint32_t>(i + 1));  // position 1..6
+    out->WriteU32(0);                             // unused (+0x1c)
+    WriteGerSnapshot(*role, *ger, out);
+    std::vector<const EquipRecord*> equips;
+    for (const auto& [item_id, rec] : role->equips) {
+      (void)item_id;
+      if (rec.ger_id == static_cast<uint64_t>(ger->id)) equips.push_back(&rec);
+    }
+    out->WriteU16(static_cast<uint16_t>(equips.size()));
+    for (const EquipRecord* rec : equips) {
+      WriteEquipRecord(*role, static_cast<uint64_t>(rec->item_id),
+                       static_cast<uint16_t>(rec->item_id), rec->ger_id,
+                       rec->pos, out);
+    }
+  }
+}
+
+void World::OnGeneralTeamInfo(SessionState* session, SerBuffer* in,
+                              SerBuffer* out) {
+  (void)in;
+  // cs_generalteam_info 0x502A -> 0x502B sc_generalteam_info. The client's
+  // PM_GroupInterface::onEntryClicked sends this before PM_LayerGroupMain can
+  // open, and PM_LayerDoubleMatch::onSaveClick requires the leader id to equal
+  // the role's own uid. This single-player world therefore answers with a solo
+  // team (type 1, id/leader = role id, one member row = the role itself).
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(0);
+    return;
+  }
+  out->WriteU8(2);  // 2 = team exists (sc only parses fields on 2)
+  out->WriteU8(1);  // team type
+  out->WriteU64(static_cast<uint64_t>(role->id));
+  out->WriteU32(static_cast<uint32_t>(role->id));
+  out->WriteU16(0);  // activity/flag id list
+  out->WriteU16(1);  // member count
+  out->WriteU32(static_cast<uint32_t>(role->id));
+  out->WriteString(role->name);
+  out->WriteU8(0);   // sex
+  out->WriteU32(0);  // head
+  out->WriteU8(0);   // title
+  out->WriteU16(role->level);
+  const uint64_t power = FightPowerOf(*catalog_, *role);
+  out->WriteU64(0);  // u128 high limb
+  out->WriteU64(power);
+  out->WriteU32(1);  // position (leader)
+  std::printf("[world] generalteam info role=%lld power=%llu\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(power));
+}
+
+void World::OnDoubleMatchLineup(SessionState* session, SerBuffer* in,
+                                SerBuffer* out) {
+  // cs_doublematch_lineup 0x52D3 (no params) -> 0x52D4. The lineup screen opens
+  // from PM_LayerGroupMain::OnBuZhenClick and reads the same member/ger/equip
+  // layout as 0x52D9.
+  Role* role = RoleOf(session);
+  if (role == nullptr || in->readable() != 0) {
+    out->WriteU8(2);
+    return;
+  }
+  const Role old_role = *role;
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const bool changed = EnsureDoubleBattlePeriod(role, now);
+  const bool lineup_changed = EnsureDoubleBattleLineup(role);
+  if ((changed || lineup_changed) && !repository_->SaveRole(*role)) {
+    *role = old_role;
+    out->WriteU8(4);
+    return;
+  }
+  WriteDoubleBattleLineupPayload(role, 1, out);
+}
+
+void World::OnDoubleMatchUpdateLineup(SessionState* session, SerBuffer* in,
+                                      SerBuffer* out) {
+  // cs_doublematch_update_lineup 0x52D8 = {u16 n, n x {u64 gerUID, u32 pos}}
+  // from PM_LayerDoubleMatch::onSaveClick -> 0x52D9 (same member payload as
+  // 0x52D4). Only the role's own single-member lineup is stored (cap 6).
+  Role* role = RoleOf(session);
+  uint16_t count = 0;
+  if (role == nullptr || !in->ReadU16(&count) ||
+      count > kDoubleBattleLineupLimit) {
+    out->WriteU8(2);
+    return;
+  }
+  std::vector<std::pair<uint32_t, int64_t>> rows;
+  std::unordered_set<int64_t> seen;
+  bool valid = true;
+  for (uint16_t i = 0; i < count; ++i) {
+    uint64_t uid = 0;
+    uint32_t pos = 0;
+    if (!in->ReadU64(&uid) || !in->ReadU32(&pos)) {
+      valid = false;
+      break;
+    }
+    const uint32_t slot = pos % 100;
+    if (uid == 0 || uid > static_cast<uint64_t>(INT64_MAX) ||
+        role->FindGer(static_cast<int64_t>(uid)) == nullptr ||
+        seen.find(static_cast<int64_t>(uid)) != seen.end() || slot == 0 ||
+        slot > kDoubleBattleLineupLimit || pos / 100 > 1) {
+      valid = false;
+      break;
+    }
+    seen.insert(static_cast<int64_t>(uid));
+    rows.emplace_back(pos, static_cast<int64_t>(uid));
+  }
+  if (!in->eof()) valid = false;
+  if (!valid) {
+    out->WriteU8(3);
+    return;
+  }
+  std::sort(rows.begin(), rows.end(),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
+  const Role old_role = *role;
+  EnsureDoubleBattlePeriod(role, static_cast<int64_t>(std::time(nullptr)));
+  std::vector<int64_t> lineup;
+  lineup.reserve(rows.size());
+  for (const auto& row : rows) lineup.push_back(row.second);
+  role->double_battle.lineup = std::move(lineup);
+  role->double_battle_dirty = true;
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    out->WriteU8(4);
+    return;
+  }
+  WriteDoubleBattleLineupPayload(role, 1, out);
+  std::printf("[world] doublematch update lineup role=%lld n=%u\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned>(role->double_battle.lineup.size()));
+}
+
+void World::OnDoubleMatchSign(SessionState* session, SerBuffer* in,
+                              SerBuffer* out) {
+  // cs_doublematch_sign 0x52DB (no params) -> 0x52DC {u8 status}. The client
+  // has no separate result upload for matches: the server pairs the signed
+  // role with a deterministic AI side immediately, applies the score/record,
+  // persists it, and then pushes the match frame 0x52EC after the reply so
+  // PM_LayerDoubleBattleCity opens the pre-simulated fight.
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(0);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const Role old_role = *role;
+  EnsureDoubleBattlePeriod(role, now);
+  EnsureDoubleBattleLineup(role);
+  DoubleBattleState& state = role->double_battle;
+  if (state.signed_up) {
+    if (role->double_battle_dirty &&
+        !repository_->SaveRole(*role)) {
+      *role = old_role;
+      out->WriteU8(8);
+      return;
+    }
+    out->WriteU8(kDoubleBattleSignAlready);
+    return;
+  }
+  if (state.can_battle_time == 0) {
+    if (role->double_battle_dirty && !repository_->SaveRole(*role)) {
+      *role = old_role;
+    }
+    out->WriteU8(kDoubleBattleSignNoTimes);
+    return;
+  }
+  if (state.lineup.empty()) {
+    if (role->double_battle_dirty && !repository_->SaveRole(*role)) {
+      *role = old_role;
+    }
+    out->WriteU8(kDoubleBattleSignNoLineup);
+    return;
+  }
+  BattleTeam player_team =
+      MakeDoubleBattleTeam(*catalog_, *role, state.lineup, false);
+  BattleTeam enemy_team =
+      MakeDoubleBattleTeam(*catalog_, *role, state.lineup, true);
+  if (player_team.count == 0 || enemy_team.count == 0) {
+    out->WriteU8(kDoubleBattleSignNoLineup);
+    return;
+  }
+  const uint32_t seq = state.record_seq + 1;
+  const uint32_t role_id32 = static_cast<uint32_t>(role->id);
+  const uint64_t record_id =
+      (static_cast<uint64_t>(role_id32) << 32) | seq;
+  const uint64_t seed = record_id ^ 0x9E3779B97F4A7C15ULL;
+  BattleResult battle =
+      ResolveTeamBattle(player_team, enemy_team, seed, 0, 0, &skill_catalog_);
+  const bool win = battle.win;
+  state.record_seq = seq;
+  if (state.can_battle_time > 0) state.can_battle_time -= 1;
+  if (win) {
+    state.score += kDoubleBattleWinScore;
+  } else {
+    state.score =
+        state.score > kDoubleBattleLoseScore
+            ? state.score - kDoubleBattleLoseScore
+            : 0;
+  }
+  catalog_->ResolveDoubleBattleRank(state.score, &state.rank_type,
+                                    &state.rank_level);
+  state.rank_num = 1;
+  state.local_rank = 1;
+  state.last_sign_time = static_cast<uint32_t>(now);
+  state.signed_up = false;
+
+  SerBuffer fight_buf;
+  WriteTeamStructDatas(&fight_buf, player_team, enemy_team, battle);
+  SerBuffer players_buf;
+  players_buf.WriteU16(4);
+  const int32_t change =
+      win ? static_cast<int32_t>(kDoubleBattleWinScore)
+          : -static_cast<int32_t>(kDoubleBattleLoseScore);
+  WriteDoubleBattleRoleRecord(&players_buf, role_id32, role->name, role->level,
+                              state.rank_type, state.rank_level, state.score,
+                              state.rank_num, static_cast<uint32_t>(change),
+                              0);
+  static const char* const kAiNames[3] = {"Ally", "RivalA", "RivalB"};
+  for (uint32_t i = 0; i < 3; ++i) {
+    const uint16_t ai_level =
+        static_cast<uint16_t>(std::max<int>(
+            1, static_cast<int>(role->level) + (i == 0 ? 0 : 1)));
+    WriteDoubleBattleRoleRecord(
+        &players_buf, 0x80000001u + i, kAiNames[i], ai_level, state.rank_type,
+        state.rank_level, state.score, state.rank_num + i + 1, 0, 0);
+  }
+
+  DoubleBattleRecordState rec;
+  rec.record_id = record_id;
+  rec.timestamp = static_cast<uint32_t>(now);
+  rec.win = win ? 1 : 0;
+  rec.flag0 = 0;
+  rec.flag1 = 0;
+  rec.players_blob.assign(players_buf.data().begin(),
+                          players_buf.data().end());
+  rec.fight_blob.assign(fight_buf.data().begin(), fight_buf.data().end());
+  state.records.push_back(rec);
+  while (state.records.size() > kDoubleBattleRecordLimit) {
+    state.records.erase(state.records.begin());
+  }
+  role->double_battle_dirty = true;
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    out->WriteU8(8);
+    return;
+  }
+  out->WriteU8(kDoubleBattleSignOk);
+  SerBuffer push;
+  AppendRawBytes(&push, rec.players_blob);
+  push.WriteU8(rec.flag0);
+  push.WriteU8(rec.flag1);
+  AppendRawBytes(&push, rec.fight_blob);
+  push.WriteU32(rec.timestamp);
+  QueueStatePush(session->id, kScDoubleMatchFight, push.raw(), false);
+  std::printf("[world] doublematch sign role=%lld record=%llu win=%d "
+              "score=%u rank=%u/%u times=%u\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(record_id), win ? 1 : 0,
+              state.score, static_cast<unsigned>(state.rank_type),
+              static_cast<unsigned>(state.rank_level),
+              state.can_battle_time);
+}
+
+void World::OnDoubleMatchCancel(SessionState* session, SerBuffer* in,
+                                SerBuffer* out) {
+  // cs_doublematch_cancel 0x52DD (no params) -> 0x52DE {u8 status}.
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(0);
+    return;
+  }
+  const Role old_role = *role;
+  EnsureDoubleBattlePeriod(role, static_cast<int64_t>(std::time(nullptr)));
+  if (role->double_battle.signed_up) {
+    role->double_battle.signed_up = false;
+    role->double_battle_dirty = true;
+  }
+  if (role->double_battle_dirty && !repository_->SaveRole(*role)) {
+    *role = old_role;
+    out->WriteU8(3);
+    return;
+  }
+  out->WriteU8(1);
+}
+
+void World::OnDoubleMatchTimesBuy(SessionState* session, SerBuffer* in,
+                                  SerBuffer* out) {
+  // cs_doublematch_times_buy 0x52DF (no params) -> 0x52E0:
+  // {u8 status[, u16 canBattleTime, u32 nextBuyCost]}. onBuyClick compares the
+  // advertised price against role gold + bound gold, so the cost is paid in gold.
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(0);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const Role old_role = *role;
+  EnsureDoubleBattlePeriod(role, now);
+  DoubleBattleState& state = role->double_battle;
+  const auto persist_before_error = [&]() {
+    if (role->double_battle_dirty) {
+      if (!repository_->SaveRole(*role)) *role = old_role;
+    }
+  };
+  if (state.max_time >= kDoubleBattleMaxTimesCap) {
+    persist_before_error();
+    out->WriteU8(kDoubleBattleBuyMax);
+    return;
+  }
+  const uint32_t cost = state.next_buy_cost;
+  if (role->gold < static_cast<int64_t>(cost)) {
+    persist_before_error();
+    out->WriteU8(kDoubleBattleBuyNoGold);
+    return;
+  }
+  role->gold -= static_cast<int64_t>(cost);
+  state.can_battle_time += 1;
+  state.max_time += 1;
+  state.next_buy_cost += kDoubleBattleBuyCostStep;
+  role->double_battle_dirty = true;
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    out->WriteU8(kDoubleBattleBuyMax);
+    return;
+  }
+  PushCurrency(session, true);
+  out->WriteU8(kDoubleBattleBuyOk);
+  out->WriteU16(static_cast<uint16_t>(
+      std::min<uint32_t>(state.can_battle_time, 0xFFFF)));
+  out->WriteU32(state.next_buy_cost);
+  std::printf("[world] doublematch times_buy role=%lld cost=%u can=%u "
+              "max=%u next=%u\n",
+              static_cast<long long>(role->id), cost,
+              state.can_battle_time, state.max_time, state.next_buy_cost);
+}
+
+void World::OnDoubleMatchRoleInfo(SessionState* session, SerBuffer* in,
+                                  SerBuffer* out) {
+  // cs_doublematch_roleinfo 0x52E1 (no params) -> 0x52E2. Field order is the
+  // read sequence of PM_DoubleBattleManager::sc_doublematch_roleinfo.
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(0);
+    return;
+  }
+  const Role old_role = *role;
+  if (EnsureDoubleBattlePeriod(role,
+                               static_cast<int64_t>(std::time(nullptr))) &&
+      !repository_->SaveRole(*role)) {
+    *role = old_role;
+  }
+  const DoubleBattleState& state = role->double_battle;
+  out->WriteU8(1);
+  out->WriteU8(state.rank_type);
+  out->WriteU16(state.rank_level);
+  out->WriteU32(state.score);
+  out->WriteU32(state.can_battle_time);
+  out->WriteU32(state.next_buy_cost);
+  out->WriteU32(state.season_time);
+  out->WriteU32(state.rank_num);
+  out->WriteU32(state.max_time);
+  out->WriteU32(state.local_rank);
+  out->WriteU32(state.last_rank);
+  out->WriteU8(state.last_grade);
+  out->WriteU16(state.last_grade_level);
+  out->WriteU32(state.last_score);
+}
+
+void World::OnDoubleMatchRankInfo(SessionState* session, SerBuffer* in,
+                                  SerBuffer* out) {
+  // cs_doublematch_rankinfo 0x52E3 = {u8 listType, u32 page, u32 count}
+  // -> 0x52E4 {u8 status[, u8 listType, u32 page, u16 n, n x roleRow, u32 total]}.
+  // listType 1/2/3 use the current season values; listType 4 (page 3, last
+  // season) is empty until the first season rollover snapshots last_*.
+  Role* role = RoleOf(session);
+  uint8_t list_type = 0;
+  uint32_t page = 0;
+  uint32_t count = 0;
+  if (role == nullptr || !in->ReadU8(&list_type) || !in->ReadU32(&page) ||
+      !in->ReadU32(&count) || list_type < 1 || list_type > 4) {
+    out->WriteU8(0);
+    out->WriteU32(0);
+    return;
+  }
+  const Role old_role = *role;
+  if (EnsureDoubleBattlePeriod(role,
+                               static_cast<int64_t>(std::time(nullptr))) &&
+      !repository_->SaveRole(*role)) {
+    *role = old_role;
+  }
+  const DoubleBattleState& state = role->double_battle;
+  const bool have_row =
+      list_type == 4
+          ? (state.last_score != 0 || state.last_rank != 0)
+          : true;
+  const bool in_page = have_row && page <= 1 && count > 0;
+  out->WriteU8(1);
+  out->WriteU8(list_type);
+  out->WriteU32(page);
+  out->WriteU16(in_page ? 1 : 0);
+  if (in_page) {
+    if (list_type == 4) {
+      WriteDoubleBattleRoleRecord(
+          out, static_cast<uint32_t>(role->id), role->name, role->level,
+          state.last_grade, state.last_grade_level, state.last_score,
+          state.last_rank, 0, 0);
+    } else {
+      WriteDoubleBattleRoleRecord(
+          out, static_cast<uint32_t>(role->id), role->name, role->level,
+          state.rank_type, state.rank_level, state.score,
+          state.rank_num != 0 ? state.rank_num : 1, 0, 0);
+    }
+  }
+  out->WriteU32(have_row ? 1u : 0u);
+}
+
+void World::OnDoubleMatchRecordList(SessionState* session, SerBuffer* in,
+                                    SerBuffer* out) {
+  // cs_doublematch_record_list 0x52E7 = {u32 cursor, u8 listType, u32 count}
+  // -> 0x52E8 {u8 status[, u16 n, n x matchUnit], u32 nextCursor,
+  // u8 listType, u32 total}. Records are sent newest first; `cursor` is the
+  // 0-based offset into that order and each matchUnit is
+  // {u64 recordID, u16 4 + 4 x roleRow, u32 timestamp}.
+  Role* role = RoleOf(session);
+  uint32_t cursor = 0;
+  uint8_t list_type = 0;
+  uint32_t count = 0;
+  if (role == nullptr || !in->ReadU32(&cursor) || !in->ReadU8(&list_type) ||
+      !in->ReadU32(&count) || (list_type != 1 && list_type != 2)) {
+    out->WriteU8(0);
+    out->WriteU32(0);
+    out->WriteU8(0);
+    out->WriteU32(0);
+    return;
+  }
+  const Role old_role = *role;
+  if (EnsureDoubleBattlePeriod(role,
+                               static_cast<int64_t>(std::time(nullptr))) &&
+      !repository_->SaveRole(*role)) {
+    *role = old_role;
+  }
+  const std::vector<DoubleBattleRecordState>& recs =
+      role->double_battle.records;
+  std::vector<const DoubleBattleRecordState*> ordered;
+  ordered.reserve(recs.size());
+  for (auto it = recs.rbegin(); it != recs.rend(); ++it) {
+    ordered.push_back(&*it);
+  }
+  const uint32_t total = static_cast<uint32_t>(ordered.size());
+  std::vector<const DoubleBattleRecordState*> page_rows;
+  if (cursor < total && count > 0) {
+    uint32_t want =
+        std::min<uint32_t>(count, static_cast<uint32_t>(kDoubleBattleRecordLimit));
+    want = std::min<uint32_t>(want, total - cursor);
+    for (uint32_t i = 0; i < want; ++i) {
+      page_rows.push_back(ordered[cursor + i]);
+    }
+  }
+  out->WriteU8(1);
+  out->WriteU16(static_cast<uint16_t>(page_rows.size()));
+  for (const DoubleBattleRecordState* rec : page_rows) {
+    out->WriteU64(rec->record_id);
+    AppendRawBytes(out, rec->players_blob);
+    out->WriteU32(rec->timestamp);
+  }
+  out->WriteU32(cursor + static_cast<uint32_t>(page_rows.size()));
+  out->WriteU8(list_type);
+  out->WriteU32(total);
+}
+
+void World::OnDoubleMatchReplay(SessionState* session, SerBuffer* in,
+                                SerBuffer* out) {
+  // cs_doublematch_replay 0x52E9 = {u64 recordID} -> 0x52EA {u8 status
+  // [, fightStruct, u8 flag0, u8 flag1]}. status 3 shows the client's error text.
+  Role* role = RoleOf(session);
+  uint64_t record_id = 0;
+  if (role == nullptr || !in->ReadU64(&record_id)) {
+    out->WriteU8(3);
+    return;
+  }
+  const DoubleBattleRecordState* found = nullptr;
+  for (const DoubleBattleRecordState& rec : role->double_battle.records) {
+    if (rec.record_id == record_id) {
+      found = &rec;
+      break;
+    }
+  }
+  if (found == nullptr) {
+    out->WriteU8(3);
+    return;
+  }
+  out->WriteU8(1);
+  AppendRawBytes(out, found->fight_blob);
+  out->WriteU8(found->flag0);
+  out->WriteU8(found->flag1);
+  std::printf("[world] doublematch replay role=%lld record=%llu bytes=%zu\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(record_id),
+              found->fight_blob.size());
 }
 
 void World::OnGerSavedTag(SessionState* session, SerBuffer* in,

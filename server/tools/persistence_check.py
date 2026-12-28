@@ -459,6 +459,13 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             special_training_fight, special_training_study,
                             special_training_retrieve,
                             SPECIAL_TRAINING_STUDY_ITEM,
+                            doublematch_general_team_info,
+                            doublematch_lineup,
+                            doublematch_update_lineup,
+                            doublematch_sign, doublematch_cancel,
+                            doublematch_times_buy, doublematch_roleinfo,
+                            doublematch_rankinfo, doublematch_record_list,
+                            doublematch_replay,
                             alpha_ger_bag_list, alpha_ger_attr,
                             alpha_ger_up_fight, alpha_ger_down_fight,
                             alpha_ger_up_enormous_exp,
@@ -578,7 +585,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 83
+SCHEMA_VERSION = 84
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -21524,6 +21531,269 @@ def main() -> int:
             f"counts={ae136_mig_counts} info={ae136_mig_info} "
             f"bag={ae136_mig_bag.get(SPECIAL_TRAINING_STUDY_ITEM)} "
             f"uid={ae136_mig_role}/{ae136_role}")
+
+        print("\nPhase 137: 双打联赛 (0x502A/0x52D3/0x52D8/0x52DB/0x52E1/0x52E7/0x52E9, schema v84)")
+        ae137_acct = "ae137_" + str(args.port)
+        ae137 = login(args.port, ae137_acct)
+        drain_pushes(ae137)
+        ae137_base = role_snapshot(ae137)
+        ae137_role = ae137_base["uid"]
+        ae137_draws = [
+            mail_draw(ae137, mail_grant(
+                ae137, MAIL_BOX, MAIL_TID, "ae137 ger 37010", 0, 0, 37010, 1)),
+            mail_draw(ae137, mail_grant(
+                ae137, MAIL_BOX, MAIL_TID, "ae137 coin", 20007, 30000)),
+        ]
+        drain_pushes(ae137)
+        ae137_gers = all_ger_records(ae137)
+        ae137_starter = next(
+            r for r in ae137_gers if r["type_id"] == 5020)
+        ae137_strong = next(
+            r for r in ae137_gers if r["type_id"] == 37010)
+        ae137_update = doublematch_update_lineup(
+            ae137, [(ae137_strong["ger_id"], 1), (ae137_starter["ger_id"], 2)])
+        ae137_team = doublematch_general_team_info(ae137)
+        ae137_info0 = doublematch_roleinfo(ae137)
+        ae137_sign1 = doublematch_sign(ae137)
+        ae137_sign2 = doublematch_sign(ae137)
+        ae137_info2 = doublematch_roleinfo(ae137)
+        ae137_rank = doublematch_rankinfo(ae137, 1, 1, 10)
+        ae137_records = doublematch_record_list(ae137, 0, 1, 10)
+        ae137_rec1 = (ae137_role << 32) | 1
+        ae137_rec2 = (ae137_role << 32) | 2
+        ae137_replay1 = doublematch_replay(ae137, ae137_rec1)
+        ae137_snap = role_snapshot(ae137)
+        ae137.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        ae137_db_state = con.execute(
+            "SELECT signed_up,score,can_battle_time,max_time,next_buy_cost,"
+            "season_time,rank_type,rank_level,rank_num,local_rank,day,"
+            "record_seq FROM role_double_battle_state WHERE role_id=?",
+            (ae137_role,)).fetchone()
+        ae137_db_lineup = con.execute(
+            "SELECT pos,ger_id FROM role_double_battle_lineup "
+            "WHERE role_id=? ORDER BY pos", (ae137_role,)).fetchall()
+        ae137_db_records = con.execute(
+            "SELECT record_id,win,LENGTH(players_blob),LENGTH(fight_blob) "
+            "FROM role_double_battle_record WHERE role_id=? "
+            "ORDER BY record_id", (ae137_role,)).fetchall()
+        con.close()
+        failures += not step(
+            "M54 double battle sign stores the solo team lineup, two wins "
+            "(score 60, 3/5 times), the rank row and both 0x52EC records in "
+            "the v84 tables, and replay serves the stored structDatas",
+            len(ae137_draws) == 2 and all(d == 1 for d in ae137_draws)
+            and ae137_update["status"] == 1 and ae137_update["consumed"]
+            and [g["ger"]["type_id"]
+                 for g in ae137_update["members"][0]["gers"]]
+                == [37010, 5020]
+            and ae137_team["status"] == 2 and ae137_team["consumed"]
+            and ae137_team["team_id"] == ae137_role
+            and len(ae137_team["members"]) == 1
+            and ae137_team["members"][0]["role_id"] == ae137_role
+            and ae137_info0["status"] == 1
+            and ae137_info0["can_battle_time"] == 5
+            and ae137_info0["max_time"] == 5
+            and ae137_info0["next_buy_cost"] == 10000
+            and ae137_info0["score"] == 0
+            and ae137_sign1["status"] == 1
+            and ae137_sign2["status"] == 1
+            and ae137_sign1["fight_push"] is not None
+            and ae137_sign2["fight_push"] is not None
+            and ae137_sign1["fight_push"]["fight"]["win"] == 1
+            and ae137_sign2["fight_push"]["fight"]["win"] == 1
+            and len(ae137_sign1["fight_push"]["fight"]["fighters"]) == 4
+            and len(ae137_sign1["fight_push"]["roles"]) == 4
+            and ae137_info2["status"] == 1
+            and ae137_info2["score"] == 60
+            and ae137_info2["can_battle_time"] == 3
+            and ae137_info2["max_time"] == 5
+            and ae137_info2["rank_type"] == 1
+            and ae137_info2["rank_level"] == 0
+            and ae137_info2["rank_num"] == 1
+            and ae137_info2["local_rank"] == 1
+            and ae137_rank["status"] == 1
+            and ae137_rank["total"] == 1
+            and ae137_rank["rows"][0]["score"] == 60
+            and ae137_records["status"] == 1
+            and ae137_records["total"] == 2
+            and ae137_records["next_cursor"] == 2
+            and [row["record_id"] for row in ae137_records["rows"]]
+                == [ae137_rec2, ae137_rec1]
+            and ae137_replay1["status"] == 1
+            and ae137_replay1["fight"]["win"] == 1
+            and len(ae137_replay1["fight"]["fighters"]) == 4
+            and ae137_db_state is not None
+            and ae137_db_state[0] == 0
+            and ae137_db_state[1] == 60
+            and ae137_db_state[2] == 3
+            and ae137_db_state[3] == 5
+            and ae137_db_state[4] == 10000
+            and ae137_db_state[5] > 0
+            and ae137_db_state[6] == 1
+            and ae137_db_state[7] == 0
+            and ae137_db_state[8] == 1
+            and ae137_db_state[9] == 1
+            and ae137_db_state[10] > 0
+            and ae137_db_state[11] == 2
+            and ae137_db_lineup == [
+                (0, ae137_strong["ger_id"]),
+                (1, ae137_starter["ger_id"])]
+            and len(ae137_db_records) == 2
+            and ae137_db_records[0][0] == ae137_rec1
+            and ae137_db_records[1][0] == ae137_rec2
+            and ae137_db_records[0][1] == 1
+            and ae137_db_records[1][1] == 1
+            and ae137_db_records[0][2] > 0
+            and ae137_db_records[0][3] > 0
+            and ae137_db_records[1][2] > 0
+            and ae137_db_records[1][3] > 0,
+            f"draws={ae137_draws} update={ae137_update} team={ae137_team} "
+            f"info0={ae137_info0} sign=({ae137_sign1},{ae137_sign2}) "
+            f"info2={ae137_info2} rank={ae137_rank} recs={ae137_records} "
+            f"replay={ae137_replay1} db_state={ae137_db_state} "
+            f"db_lineup={ae137_db_lineup} db_records={ae137_db_records}")
+
+        server.start()
+        ae137_re = login(args.port, ae137_acct)
+        drain_pushes(ae137_re)
+        ae137_re_snap = role_snapshot(ae137_re)
+        ae137_re_info = doublematch_roleinfo(ae137_re)
+        ae137_re_lineup = doublematch_lineup(ae137_re)
+        ae137_re_records = doublematch_record_list(ae137_re, 0, 1, 10)
+        ae137_re_replay1 = doublematch_replay(ae137_re, ae137_rec1)
+        ae137_re_buy = doublematch_times_buy(ae137_re)
+        ae137_re_info_buy = doublematch_roleinfo(ae137_re)
+        ae137_re_coin = role_snapshot(ae137_re)["coin"]
+        ae137_re_cancel = doublematch_cancel(ae137_re)
+        ae137_re.close()
+        failures += not step(
+            "M54 SIGKILL reload keeps score 60, 3/5 times, rank num 1, the "
+            "lineup and both records with working replay; times_buy then "
+            "charges 10000 金币 and raises can/max/next to 4/6/15000",
+            ae137_re_snap["coin"] == ae137_snap["coin"]
+            and ae137_re_info["status"] == 1
+            and ae137_re_info["score"] == 60
+            and ae137_re_info["can_battle_time"] == 3
+            and ae137_re_info["max_time"] == 5
+            and ae137_re_info["next_buy_cost"] == 10000
+            and ae137_re_info["rank_type"] == 1
+            and ae137_re_info["rank_level"] == 0
+            and ae137_re_info["rank_num"] == 1
+            and ae137_re_info["local_rank"] == 1
+            and ae137_re_info["season_time"] == ae137_info2["season_time"]
+            and ae137_re_lineup["status"] == 1
+            and ae137_re_lineup["consumed"]
+            and [g["ger"]["type_id"]
+                 for g in ae137_re_lineup["members"][0]["gers"]]
+                == [37010, 5020]
+            and ae137_re_records["status"] == 1
+            and ae137_re_records["total"] == 2
+            and [row["record_id"] for row in ae137_re_records["rows"]]
+                == [ae137_rec2, ae137_rec1]
+            and ae137_re_replay1["status"] == 1
+            and ae137_re_replay1["fight"]["win"] == 1
+            and len(ae137_re_replay1["fight"]["fighters"]) == 4
+            and ae137_re_buy["status"] == 1
+            and ae137_re_buy["can_battle_time"] == 4
+            and ae137_re_buy["next_buy_cost"] == 15000
+            and ae137_re_coin == ae137_re_snap["coin"] - 10000
+            and ae137_re_info_buy["max_time"] == 6
+            and ae137_re_info_buy["next_buy_cost"] == 15000
+            and ae137_re_cancel == {"status": 1, "consumed": True},
+            f"coin={ae137_re_snap['coin']}/{ae137_re_coin} "
+            f"info={ae137_re_info} lineup={ae137_re_lineup} "
+            f"recs={ae137_re_records} replay={ae137_re_replay1} "
+            f"buy={ae137_re_buy} info_buy={ae137_re_info_buy} "
+            f"cancel={ae137_re_cancel}")
+
+        # v83 downgrade fixture: drop the three v84 tables and let startup
+        # recreate them. The period resets; the bag and role survive.
+        server.kill()
+        con = sqlite3.connect(args.db)
+        for table in ("role_double_battle_record",
+                      "role_double_battle_lineup",
+                      "role_double_battle_state"):
+            con.execute(f"DROP TABLE {table}")
+        con.execute("PRAGMA user_version=83")
+        con.commit()
+        con.close()
+        server.start()
+        ae137_mig = login(args.port, ae137_acct)
+        drain_pushes(ae137_mig)
+        ae137_mig_role = role_snapshot(ae137_mig)["uid"]
+        ae137_mig_info = doublematch_roleinfo(ae137_mig)
+        ae137_mig_lineup = doublematch_lineup(ae137_mig)
+        ae137_mig_records = doublematch_record_list(ae137_mig, 0, 1, 10)
+        ae137_mig_replay = doublematch_replay(ae137_mig, ae137_rec1)
+        ae137_mig_close_ok = True
+        ae137_mig.close()
+        con = sqlite3.connect(args.db)
+        ae137_mig_tables = sorted(row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE "
+            "'role_double_battle%'"))
+        ae137_mig_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        ae137_mig_counts = (
+            con.execute(
+                "SELECT COUNT(*) FROM role_double_battle_state "
+                "WHERE role_id=?", (ae137_role,)).fetchone()[0],
+            con.execute(
+                "SELECT COUNT(*) FROM role_double_battle_lineup "
+                "WHERE role_id=?", (ae137_role,)).fetchone()[0],
+            con.execute(
+                "SELECT COUNT(*) FROM role_double_battle_record "
+                "WHERE role_id=?", (ae137_role,)).fetchone()[0],
+        )
+        con.close()
+        ae137_mig_gers = (ae137_mig_lineup["members"][0]["gers"]
+                          if ae137_mig_lineup["members"] else [])
+        failures += not step(
+            "a v83 database without role_double_battle* migrates to schema "
+            "v84, recreates the three tables, resets the period/records and "
+            "refills the lineup from the formation while keeping the role",
+            ae137_mig_close_ok
+            and ae137_mig_version == SCHEMA_VERSION
+            and ae137_mig_tables == [
+                "role_double_battle_lineup",
+                "role_double_battle_record",
+                "role_double_battle_state"]
+            and ae137_mig_counts[0] == 1
+            and ae137_mig_counts[1] == len(ae137_mig_gers)
+            and ae137_mig_counts[1] >= 1
+            and ae137_mig_counts[2] == 0
+            and ae137_mig_info["status"] == 1
+            and ae137_mig_info["score"] == 0
+            and ae137_mig_info["can_battle_time"] == 5
+            and ae137_mig_info["max_time"] == 5
+            and ae137_mig_info["next_buy_cost"] == 10000
+            and ae137_mig_info["rank_type"] == 1
+            and ae137_mig_info["rank_level"] == 0
+            and ae137_mig_info["rank_num"] == 0
+            and ae137_mig_info["local_rank"] == 0
+            and ae137_mig_info["last_rank"] == 0
+            and ae137_mig_info["last_grade"] == 0
+            and ae137_mig_info["last_grade_level"] == 0
+            and ae137_mig_info["last_score"] == 0
+            and ae137_mig_info["season_time"] > 0
+            and ae137_mig_info["consumed"]
+            and ae137_mig_lineup["status"] == 1
+            and ae137_mig_lineup["consumed"]
+            and len(ae137_mig_lineup["members"]) == 1
+            and ae137_mig_lineup["members"][0]["role_id"] == ae137_role
+            and ae137_mig_gers
+            and ae137_mig_gers[0]["ger"]["type_id"] == 5020
+            and ae137_mig_records["status"] == 1
+            and ae137_mig_records["consumed"]
+            and ae137_mig_records["rows"] == []
+            and ae137_mig_records["total"] == 0
+            and ae137_mig_replay == {"status": 3, "consumed": True}
+            and ae137_mig_role == ae137_role,
+            f"version={ae137_mig_version} tables={ae137_mig_tables} "
+            f"counts={ae137_mig_counts} info={ae137_mig_info} "
+            f"lineup={ae137_mig_lineup} recs={ae137_mig_records} "
+            f"replay={ae137_mig_replay} uid={ae137_mig_role}/{ae137_role}")
 
     finally:
         server.stop()

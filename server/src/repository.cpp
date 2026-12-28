@@ -72,7 +72,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 83;
+constexpr int kSchemaVersion = 84;
 
 namespace {
 
@@ -1871,6 +1871,53 @@ bool Repository::Migrate() {
     version = 83;
     if (!SetUserVersion(version)) return false;
   }
+  // v83 -> v84: 双打联赛 (M54 A3 切片 16, PM_DoubleBattleManager
+  // 0x52DB..0x52EA + TK_GroupData 0x52D3/0x52D8). State/lineup/records are
+  // per role; each record stores the four role rows and the encoded fight body.
+  if (version < 84) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_double_battle_state("
+              "role_id INTEGER PRIMARY KEY,"
+              "signed_up INTEGER NOT NULL DEFAULT 0,"
+              "score INTEGER NOT NULL DEFAULT 0,"
+              "can_battle_time INTEGER NOT NULL DEFAULT 0,"
+              "max_time INTEGER NOT NULL DEFAULT 0,"
+              "next_buy_cost INTEGER NOT NULL DEFAULT 0,"
+              "season_time INTEGER NOT NULL DEFAULT 0,"
+              "rank_type INTEGER NOT NULL DEFAULT 1,"
+              "rank_level INTEGER NOT NULL DEFAULT 0,"
+              "rank_num INTEGER NOT NULL DEFAULT 0,"
+              "local_rank INTEGER NOT NULL DEFAULT 0,"
+              "last_rank INTEGER NOT NULL DEFAULT 0,"
+              "last_grade INTEGER NOT NULL DEFAULT 0,"
+              "last_grade_level INTEGER NOT NULL DEFAULT 0,"
+              "last_score INTEGER NOT NULL DEFAULT 0,"
+              "last_sign_time INTEGER NOT NULL DEFAULT 0,"
+              "day INTEGER NOT NULL DEFAULT 0,"
+              "record_seq INTEGER NOT NULL DEFAULT 0)")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_double_battle_lineup("
+              "role_id INTEGER NOT NULL,"
+              "pos INTEGER NOT NULL,"
+              "ger_id INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, pos))")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_double_battle_record("
+              "role_id INTEGER NOT NULL,"
+              "record_id INTEGER NOT NULL,"
+              "timestamp INTEGER NOT NULL DEFAULT 0,"
+              "win INTEGER NOT NULL DEFAULT 0,"
+              "flag0 INTEGER NOT NULL DEFAULT 0,"
+              "flag1 INTEGER NOT NULL DEFAULT 0,"
+              "players_blob BLOB,"
+              "fight_blob BLOB,"
+              "PRIMARY KEY(role_id, record_id))")) {
+      return false;
+    }
+    version = 84;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1999,6 +2046,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadGers(&role);
   LoadGerSkins(&role);
   LoadSpecialTraining(&role);
+  LoadDoubleBattle(&role);
   LoadGerCrystals(&role);
   LoadItems(&role);
   LoadItemLevels(&role);
@@ -4481,6 +4529,203 @@ bool Repository::SaveSpecialTraining(const Role& role) {
   return true;
 }
 
+bool Repository::LoadDoubleBattle(Role* role) {
+  role->double_battle = DoubleBattleState{};
+  bool clean = true;
+  {
+    Statement stmt(db_,
+                   "SELECT signed_up,score,can_battle_time,max_time,"
+                   "next_buy_cost,season_time,rank_type,rank_level,rank_num,"
+                   "local_rank,last_rank,last_grade,last_grade_level,"
+                   "last_score,last_sign_time,day,record_seq FROM "
+                   "role_double_battle_state WHERE role_id=?1");
+    stmt.BindInt64(1, role->id);
+    if (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      DoubleBattleState& state = role->double_battle;
+      state.signed_up = sqlite3_column_int(stmt.stmt, 0) != 0;
+      state.score = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 1));
+      state.can_battle_time =
+          static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 2));
+      state.max_time = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 3));
+      state.next_buy_cost =
+          static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 4));
+      state.season_time =
+          static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 5));
+      const int rank_type = sqlite3_column_int(stmt.stmt, 6);
+      state.rank_type = rank_type <= 0 || rank_type > 0xFF
+                            ? 1
+                            : static_cast<uint8_t>(rank_type);
+      state.rank_level =
+          static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 7));
+      state.rank_num = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 8));
+      state.local_rank =
+          static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 9));
+      state.last_rank =
+          static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 10));
+      state.last_grade =
+          static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 11));
+      state.last_grade_level =
+          static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 12));
+      state.last_score =
+          static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 13));
+      state.last_sign_time =
+          static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 14));
+      state.day = static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 15));
+      state.record_seq =
+          static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 16));
+    }
+  }
+  {
+    std::unordered_set<int64_t> seen;
+    Statement stmt(db_,
+                   "SELECT pos,ger_id FROM role_double_battle_lineup "
+                   "WHERE role_id=?1 ORDER BY pos");
+    stmt.BindInt64(1, role->id);
+    while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      const int pos = sqlite3_column_int(stmt.stmt, 0);
+      const int64_t ger_id = sqlite3_column_int64(stmt.stmt, 1);
+      if (pos < 0 || pos >= 6 || ger_id <= 0 || !seen.insert(ger_id).second) {
+        clean = false;
+        continue;
+      }
+      role->double_battle.lineup.push_back(ger_id);
+    }
+  }
+  {
+    Statement stmt(db_,
+                   "SELECT record_id,timestamp,win,flag0,flag1,players_blob,"
+                   "fight_blob FROM role_double_battle_record WHERE role_id=?1 "
+                   "ORDER BY record_id");
+    stmt.BindInt64(1, role->id);
+    while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      DoubleBattleRecordState rec;
+      const sqlite3_int64 record_id = sqlite3_column_int64(stmt.stmt, 0);
+      if (record_id <= 0) {
+        clean = false;
+        continue;
+      }
+      rec.record_id = static_cast<uint64_t>(record_id);
+      rec.timestamp =
+          static_cast<uint32_t>(sqlite3_column_int64(stmt.stmt, 1));
+      rec.win = sqlite3_column_int(stmt.stmt, 2) != 0 ? 1 : 0;
+      rec.flag0 = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 3));
+      rec.flag1 = static_cast<uint8_t>(sqlite3_column_int(stmt.stmt, 4));
+      const void* players = sqlite3_column_blob(stmt.stmt, 5);
+      const int players_len = sqlite3_column_bytes(stmt.stmt, 5);
+      if (players != nullptr && players_len > 0) {
+        rec.players_blob.assign(static_cast<const uint8_t*>(players),
+                                static_cast<const uint8_t*>(players) +
+                                    players_len);
+      }
+      const void* fight = sqlite3_column_blob(stmt.stmt, 6);
+      const int fight_len = sqlite3_column_bytes(stmt.stmt, 6);
+      if (fight != nullptr && fight_len > 0) {
+        rec.fight_blob.assign(static_cast<const uint8_t*>(fight),
+                              static_cast<const uint8_t*>(fight) + fight_len);
+      }
+      role->double_battle.records.push_back(std::move(rec));
+    }
+  }
+  role->double_battle_dirty = !clean;
+  return true;
+}
+
+bool Repository::SaveDoubleBattle(const Role& role) {
+  if (!role.double_battle_dirty) return true;
+  for (const char* sql :
+       {"DELETE FROM role_double_battle_state WHERE role_id=?1",
+        "DELETE FROM role_double_battle_lineup WHERE role_id=?1",
+        "DELETE FROM role_double_battle_record WHERE role_id=?1"}) {
+    Statement del(db_, sql);
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] clear double battle failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  const DoubleBattleState& state = role.double_battle;
+  {
+    Statement stmt(
+        db_,
+        "INSERT INTO role_double_battle_state(role_id,signed_up,score,"
+        "can_battle_time,max_time,next_buy_cost,season_time,rank_type,"
+        "rank_level,rank_num,local_rank,last_rank,last_grade,"
+        "last_grade_level,last_score,last_sign_time,day,record_seq) "
+        "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,"
+        "?17,?18)");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, state.signed_up ? 1 : 0);
+    stmt.BindInt64(3, static_cast<int64_t>(state.score));
+    stmt.BindInt64(4, static_cast<int64_t>(state.can_battle_time));
+    stmt.BindInt64(5, static_cast<int64_t>(state.max_time));
+    stmt.BindInt64(6, static_cast<int64_t>(state.next_buy_cost));
+    stmt.BindInt64(7, static_cast<int64_t>(state.season_time));
+    stmt.BindInt64(8, static_cast<int64_t>(state.rank_type));
+    stmt.BindInt64(9, static_cast<int64_t>(state.rank_level));
+    stmt.BindInt64(10, static_cast<int64_t>(state.rank_num));
+    stmt.BindInt64(11, static_cast<int64_t>(state.local_rank));
+    stmt.BindInt64(12, static_cast<int64_t>(state.last_rank));
+    stmt.BindInt64(13, static_cast<int64_t>(state.last_grade));
+    stmt.BindInt64(14, static_cast<int64_t>(state.last_grade_level));
+    stmt.BindInt64(15, static_cast<int64_t>(state.last_score));
+    stmt.BindInt64(16, static_cast<int64_t>(state.last_sign_time));
+    stmt.BindInt64(17, static_cast<int64_t>(state.day));
+    stmt.BindInt64(18, static_cast<int64_t>(state.record_seq));
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] insert double battle state failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  for (size_t i = 0; i < state.lineup.size(); ++i) {
+    Statement stmt(db_,
+                   "INSERT INTO role_double_battle_lineup(role_id,pos,ger_id) "
+                   "VALUES(?1,?2,?3)");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, static_cast<int64_t>(i));
+    stmt.BindInt64(3, state.lineup[i]);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] insert double battle lineup failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  for (const DoubleBattleRecordState& rec : state.records) {
+    Statement stmt(
+        db_,
+        "INSERT INTO role_double_battle_record(role_id,record_id,timestamp,"
+        "win,flag0,flag1,players_blob,fight_blob) VALUES(?1,?2,?3,?4,?5,?6,"
+        "?7,?8)");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, static_cast<int64_t>(rec.record_id));
+    stmt.BindInt64(3, static_cast<int64_t>(rec.timestamp));
+    stmt.BindInt64(4, rec.win != 0 ? 1 : 0);
+    stmt.BindInt64(5, static_cast<int64_t>(rec.flag0));
+    stmt.BindInt64(6, static_cast<int64_t>(rec.flag1));
+    const uint8_t empty_byte = 0;
+    const void* players =
+        rec.players_blob.empty()
+            ? static_cast<const void*>(&empty_byte)
+            : static_cast<const void*>(rec.players_blob.data());
+    sqlite3_bind_blob(stmt.stmt, 7, players,
+                      static_cast<int>(rec.players_blob.size()),
+                      SQLITE_TRANSIENT);
+    const void* fight =
+        rec.fight_blob.empty()
+            ? static_cast<const void*>(&empty_byte)
+            : static_cast<const void*>(rec.fight_blob.data());
+    sqlite3_bind_blob(stmt.stmt, 8, fight,
+                      static_cast<int>(rec.fight_blob.size()), SQLITE_TRANSIENT);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] insert double battle record failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
 bool Repository::SaveTeamTags(const Role& role) {
   if (!role.team_tags_dirty) return true;
   {
@@ -4789,6 +5034,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   const bool team_tags_ok = SaveTeamTags(role);
   const bool ger_skins_ok = SaveGerSkins(role);
   const bool special_training_ok = SaveSpecialTraining(role);
+  const bool double_battle_ok = SaveDoubleBattle(role);
   const bool equips_ok = SaveEquips(role);
   const bool item_levels_ok = SaveItemLevels(role);
   const bool item_enchants_ok = SaveItemEnchants(role);
@@ -4833,7 +5079,8 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   if (!row_ok || !gers_ok || !ger_crystals_ok || !formation_ok || !mirage_ok || !items_ok || !medals_ok ||
       !medal_states_ok || !medal_tasks_ok || !talents_ok || !trainer_ok ||
       !trainer_prof_ok || !brood_ok || !balance_trainer_ok || !pet_raise_ok ||
-      !team_tags_ok || !ger_skins_ok || !special_training_ok || !equips_ok || !item_levels_ok ||
+      !team_tags_ok || !ger_skins_ok || !special_training_ok ||
+      !double_battle_ok || !equips_ok || !item_levels_ok ||
       !item_enchants_ok ||
       !item_up_stars_ok || !item_ranks_ok || !item_legends_ok ||
       !item_exps_ok || !item_rank_over_tims_ok || !item_z_attrs_ok ||
@@ -4908,6 +5155,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   role.ger_skins_dirty = false;
   role.special_training_dirty = false;
   role.special_training_buffs_dirty = false;
+  role.double_battle_dirty = false;
   return true;
 }
 

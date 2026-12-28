@@ -1041,6 +1041,82 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   迁移重建空表，共 **532 PASS**）；`stub_report --no-log` 当前
   **392 implemented / 864 stubs**。
 
+## 4.19 双打联赛（M54 A3 切片 16）
+
+- `PM_DoubleBattleManager` + `TK_GroupData` 十组请求/应答均为 `请求+1`
+  （`frame.hpp` 显式登记，`main.cpp` self-test 覆盖），另有 sign 成功后的推送
+  `0x52ec sc_doublematch_fight`：
+  - `0x502a cs_generalteam_info → 0x502b sc_generalteam_info`：请求空；单机无组队，
+    回 solo 队伍 `{u8 2, u8 teamType=1, u64 teamID=roleID, u32 leaderID,
+    u16 0(u32 列表), u16 1, member×{u32 roleID, string name, u8 sex, u32 head,
+    u8 title, u16 level, u128 fightPower, u32 position=1}}`。
+  - `0x52d3 cs_doublematch_lineup → 0x52d4 sc_doublematch_lineup`：空请求；回
+    `{u8 1, u16 1, member×{u32 roleID, string name, u8 sex, u8 title, u32 head,
+    u32 skin, u16 level, u32 title2, u16 gerCount, gerCount×{u32 pos, u32 unused,
+    WriteGerSnapshot, u16 equips, WriteEquipRecord×n}}}`。
+  - `0x52d8 cs_doublematch_update_lineup → 0x52d9`：请求 `{u16 n, n×{u64 gerUID,
+    u32 pos}}`（pos 1..6 或 101..106，cap 6）；按 pos 排序存本人队伍，回同 0x52d4
+    载荷；状态 1 成功/2 计数非法/3 非法精灵或槽位/4 保存失败。
+  - `0x52db cs_doublematch_sign → 0x52dc sc_doublematch_sign`：空请求；校验
+    `can_battle_time` 与 lineup，用阵容生成确定性镜像 AI（敌方 attack/HP 减半）
+    `ResolveTeamBattle`，胜 +30 / 负 -10 分，查 `xml/doublebattle` 7 段位表推导
+    `rank_type/rank_level`，扣一次次数并写 `role_double_battle_record`（4×
+    `PM_DoubleBattleRole` 行 + `structDatas` replay）；成功后回 `{u8 1}` 并
+    post-push `0x52ec {u16 4, 4 role rows, u8 flag0, u8 flag1, structDatas,
+    u32 timestamp}`；状态 1 成功/3 已报名/5 次数耗尽/7 无阵容/8 保存失败。
+  - `0x52dd cs_doublematch_cancel → 0x52de`：空请求；幂等清报名回 `{u8 1}`。
+  - `0x52df cs_doublematch_times_buy → 0x52e0`：空请求；金币买次数
+    `{u8 status[, u16 canBattleTime, u32 nextBuyCost]}`，起步 10000、每次 +5000、
+    `can/max +1`、上限 20；1 成功/2 金币不足/3 达上限或保存失败；成功 pre-push
+    `0x277d` 金币。
+  - `0x52e1 cs_doublematch_roleinfo → 0x52e2`：空请求；`{u8 1, u8 rankType,
+    u16 rankLevel, u32 score, u32 canBattleTime, u32 nextBuyCost, u32 seasonTime,
+    u32 rankNum, u32 maxTime, u32 localRank, u32 lastRank, u8 lastGrade,
+    u16 lastGradeLevel, u32 lastScore}`。
+  - `0x52e3 cs_doublematch_rankinfo → 0x52e4`：请求 `{u8 listType, u32 page,
+    u32 count}`；`{u8 1, u8 listType, u32 page, u16 n, role rows, u32 total}`；
+    listType 1..3 回本人当前行，listType 4（上赛季）首次赛季滚动前为空；非法
+    type 回 `{u8 0, u32 0}`。
+  - `0x52e7 cs_doublematch_record_list → 0x52e8`：请求 `{u32 cursor, u8 listType,
+    u32 count}`；`{u8 1, u16 n, n×{u64 recordID, players_blob, u32 timestamp},
+    u32 nextCursor, u8 listType, u32 total}`，最新在前分页；非法回
+    `{u8 0, u32 0, u8 0, u32 0}`。
+  - `0x52e9 cs_doublematch_replay → 0x52ea`：请求 `{u64 recordID}`；成功
+    `{u8 1, structDatas, u8 flag0, u8 flag1}`、未知/畸形仅 `{u8 3}`。
+- `PM_DoubleBattleRole::create` 行序：`{u32 roleID, string name, u8 sex, u8 title,
+  u32 head, u16 level, u32 serverID, u8 rankType, u16 rankLevel, u32 score,
+  u32 rankNum, u32 scoreChange, u8 vip}`；玩家行取本人，其余三行固定合成
+  `Ally` / `RivalA` / `RivalB`（roleID `0x80000001..3`）。
+- 配表：`xml/doublebattle` 的 `<rank type name …><level num score/>…<rewards>
+  <reward rewardtype rewardvalue rewardnum/></rewards>` 7 段位（类型 1 英勇青铜
+  0/100/200/300/400/500，其余每 5 级 600/1100/…）；`Catalog::double_battle_ranks()`
+  / `FindDoubleBattleRank` / `ResolveDoubleBattleRank(score,&type,&level)`，解析
+  `<rank>` 块到 `DoubleBattleRankProto{type, name, levels, rewards}`。
+- 状态与持久化（schema v84）：`Role::double_battle`（`signed_up`, `score`,
+  `can_battle_time`, `max_time`, `next_buy_cost`, `season_time`, `rank_type`,
+  `rank_level`, `rank_num`, `local_rank`, `last_rank`, `last_grade`,
+  `last_grade_level`, `last_score`, `last_sign_time`, `day`, `record_seq`,
+  `lineup`, `records`）+ `double_battle_dirty`；`repository.cpp` 升
+  `kSchemaVersion = 84`，v83→v84 `CREATE TABLE IF NOT EXISTS
+  role_double_battle_state(role_id PK, …)` /
+  `role_double_battle_lineup(role_id, pos, ger_id)` PK `(role_id, pos)` /
+  `role_double_battle_record(role_id, record_id, timestamp, win, flag0, flag1,
+  players_blob BLOB, fight_blob BLOB)` PK `(role_id, record_id)`；
+  `LoadDoubleBattle`/`SaveDoubleBattle` 同事务，记录按 `record_seq` 裁剪 20 条；
+  全部变更整份 `Role` 快照回滚。
+- 本地闭环常量（无配表证据）：每日 5 次、购买上限 20、首次 10000 金币、每次
+  +5000、胜 +30 / 负 -10、赛季 7 天、记录上限 20、阵容上限 6、空阵容按主阵/背包
+  补满；AI 战力按玩家镜像减半。
+- 验证：`vertical_slice.py` 新增 6 步（solo 队伍/初始周期/阵容排序与非法拒绝；
+  五次 sign 全胜 + `0x52ec` 4 角色行与 4 战斗机 + 分数 150/段位 1-1 + 次数耗尽
+  status 5；rankinfo 各类型；record_list 分页/最新在前与 replay 成功/未知/畸形；
+  cancel + times_buy 10000/15000 与金币不足；补金币后 13 次购买到 max 20 /
+  next 85000 / 上限 status 3 与金币收口，共 **572 PASS**）；
+  `persistence_check.py` 新增 phase 137 三条（直查三表与 `user_version=84`；
+  SIGKILL 保留分数 60/次数 3/阵容/战报且 replay 可用、times_buy 扣 10000 金币；
+  回拨 v83 删三表启动迁移重建空表并重置周期/战报，共 **535 PASS**）；
+  `stub_report --no-log` 当前 **402 implemented / 854 stubs**。
+
 ---
 
 ## 5. 缺口（下一刀）

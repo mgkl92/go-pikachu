@@ -48,6 +48,16 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x5BD1: return 0x5BD2;  // cs_special_training_fight -> sc_special_training_fight
     case 0x5BD3: return 0x5BD4;  // cs_special_training_study -> sc_special_training_study
     case 0x5BD5: return 0x5BD6;  // cs_special_training_retrieve -> sc_special_training_retrieve
+    case 0x502A: return 0x502B;  // cs_generalteam_info -> sc_generalteam_info
+    case 0x52D3: return 0x52D4;  // cs_doublematch_lineup -> sc_doublematch_lineup
+    case 0x52D8: return 0x52D9;  // cs_doublematch_update_lineup -> sc_doublematch_update_lineup
+    case 0x52DB: return 0x52DC;  // cs_doublematch_sign -> sc_doublematch_sign
+    case 0x52DD: return 0x52DE;  // cs_doublematch_cancel -> sc_doublematch_cancel
+    case 0x52DF: return 0x52E0;  // cs_doublematch_times_buy -> sc_doublematch_times_buy
+    case 0x52E1: return 0x52E2;  // cs_doublematch_roleinfo -> sc_doublematch_roleinfo
+    case 0x52E3: return 0x52E4;  // cs_doublematch_rankinfo -> sc_doublematch_rankinfo
+    case 0x52E7: return 0x52E8;  // cs_doublematch_record_list -> sc_doublematch_record_list
+    case 0x52E9: return 0x52EA;  // cs_doublematch_replay -> sc_doublematch_replay
     case 0x5AA1: return 0x5AA3;  // cs_gerBook_info -> sc_gerBook_info
     case 0x5AA4: return 0x5AA6;  // cs_gerBook_rank -> sc_gerBook_rank
     case 0x5AA7: return 0x5AA9;  // cs_gerBook_task -> sc_gerBook_task

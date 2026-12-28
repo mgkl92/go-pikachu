@@ -2,8 +2,8 @@
 
 > 目标：在进入服务器/客户端代码整理前，把“主流程可进入的养成 + 核心战斗 + 经济闭环”
 > 全部做成真实协议、真实状态与持久化断言；其它活动/跨服/排行长尾只登记，不阻塞冻结。
-> 基线（当前）：schema **v83**，`vertical_slice` **566 PASS**，`persistence_check` **532 PASS**,
-> `stub_report --no-log` **392 implemented / 864 stubs**。
+> 基线（当前）：schema **v84**，`vertical_slice` **572 PASS**，`persistence_check` **535 PASS**,
+> `stub_report --no-log` **402 implemented / 854 stubs**。
 >
 > 说明：`callers` 来自 `reverse/code/readable/<owner>/<name>.c` 的静态调用数量，
 > 只表示客户端调用点数量，不代表入口一定可达；逐条开工仍需按既有流程做反编译与入口确认。
@@ -133,12 +133,15 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 15 已完成 `PM_SpecialTrainingManager` 精灵特训 5 条
+- **A3b 进展**：切片 16 已完成 `PM_DoubleBattleManager` 双打联赛 10 条
+  （`0x502a/0x52d3/0x52d8/0x52db/0x52dd/0x52df/0x52e1/0x52e3/0x52e7/0x52e9`
+  与 sign 后推送 `0x52ec`，解析 `xml/doublebattle` 7 段位，schema v84 三表 +
+  v83→v84 迁移，`vertical_slice` 6 步 + `persistence_check` phase 137 三条，见
+  `M18_GROWTH.md` §4.19）。切片 15 已完成 `PM_SpecialTrainingManager` 精灵特训 5 条
   （`0x5bcd/0x5bcf/0x5bd1/0x5bd3/0x5bd5`，schema v83 四表 + v82→v83 迁移，
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
-  `M18_GROWTH.md` §4.18）。下一刀候选顺序：`PM_DoubleBattleManager`（双打阶梯）
-  → `PM_MapHallsManager` → `PM_3v3MatchInterface` → 极限战/爬塔（已登记不可达）
-  → KingRace 余量。
+  `M18_GROWTH.md` §4.18）。下一刀候选顺序：`PM_MapHallsManager`
+  → `PM_3v3MatchInterface` → 极限战/爬塔（已登记不可达）→ KingRace 余量。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
   largefight、WorldKing、公会战、xbattle/mbattle、爬塔、极限战等可进入玩法，
   按“能进入 → 能打 → 能结算 → 能回放/持久化”收口；
