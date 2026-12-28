@@ -133,7 +133,18 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 27 已完成 `PM_TwinsManager` 双子副本 14 条取证冻结
+- **A3b 进展**：切片 28 已完成 `PM_FarmerBattleManager` 农场大作战 14 条取证冻结
+  （`0x4a39/0x4a3b/0x4a3d/0x4a3f/0x4a41/0x4a43/0x4a45/0x4a47/0x4a49/0x4a4c/
+  0x4a4f/0x4a51/0x4a55/0x4a57`，应答 `0x4a3a/0x4a3c/0x4a3e/0x4a40/0x4a42/
+  0x4a44/0x4a46/0x4a48/0x4a4b/0x4a4e/0x4a50/0x4a52/0x4a56/0x4a59` 及推送
+  `0x4a54/0x4a5a`；入口为大冒险邀请与主界面小游戏 `0x62ee`，配表仅
+  `farmbattle_resource` 7 行 / `farmbattle_charge` 3 行 / `farmbattle_buff`
+  87 行（7 主题 UI 与充值 buff），规则 885/邮件 1235–1280 缺体力/三区产出/
+  贡献榜/战报/8 组领奖/活动时钟数值，服务端 `0x62ee` 空列表、`0x29ec` 无
+  `0x29ed`、`0x4a3a` 全 0 窗口且三组非连续应答/两 push 未登记，双阵营共享
+  状态与 Role 状态全无，14 条保留 generated stub，移入 `M54_CLOSURE_SCOPE.md`
+  §6，无代码/schema 改动，基线 575/538/407-849 不变，见 `M18_GROWTH.md`
+  §4.31），叠加此前切片 27 已完成 `PM_TwinsManager` 双子副本 14 条取证冻结
   （`0x3c29/0x3c2b/0x3c2d/0x3c38/0x3c3a/0x3c3c/0x3c3e/0x3c40/0x3c45/0x3c49/
   0x3c4e/0x3c4f/0x3c51/0x3c56`，应答 `0x3c2a/0x3c2c/0x3c2e/0x3c39/0x3c3b/
   0x3c3d/0x3c3f/0x3c41/0x3c46/0x3c4a/0x3c53/0x3c50/0x3c52/0x3c57` 及推送
@@ -222,7 +233,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   （`0x5bcd/0x5bcf/0x5bd1/0x5bd3/0x5bd5`，schema v83 四表 + v82→v83 迁移，
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
-  `PM_FarmerBattleManager`、`PM_CrossFogManager` 等）
+  `PM_CrossFogManager`、`PM_EatKingManager` 等）
   按入口/结算证据重新排序；3v3 其余刷新/战斗/调序/自己战报/回放写接口仍留在
   A3b-core 待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
@@ -776,3 +787,30 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     生成并同步所有玩家状态，无法在不编造全部数值与跨服状态的前提下实现；
     14 条全部保留 generated stub，无代码/schema 改动（仍 v85），
     575/538/407-849 不变。
+
+- `PM_FarmerBattleManager` 农场大作战（阵营战）14 条（`0x4a39/0x4a3b/0x4a3d/
+  0x4a3f/0x4a41/0x4a43/0x4a45/0x4a47/0x4a49/0x4a4c/0x4a4f/0x4a51/0x4a55/
+  0x4a57`，应答 `0x4a3a/0x4a3c/0x4a3e/0x4a40/0x4a42/0x4a44/0x4a46/0x4a48/
+  0x4a4b/0x4a4e/0x4a50/0x4a52/0x4a56/0x4a59`，推送 `0x4a54/0x4a5a`，
+  切片 28 冻结）：
+  - 入口不在 `xml/functions`/`courtmoudle`：一条来自大冒险邀请
+    `PM_LayerAdventureV2BeInvited`（活动窗口内 `energy+info`），另一条来自
+    主界面小游戏 `PM_LayerPopMiniGameUnit` case 2 → `PM_FarmerBattleEntrance`
+    （等级 ≥120、`0x62ee` 小游戏列表、活动窗口内），两条入口在现有服务端
+    都因 `0x62ee` 空列表与 `0x4a3a` 全 0 窗口打不开。
+  - 配表仅有 `xml/farmbattle/farmbattle_resource` 7 行（7 主题 UI）、
+    `farmbattle_charge` 3 行（6/30/50 元档）和 `farmbattle_buff` 87 行
+    （7 主题×3 区×3 付费档+免费档，主题 22 多一组免费 buff 1013，付费档给
+    20/105/180 体力与 5/20/30 分钟 1 倍收益），`initConfig`/`initBuffConfig`
+    只加载后两张表。
+  - 规则 `function_rule` 885 与 `email_system` tid 1235–1280 只描述双阵营
+    3 区（缴费/制热/供暖）操作、2 分钟回 1 体力、末 3 天翻倍、能量前区流后区、
+    供暖总量定胜负、贡献榜邮件与充值选区倍率/系统定时 buff，缺少体力上限/
+    初始值/单次消耗、每区产出/递增、排行与战报结构、8 组领奖内容、活动
+    时间表与结算发奖/称号、充值到账与系统 buff 时间表等全部机读数值。
+  - 服务端 `0x62ee` generated stub 回空列表、`0x29ec cs_shop_set_pay_type`
+    只打日志不回 `0x29ed`、`0x4a3a` 回全 0 窗口，`0x4a49→0x4a4b`/
+    `0x4a4c→0x4a4e`/`0x4a57→0x4a59` 三组非连续应答与 `0x4a54/0x4a5a`
+    推送都未在 `frame.hpp` 登记；双阵营共享的 3 区计数、太阳、玩家数、
+    贡献榜、战报、领奖、充值到账与 Role 状态均不存在。14 条全部保留
+    generated stub，无代码/schema 改动（仍 v85），575/538/407-849 不变。

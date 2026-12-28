@@ -2071,6 +2071,128 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
     `vertical_slice` 575 / `persistence_check` 538 /
     `stub_report --no-log` 407/849 不变。
 
+## 4.31 农场大作战（阵营战）冻结（M54 A3 切片 28）
+
+- 范围：`PM_FarmerBattleManager` 14 组请求/应答（`0x4a39 time → 0x4a3a`、
+  `0x4a3b systemBuff_time → 0x4a3c`、`0x4a3d read → 0x4a3e`、
+  `0x4a3f energy → 0x4a40`、`0x4a41 info → 0x4a42`、
+  `0x4a43 choose_camp → 0x4a44`、`0x4a45 area_info → 0x4a46`、
+  `0x4a47 area_do → 0x4a48`、`0x4a49 report → 0x4a4b`、
+  `0x4a4c rank → 0x4a4e`、`0x4a4f steal → 0x4a50`、
+  `0x4a51 buy_energy → 0x4a52`、`0x4a55 bag → 0x4a56`、
+  `0x4a57 reward → 0x4a59`），另有推送 `0x4a54 sc_farmerBattle_buff` 与
+  `0x4a5a`（充值 buff 成功）；14 条请求均保留 generated stub。线序里
+  `0x4a49→0x4a4b`、`0x4a4c→0x4a4e`、`0x4a57→0x4a59` 三组应答不连续，但
+  `frame.hpp::ResponseCommandFor` 未登记、generated 分派仍按 `request+1`
+  回包（`0x4a4a/0x4a4d/0x4a58`），`0x4a54/0x4a5a` 也未登记推送。
+- 入口/可达性：
+  - 客户端没有 `xml/functions`/`courtmoudle` 入口 type；玩法挂在**大冒险**
+    (`PM_LayerAdventureV2BeInvited`) 与**主界面活动小游戏**两个入口：
+    `TK_SceneLoading::initDataOnFrame` 启动即发 `0x4a39 time` 与
+    `0x4a3b systemBuff_time` 写入活动窗口；`PM_LayerAdventureV2BeInvited::
+    onButtonClick1` 在 `preBegin < now < end` 时发 `energy+info`，收到
+    `0x4a42` 且 `+0x300` 标记后进入 `PM_LayerFarmerBattleSign`/
+    `PM_LayerFarmerBattleMain`；`onCloseClick` 活动期内发 `0x4a3d read`。
+  - 另一入口走 `PM_LayerHome` 的小游戏浮窗：`PM_LayerPopMiniGameUnit`
+    case 2 创建 `PM_FarmerBattleEntrance`，数据来自
+    `PM_CrossFogManager::cs_planeExplore_mini_game_show 0x62ee`；`onClick`
+    校验角色等级 ≥ 120（`0x78`）且 `serverTime` 落在 `gameBeginTime < now <
+    gameEndTime`，通过后同样发 `energy+info` 再按 `0x4a42` 的 camp 分派
+    `PM_LayerFarmerBattleSign`（未选阵营）或 `Main`。当前服务端 `0x62ee`
+    generated stub 只回空列表、`0x4a3a` 回全 0 窗口，两处入口都不会打开。
+  - `xml/functions`/`courtmoudle` 无对应条目；`xml/function_rule` 885
+    「信使大战」与 `xml/email_system` tid 1235–1280 的 7 套主题邮件
+    （信使/吐槽/可乐/新春/粽子/月饼/暖冬大作战）是同一玩法换皮规则，
+    但 885 未挂任何入口函数。
+- 客户端交互/调用点：
+  - 选阵营：`PM_LayerFarmerBattleSign::onJoinRedClick` 发 `choose_camp(1)`、
+    `onJoinBlueClick` 发 `choose_camp(2)`。
+  - 主界面：`Main::tickFresh` 定时发 `energy`；`onMyBagClick` 发 `bag`；
+    `onBuyEnergyClick`/`commit` 发 `buy_energy`；`OtherHouse::onStealClick`
+    发无参的 `steal`（目标由服务端选定，请求不携带目标玩家）。
+  - 操作区：`NodeFarmerBattleArea::onClick` 先发 `area_info(areaID)`，同时
+    发 `report`；`PM_LayerFarmerBattleManual::commitOperate` 发
+    `area_do(areaID, operation)`（请求为 `u8 areaID,u8 operation`），
+    服务端回包 `status=1` 才更新 `canDoNum/alreadyDoNum/leftEnergy/
+    mySun/otherSun`，2/3/4 仅弹错误文案。
+  - 排行榜：`PM_LayerFarmerBattleDonate` 的今日/历史 × 区域 1..4 发
+    `rank(type)`，`type = tab*10 + area`（tab 1=今日、2=历史，故 11..14 /
+    21..24）；`Manual::onDonateClick` 固定发 `rank(11)`。
+  - 领奖：`PM_LayerFarmerBattleReward` 的胜/负 × 区域 1..4 发
+    `reward(type)`，`type = winLose*10 + area`（1=胜、2=负，故 11..14 /
+    21..24）；`0x4a59` 回 `rewardType + count + 奖励行`，清空
+    `+0x98` 数组后重建。
+  - 充值加成：`PM_LayerFarmerBattleBuffHouseNewItem::onButtonClick1` 读
+    `farmbattle_buff` 行的 `area`/`charge_num`，调
+    `TK_ShopManager::cs_shop_set_pay_type(0, 0x67, charge_num, [area])`
+    （`0x29ec`）；`onServerMsgRecv` 等 `0x29ed {u32 status, u32 charge}`，
+    status==1 调 `payPrice(charge)`，再等 `0x4a5a {u32 charge}` 弹
+    `PM_LayerFarmerBattleBuffHousePaySuccess`。
+- 线序（按 `PM_FarmerBattleManager` 各 `sc_farmerBattle_*` 读法）：
+  - 请求：`0x4a43 choose_camp [u8]`、`0x4a45 area_info [u8]`、
+    `0x4a47 area_do [u8 area,u8 op]`、`0x4a4c rank [u8]`、
+    `0x4a57 reward [u8]`；其余 `time/systemBuff_time/read/energy/info/
+    report/steal/buy_energy/bag` 空请求。
+  - `0x4a3a {u8 gameID,u32 preBegin,u32 begin,u32 end,u8 flag}`；
+    `0x4a3c {u8 areaID,u16 buffTypeID,u32 preBegin,u32 begin,u32 end,u8 flag}`
+    （存到单个 `p_farmerBattle_system_buff`）。
+  - `0x4a42 {u8 camp,u16 leftEnergy,u16 maxEnergy,u32 mySun,u32 myPlayerNum,
+    u32 otherSun,u32 otherPlayerNum,u32 energyCost,u16 buffCount,
+    buffCount×{u8 areaID,u16 buffTypeID,u32 endTime},u8 sysAreaID,
+    u16 sysBuffTypeID,u32 sysPreBegin,u32 sysBegin,u32 sysEnd}`；
+    `0x4a54` 推送同形 buff 列表，按 areaID 覆盖/新建玩家 buff。
+  - `0x4a40 {u16 leftEnergy}`；`0x4a44 {u8 camp}`；
+    `0x4a46 {u8 areaID,u32 canDoNum,u32 alreadyDoNum}`；
+    `0x4a48 {u8 status[,u8 areaID,u32 canDoNum,u32 alreadyDoNum,
+    u16 leftEnergy,u32 ?,u16 ?,u32 mySun,u32 otherSun]}`。
+  - `0x4a4b {u16 count, row×{u32 roleID?,u16 kind,u16 strCount,
+    strCount×string}}`（战报动态）；`0x4a4e` 排行
+    `{u8 rankType,u16 count, row×{u16 rank,string name,u32 score1,
+    u32 score2,u8,u8,u16,u32}, selfRow{同 8 字段}}`。
+  - `0x4a50 {u8 status[,u8,u16 leftEnergy]}`；
+    `0x4a52 {u8 status[,u32 energyCost,u16 leftEnergy]}`；
+    `0x4a56 {u32 myArea1,u32 myArea2,u32 myArea3,u32 otherArea1,
+    u32 otherArea2,u32 otherArea3}`；
+    `0x4a59 {u8 rewardType,u16 count, row×{u16 id,u16 flag,
+    PM_RewardInfo}}`。
+  - `0x4a5a {u32 charge}` 与 `0x29ed {u32 status,u32 charge}`（见充值链路）。
+- 配表/配置缺口：
+  - 客户端全量本地表只有 `xml/farmbattle/` 三张：`farmbattle_resource`
+    7 行（ID 21..27，主题 7 套的 UI ccbi/图标/区域文案）、
+    `farmbattle_charge` 3 行（`6/30/50` 元 → 体力 `20/105/180`、
+    buff 时长 `5/20/30` 分钟）、`farmbattle_buff` 87 行（7 主题 ×
+    3 区 × 3 档付费档 + 免费档，其中主题 22 多一组免费 buff 1013；
+    `charge_num` 6/30/50、`duration` 300/1200/1800、`rate` 1、
+    `energy` 20/105/180；末行 theme 字段带一个尾随垃圾字节）。
+    `initConfig` 只加载
+    `farmbattle_resource`，`initBuffConfig` 只加载 `farmbattle_buff`。
+  - 规则文本（`function_rule` 885）说明了“选阵营 → 缴费/制热/供暖三区
+    操作、每 2 分钟回 1 体力、每日 0 点刷新、末 3 天回体翻倍、前区能量流入
+    后区、按供暖区总量判胜负、按区贡献排名发邮件奖励、充值选区的倍率加成与
+    系统定时加成、前十称号”，但**没有**体力上限/初始值/单次操作消耗/每区
+    产出与递增、`area_do` 的 status 2..4 条件、`myNum/otherNum/sun` 归属、
+    实时排行/战报条目、`rank(type)` 的 4 个区与今日/历史口径、`reward(type)`
+    的 8 组奖励内容、胜负发奖与结算时间、充值到账与系统 buff 时间表等任何
+    机读数值；`xml/activity*` 无对应活动行，`xml/functions`/`courtmoudle`
+    无入口。
+  - 服务端能自动得到的只有 `farmbattle_charge`/`farmbattle_buff` 的付费
+    商品参数（客户端自己读取），玩法侧所有状态（活动窗口、阵营人数与
+    sun/area 计数、玩家体力与 buff、贡献榜、战报、领奖状态、充值到账）
+    全部由 `sc_farmerBattle_*` 下发；`Role`/`repository`/`catalog` 无任何
+    农场阵营状态。
+- 缺口/冻结结论：
+  - 这是**双阵营全服竞争活动**：要求所有玩家共享 `my/other` 双方 3 区
+    计数、太阳值与玩家数，按区/今日/历史维护贡献榜与战报，按活动结算发
+    胜负/排名/参与邮件与称号，并提供付费 buff 的选区/到账（`0x29ec/0x29ed`
+    与 `0x4a5a`）。现有服务端 `0x62ee` 小游戏列表为空、`0x29ec` 只打日志
+    不回 `0x29ed`、`0x4a3a` 活动窗口全 0、14 条 farmer 命令均为
+    generated stub；在不编造全部数值、全服共享状态和充值回调的前提下无法
+    形成自洽闭环。
+  - 14 条全部保留 generated stub，不写空 handler；登记
+    `M54_CLOSURE_SCOPE.md` §6。无代码/schema 改动（仍 v85），
+    `vertical_slice` 575 / `persistence_check` 538 /
+    `stub_report --no-log` 407/849 不变。
+
 ---
 
 ## 5. 缺口（下一刀）

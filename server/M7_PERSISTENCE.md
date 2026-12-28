@@ -326,6 +326,10 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > 配置初始化钩子均为 `return 1` 空实现、无 `xml/twins*` 配表、战场/矿点/
 > 玩家/榜单全部服务端下发且 Role 无状态），无代码/schema 改动、无新增持久化
 > phase，仍 **schema v85 / 538 条断言**。
+> M54 A3 切片 28 完成 `PM_FarmerBattleManager` 农场大作战 14 条取证冻结
+> （仅 7 主题 UI 与 3 档充值 buff 表，双阵营 3 区操作/体力/贡献榜/战报/
+> 领奖/充值到账均无配表与 Role 状态），无代码/schema 改动、无新增持久化
+> phase，仍 **schema v85 / 538 条断言**。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |
