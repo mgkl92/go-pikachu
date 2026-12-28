@@ -1853,6 +1853,110 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
     }
   }
 
+  // 赏金/史诗副本 (function type 837, PM_BountyManager). Two tables:
+  // `xml/bounty/bountyrreward` maps rewardid -> reward rows and
+  // `xml/bounty/bounty_dungeon` lists three dun_id groups of ten bosses. The
+  // client sets each boss' nextChapterID to the next <boss> in file order, so
+  // the server reproduces that order here.
+  size_t bounty_reward_count = 0;
+  const std::string bounty_reward_text =
+      ReadFile(decoded_dir + "/xml/bounty/bountyrreward");
+  {
+    const std::string open_tag = "<bountyreward";
+    const std::string close_tag = "</bountyreward>";
+    size_t pos = 0;
+    while ((pos = bounty_reward_text.find(open_tag, pos)) !=
+           std::string::npos) {
+      const size_t after = pos + open_tag.size();
+      if (after < bounty_reward_text.size() &&
+          bounty_reward_text[after] != ' ' &&
+          bounty_reward_text[after] != '\t' &&
+          bounty_reward_text[after] != '\r' &&
+          bounty_reward_text[after] != '\n' &&
+          bounty_reward_text[after] != '>') {
+        pos = after;
+        continue;
+      }
+      const size_t close = bounty_reward_text.find(close_tag, pos);
+      if (close == std::string::npos) break;
+      const std::string block =
+          bounty_reward_text.substr(pos, close - pos);
+      const std::vector<XmlRow> head = ParseXmlRows(block, "bountyreward");
+      if (!head.empty()) {
+        BountyRewardProto proto;
+        proto.id = ToU32(head.front().Get("rewardid"));
+        for (const XmlRow& row : ParseXmlRows(block, "reward")) {
+          RewardEntry entry;
+          entry.type = static_cast<uint8_t>(ToU32(row.Get("rewardtype")));
+          entry.value = ToU32(row.Get("rewardvalue"));
+          entry.count = ToU32(row.Get("rewardnum"));
+          if (entry.value == 0 || entry.count == 0) continue;
+          proto.entries.push_back(entry);
+        }
+        if (proto.id != 0 && !proto.entries.empty()) {
+          bounty_rewards_[proto.id] = std::move(proto);
+          ++bounty_reward_count;
+        }
+      }
+      pos = close + close_tag.size();
+    }
+  }
+  const std::string bounty_dungeon_text =
+      ReadFile(decoded_dir + "/xml/bounty/bounty_dungeon");
+  size_t bounty_boss_count = 0;
+  if (!bounty_dungeon_text.empty()) {
+    const std::string open_tag = "<bounty_dungeon";
+    const std::string close_tag = "</bounty_dungeon>";
+    size_t pos = 0;
+    while ((pos = bounty_dungeon_text.find(open_tag, pos)) !=
+           std::string::npos) {
+      const size_t after = pos + open_tag.size();
+      if (after < bounty_dungeon_text.size() &&
+          bounty_dungeon_text[after] != ' ' &&
+          bounty_dungeon_text[after] != '\t' &&
+          bounty_dungeon_text[after] != '\r' &&
+          bounty_dungeon_text[after] != '\n' &&
+          bounty_dungeon_text[after] != '>') {
+        pos = after;
+        continue;
+      }
+      const size_t close = bounty_dungeon_text.find(close_tag, pos);
+      if (close == std::string::npos) break;
+      const std::string block =
+          bounty_dungeon_text.substr(pos, close - pos);
+      const std::vector<XmlRow> head = ParseXmlRows(block, "bounty_dungeon");
+      const uint32_t dun_id =
+          head.empty() ? 0 : ToU32(head.front().Get("dun_id"));
+      const uint8_t tier = static_cast<uint8_t>(dun_id);
+      uint8_t order = 0;
+      size_t previous_index = bounty_bosses_.size();
+      for (const XmlRow& row : ParseXmlRows(block, "boss")) {
+        BountyBossProto boss;
+        boss.id = static_cast<uint16_t>(ToU32(row.Get("id")));
+        if (boss.id == 0) continue;
+        boss.tier = tier;
+        boss.order = order++;
+        if (const std::string* name = row.Get("boss_name")) boss.name = *name;
+        boss.icon = static_cast<uint16_t>(ToU32(row.Get("boss_ico1")));
+        boss.reward_id = ToU32(row.Get("rewardid"));
+        if (previous_index < bounty_bosses_.size() &&
+            bounty_bosses_[previous_index].tier == boss.tier) {
+          bounty_bosses_[previous_index].next_id = boss.id;
+        }
+        const size_t index = bounty_bosses_.size();
+        bounty_boss_index_[boss.id] = index;
+        bounty_bosses_.push_back(std::move(boss));
+        previous_index = index;
+        ++bounty_boss_count;
+      }
+      pos = close + close_tag.size();
+    }
+  }
+  if (bounty_boss_count != 0 || bounty_reward_count != 0) {
+    std::printf("[catalog] %zu bounty bosses, %zu bounty reward groups\n",
+                bounty_boss_count, bounty_reward_count);
+  }
+
   for (size_t i = 0; i < stages_.size(); ++i) stage_index_[stages_[i].id] = i;
 
   // 道馆 (function type 813). One row per card of PM_LayerDojangMain. The root
@@ -5215,6 +5319,24 @@ const ChapterRewardProto* Catalog::FindChapterReward(uint32_t id) const {
 const SpecialDungeonProto* Catalog::FindSpecialDungeon(uint32_t id) const {
   const auto it = special_dungeon_index_.find(id);
   return it == special_dungeon_index_.end() ? nullptr : &special_dungeons_[it->second];
+}
+
+const BountyBossProto* Catalog::FindBountyBoss(uint16_t id) const {
+  const auto it = bounty_boss_index_.find(id);
+  return it == bounty_boss_index_.end() ? nullptr : &bounty_bosses_[it->second];
+}
+
+const BountyBossProto* Catalog::FindBountyBossByReward(
+    uint32_t reward_id) const {
+  for (const BountyBossProto& boss : bounty_bosses_) {
+    if (boss.reward_id == reward_id) return &boss;
+  }
+  return nullptr;
+}
+
+const BountyRewardProto* Catalog::FindBountyReward(uint32_t id) const {
+  const auto it = bounty_rewards_.find(id);
+  return it == bounty_rewards_.end() ? nullptr : &it->second;
 }
 
 const ShopProto* Catalog::FindShop(uint32_t id) const {

@@ -2,8 +2,8 @@
 
 > 目标：在进入服务器/客户端代码整理前，把“主流程可进入的养成 + 核心战斗 + 经济闭环”
 > 全部做成真实协议、真实状态与持久化断言；其它活动/跨服/排行长尾只登记，不阻塞冻结。
-> 基线（当前）：schema **v84**，`vertical_slice` **572 PASS**，`persistence_check` **535 PASS**,
-> `stub_report --no-log` **402 implemented / 854 stubs**。
+> 基线（当前）：schema **v85**，`vertical_slice` **575 PASS**，`persistence_check` **538 PASS**,
+> `stub_report --no-log` **407 implemented / 849 stubs**。
 >
 > 说明：`callers` 来自 `reverse/code/readable/<owner>/<name>.c` 的静态调用数量，
 > 只表示客户端调用点数量，不代表入口一定可达；逐条开工仍需按既有流程做反编译与入口确认。
@@ -133,7 +133,16 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 20 已完成王者争霸（华丽大赛）`PM_LayerKingRaceInterface`
+- **A3b 进展**：切片 21 已完成赏金/史诗副本 `PM_BountyManager` 5 条真实实现
+  （`0x3bc7 cs_bounty_self_info → 0x3bc8`、`0x3bca cs_bounty_changllenge →
+  0x3bcb`、`0x3bcc cs_bounty_buy_times → 0x3bcd`、`0x3bce
+  cs_bounty_buy_get_reward → 0x3bcf`、`0x3bd3 cs_bounty_get_unlock →
+  0x3bd4`；入口 type 837 史诗副本 30 级，解析 `xml/bounty/bounty_dungeon`
+  30 个 boss 与 `xml/bounty/bountyrreward` 30 组奖励，复用章节 boss 副本
+  走标准战斗管线；schema v85 的 `role_bounty_state`/`role_bounty_tier`/
+  `role_bounty_unit` 三表 + v84→v85 迁移，`vertical_slice` 3 步 +
+  `persistence_check` phase 138 三条；基线升至 575/538/407-849，见
+  `M18_GROWTH.md` §4.24）。切片 20 已完成王者争霸（华丽大赛）`PM_LayerKingRaceInterface`
   余量 7 条取证冻结（`0x3483/0x3487/0x3489/0x348d/0x348f/0x3491/0x3498`；
   `createEntryDialog` 恒返回 0 原 UI 不可达，`xml/race` 与 `function_rule` 208
   规则互相矛盾且无赛程/报名/分组/竞猜赔率/邮件奖励配表，服务端仅 M36 空赛季

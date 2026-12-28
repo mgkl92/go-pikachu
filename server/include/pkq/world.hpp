@@ -721,6 +721,49 @@ inline constexpr uint8_t kDoubleBattleSignNoLineup = 7;
 inline constexpr uint8_t kDoubleBattleBuyOk = 1;
 inline constexpr uint8_t kDoubleBattleBuyNoGold = 2;
 inline constexpr uint8_t kDoubleBattleBuyMax = 3;
+// 赏金/史诗副本 (M54 A3 切片 17, PM_BountyManager 0x3BC7..0x3BD4).
+// Requests/replies (all request+1):
+//   0x3BC7 cs_bounty_self_info {} -> 0x3BC8 {u16 3,
+//          3 x {u8 remaining, u8 bought, u8 type},
+//          u16 n, n x {u16 chapterID, u8 opened, u8 passed, u8 rewarded},
+//          u16 priceCount, priceCount x u16 price, u32 freshTime,
+//          u16 m, m x {u16 chapterID, u64 nowBlood, u64 totalBlood}}
+//   0x3BCA cs_bounty_changllenge {u16 chapterID, u8 type} -> 0x3BCB
+//          {u8 status[, u16 chapterID, fightStruct, u16 chapterID,
+//           u64 nowBlood, u64 totalBlood]}
+//   0x3BCC cs_bounty_buy_times {u8 type, u8 count} -> 0x3BCD
+//          {u8 status[, u8 type, u32 remaining, u32 bought]}
+//   0x3BCE cs_bounty_buy_get_reward {u16 rewardID, u8 type} -> 0x3BCF
+//          {u8 status[, u16 rewardRows, rewardRows x PM_RewardInfo]}
+//   0x3BD3 cs_bounty_get_unlock {} -> 0x3BD4 {u8 unlockedTier}
+inline constexpr uint16_t kCmdBountySelfInfo = 0x3BC7;
+inline constexpr uint16_t kScBountySelfInfo = 0x3BC8;
+inline constexpr uint16_t kCmdBountyChallenge = 0x3BCA;
+inline constexpr uint16_t kScBountyChallenge = 0x3BCB;
+inline constexpr uint16_t kCmdBountyBuyTimes = 0x3BCC;
+inline constexpr uint16_t kScBountyBuyTimes = 0x3BCD;
+inline constexpr uint16_t kCmdBountyBuyGetReward = 0x3BCE;
+inline constexpr uint16_t kScBountyBuyGetReward = 0x3BCF;
+inline constexpr uint16_t kCmdBountyGetUnlock = 0x3BD3;
+inline constexpr uint16_t kScBountyGetUnlock = 0x3BD4;
+// No local table carries the bounty attempt price ladder: the client fills its
+// 100-entry short array straight from sc_bounty_self_info (+0x120) and
+// getBuyNeed indexes it with the bought count (+0x208), while the generic
+// 买次数 dialog checks the returned number against role gold. Closed-loop
+// constant: 10 gold per purchase for 10 purchases, +5 every ten, capped at 50.
+inline constexpr uint32_t kBountyPriceCount = 100;
+inline constexpr uint32_t kBountyFreeTimes = 10;
+inline constexpr uint32_t kBountyBossHp = 1000;
+inline constexpr int64_t kBountyCycleSeconds = 3 * 24 * 3600;
+inline constexpr uint8_t kBountyStatusOk = 1;
+inline constexpr uint8_t kBountyStatusNoTimes = 2;
+inline constexpr uint8_t kBountyStatusLocked = 3;
+inline constexpr uint8_t kBountyStatusInvalid = 4;
+inline constexpr uint8_t kBountyStatusSaveFailed = 5;
+inline uint32_t BountyPriceForIndex(uint32_t index) {
+  const uint32_t price = 10 + (index / 10) * 5;
+  return price > 50 ? 50 : price;
+}
 inline constexpr uint16_t kCmdFormationEffect = 0x46BC;
 inline constexpr uint16_t kCmdBattleProgress = 0x27D9;
 // cs_battle_info (0x27DB) is {u8 type, u16 chapterId}. The second field is the
@@ -4078,6 +4121,14 @@ class World {
                                SerBuffer* out);
   void OnDoubleMatchReplay(SessionState* session, SerBuffer* in,
                            SerBuffer* out);
+  // 赏金/史诗副本 (M54 A3 切片 17, PM_BountyManager 0x3BC7..0x3BD4).
+  void OnBountySelfInfo(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBountyChallenge(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBountyBuyTimes(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnBountyBuyGetReward(SessionState* session, SerBuffer* in,
+                            SerBuffer* out);
+  void OnBountyGetUnlock(SessionState* session, SerBuffer* in, SerBuffer* out);
+  bool EnsureBountyCycle(Role* role, int64_t now);
   bool EnsureDoubleBattlePeriod(Role* role, int64_t now);
   bool EnsureDoubleBattleLineup(Role* role);
   void WriteDoubleBattleRoleRow(const Role& role, uint32_t rank_num,

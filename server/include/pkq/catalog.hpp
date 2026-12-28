@@ -568,6 +568,24 @@ struct SpecialDungeonProto {
   uint16_t max_times = 0;      // `maxtimes`
 };
 
+// 赏金/史诗副本 (function type 837, PM_BountyManager). `bounty_dungeon` holds
+// 3 `<bounty_dungeon>` groups of 10 `<boss>` rows; the boss `id` doubles as the
+// chapter id and the `rewardid` of `bountyrreward`.
+struct BountyBossProto {
+  uint16_t id = 0;
+  uint8_t tier = 0;  // 1..3 (dun_id)
+  uint8_t order = 0; // 0-based position within the tier
+  std::string name;
+  uint16_t icon = 0;       // boss_ico1, a general type id
+  uint32_t reward_id = 0;  // `rewardid` in bountyrreward
+  uint16_t next_id = 0;    // previous boss' next pointer; 0 = tier last
+};
+
+struct BountyRewardProto {
+  uint32_t id = 0;
+  std::vector<RewardEntry> entries;
+};
+
 // One day of `xml/sign` (新签到, function type 818). PM_NewDailyRewardDataManager::
 // initDailyXml @0x12408d0 loads that file; the client renders the day cards from
 // it locally and the server only sends which days are already signed. `price` is
@@ -2454,6 +2472,13 @@ class Catalog {
   [[nodiscard]] const std::vector<SpecialDungeonProto>& special_dungeons() const {
     return special_dungeons_;
   }
+  [[nodiscard]] const std::vector<BountyBossProto>& bounty_bosses() const {
+    return bounty_bosses_;
+  }
+  [[nodiscard]] const BountyBossProto* FindBountyBoss(uint16_t id) const;
+  [[nodiscard]] const BountyBossProto* FindBountyBossByReward(
+      uint32_t reward_id) const;
+  [[nodiscard]] const BountyRewardProto* FindBountyReward(uint32_t id) const;
   [[nodiscard]] const std::vector<DojangChapterProto>& dojang_chapters() const {
     return dojang_chapters_;
   }
@@ -2722,6 +2747,9 @@ class Catalog {
   std::unordered_map<uint32_t, std::vector<uint32_t>> chapter_dungeons_;
   std::vector<SpecialDungeonProto> special_dungeons_;
   std::unordered_map<uint32_t, size_t> special_dungeon_index_;
+  std::vector<BountyBossProto> bounty_bosses_;
+  std::unordered_map<uint32_t, size_t> bounty_boss_index_;
+  std::unordered_map<uint32_t, BountyRewardProto> bounty_rewards_;
   std::vector<DojangChapterProto> dojang_chapters_;
   uint32_t dojang_unlock_chapter_ = 0;
   std::unordered_map<uint32_t, BuyChanceProto> buy_chances_;

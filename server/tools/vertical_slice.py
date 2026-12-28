@@ -23,6 +23,10 @@ SIGN_LOTTERY_XML = os.path.join(os.path.dirname(SIGN_XML), "sign_lottery")
 # 任务 (M16) reads xml/task for the same reason: the six list sizes and each
 # task's condition/rewards are the client table's, not the test's assumptions.
 TASK_XML = os.path.join(os.path.dirname(SIGN_XML), "task")
+BOUNTY_DUNGEON_XML = os.path.join(
+    os.path.dirname(SIGN_XML), "bounty", "bounty_dungeon")
+BOUNTY_REWARD_XML = os.path.join(
+    os.path.dirname(SIGN_XML), "bounty", "bountyrreward")
 
 
 def task_table() -> dict[int, dict]:
@@ -776,6 +780,18 @@ SC_DOUBLEMATCH_RECORD_LIST = 0x52E8
 CMD_DOUBLEMATCH_REPLAY = 0x52E9
 SC_DOUBLEMATCH_REPLAY = 0x52EA
 SC_DOUBLEMATCH_FIGHT = 0x52EC
+# 赏金/史诗副本 (M54 A3 切片 17): PM_BountyManager, all replies request+1.
+CMD_BOUNTY_SELF_INFO = 0x3BC7
+SC_BOUNTY_SELF_INFO = 0x3BC8
+CMD_BOUNTY_CHALLENGE = 0x3BCA
+SC_BOUNTY_CHALLENGE = 0x3BCB
+CMD_BOUNTY_BUY_TIMES = 0x3BCC
+SC_BOUNTY_BUY_TIMES = 0x3BCD
+CMD_BOUNTY_BUY_GET_REWARD = 0x3BCE
+SC_BOUNTY_BUY_GET_REWARD = 0x3BCF
+CMD_BOUNTY_GET_UNLOCK = 0x3BD3
+SC_BOUNTY_GET_UNLOCK = 0x3BD4
+BOUNTY_PRICE_COUNT = 100
 SC_GER_SKIN_UNLOCK = 0x28D1
 CMD_HOME_BUILD = 0x5143
 CMD_HOME_UP_STAGE = 0x5145
@@ -2515,6 +2531,132 @@ def doublematch_times_buy(client: "Client") -> dict:
         out["next_buy_cost"] = r.u32()
     out["consumed"] = r.pos == len(r.data)
     return out
+
+
+def bounty_bosses() -> list[dict]:
+    """`xml/bounty/bounty_dungeon`: three dun_id groups of ten boss rows."""
+    with open(BOUNTY_DUNGEON_XML, encoding="utf-8", errors="replace") as handle:
+        text = handle.read()
+    bosses = []
+    for group in re.finditer(
+            r"<bounty_dungeon\b([^>]*)>(.*?)</bounty_dungeon>", text, re.S):
+        gattrs = dict(re.findall(r'(\w+)\s*=\s*"([^"]*)"', group.group(1)))
+        tier = int(gattrs.get("dun_id") or 0)
+        for row in re.finditer(r"<boss\b([^>]*)/>", group.group(2)):
+            attrs = dict(re.findall(r'(\w+)\s*=\s*"([^"]*)"', row.group(1)))
+            bosses.append({
+                "id": int(attrs.get("id") or 0),
+                "tier": tier,
+                "name": attrs.get("boss_name", ""),
+                "icon": int(attrs.get("boss_ico1") or 0),
+                "reward_id": int(attrs.get("rewardid") or 0),
+            })
+    return bosses
+
+
+def bounty_reward_table() -> dict[int, list[tuple[int, int]]]:
+    """`xml/bounty/bountyrreward`: rewardid -> [(item id, count), ...]."""
+    with open(BOUNTY_REWARD_XML, encoding="utf-8", errors="replace") as handle:
+        text = handle.read()
+    out: dict[int, list[tuple[int, int]]] = {}
+    for block in re.finditer(
+            r"<bountyreward\b([^>]*)>(.*?)</bountyreward>", text, re.S):
+        attrs = dict(re.findall(r'(\w+)\s*=\s*"([^"]*)"', block.group(1)))
+        reward_id = int(attrs.get("rewardid") or 0)
+        if not reward_id:
+            continue
+        rows = []
+        for row in re.finditer(r"<reward\b([^>]*)/>", block.group(2)):
+            rattrs = dict(re.findall(
+                r'(\w+)\s*=\s*"([^"]*)"', row.group(1)))
+            rows.append((int(rattrs.get("rewardvalue") or 0),
+                         int(rattrs.get("rewardnum") or 0)))
+        out[reward_id] = rows
+    return out
+
+
+def bounty_self_info(client: "Client") -> dict:
+    """cs_bounty_self_info 0x3BC7 (empty) -> 0x3BC8."""
+    reply = client.call(CMD_BOUNTY_SELF_INFO)
+    assert reply.cmd == SC_BOUNTY_SELF_INFO, hex(reply.cmd)
+    r = Reader(reply.payload)
+    tiers = [{"remaining": r.u8(), "bought": r.u8(), "type": r.u8()}
+             for _ in range(r.u16())]
+    units = [{
+        "chapter_id": r.u16(), "opened": r.u8(),
+        "passed": r.u8(), "rewarded": r.u8()}
+        for _ in range(r.u16())]
+    prices = [r.u16() for _ in range(r.u16())]
+    fresh_time = r.u32()
+    blood = [{
+        "chapter_id": r.u16(), "now": r.u64(), "total": r.u64()}
+        for _ in range(r.u16())]
+    return {
+        "tiers": tiers, "units": units, "prices": prices,
+        "fresh_time": fresh_time, "blood": blood,
+        "consumed": r.pos == len(r.data),
+    }
+
+
+def bounty_challenge(client: "Client", chapter_id: int, type_: int) -> dict:
+    """cs_bounty_changllenge 0x3BCA {u16 chapterID, u8 type} -> 0x3BCB."""
+    reply = client.call(CMD_BOUNTY_CHALLENGE,
+                        struct.pack(">HB", chapter_id, type_))
+    assert reply.cmd == SC_BOUNTY_CHALLENGE, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    out = {"status": status, "echo1": None, "fight": None, "echo2": None,
+           "now_blood": None, "total_blood": None, "consumed": False}
+    if status == 1:
+        out["echo1"] = r.u16()
+        out["fight"] = read_fight_block(r)
+        out["echo2"] = r.u16()
+        out["now_blood"] = r.u64()
+        out["total_blood"] = r.u64()
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def bounty_buy_times(client: "Client", type_: int, count: int) -> dict:
+    """cs_bounty_buy_times 0x3BCC {u8 type, u8 count} -> 0x3BCD."""
+    reply = client.call(CMD_BOUNTY_BUY_TIMES,
+                        struct.pack(">BB", type_, count))
+    assert reply.cmd == SC_BOUNTY_BUY_TIMES, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    out = {"status": status, "type": None, "remaining": None,
+           "bought": None, "consumed": False}
+    if status == 1:
+        out["type"] = r.u8()
+        out["remaining"] = r.u32()
+        out["bought"] = r.u32()
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def bounty_buy_get_reward(client: "Client", reward_id: int,
+                          type_: int) -> dict:
+    """cs_bounty_buy_get_reward 0x3BCE {u16 rewardID, u8 type} -> 0x3BCF."""
+    reply = client.call(CMD_BOUNTY_BUY_GET_REWARD,
+                        struct.pack(">HB", reward_id, type_))
+    assert reply.cmd == SC_BOUNTY_BUY_GET_REWARD, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    out = {"status": status, "rewards": [], "consumed": False}
+    if status == 1:
+        out["rewards"] = [read_reward_blob(r) for _ in range(r.u16())]
+    out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def bounty_get_unlock(client: "Client") -> int:
+    """cs_bounty_get_unlock 0x3BD3 (empty) -> 0x3BD4 {u8 unlockedTier}."""
+    reply = client.call(CMD_BOUNTY_GET_UNLOCK)
+    assert reply.cmd == SC_BOUNTY_GET_UNLOCK, hex(reply.cmd)
+    r = Reader(reply.payload)
+    value = r.u8()
+    assert r.pos == len(r.data), "cs_bounty_get_unlock trailing bytes"
+    return value
 
 
 def _ger_encode_save_members(members: list[dict]) -> bytes:
@@ -21726,6 +21868,147 @@ def run(port: int, account: str) -> bool:
         f"info_max={dm_info_max} coin={dm_coin_final}/"
         f"{dm_base_coin + 10000}")
     dm.close()
+
+    # 28aa. M54 A3 切片 17 — 赏金/史诗副本 (PM_BountyManager 0x3BC7/0x3BCA/
+    # 0x3BCC/0x3BCE/0x3BD3, schema v85). The client fills its whole tab and
+    # boss/price/blood state from sc_bounty_self_info; the server reads the two
+    # bounty XML tables, persists the 3-day cycle / per-tier attempts / per-boss
+    # flags, fights the chapter's boss dungeon and pays the bountyrreward rows.
+    bc = login_extra(account + "bc")
+    drain_pushes(bc)
+    bc_base = role_snapshot(bc)
+    bc_draws = [
+        mail_draw(bc, mail_grant(
+            bc, MAIL_BOX, MAIL_TID, "bc ger 37010", 0, 0, 37010, 1)),
+        mail_draw(bc, mail_grant(
+            bc, MAIL_BOX, MAIL_TID, "bc coin 1000", 20007, 1000)),
+    ]
+    drain_pushes(bc)
+    bc_fund = role_snapshot(bc)
+    bc_strong = next(r for r in all_ger_records(bc)
+                     if r["type_id"] == 37010)
+    bc_gers = all_ger_records(bc)
+    bc_starter = next(r for r in bc_gers if r["type_id"] == 5020)
+    bc.call(CMD_GER_UNLOAD, bytes([1]))
+    bc.call(CMD_GER_STANDUP, struct.pack(">BQ", 1, bc_strong["ger_id"]))
+    drain_pushes(bc)
+
+    bc_bosses = bounty_bosses()
+    bc_rewards = bounty_reward_table()
+    bc_info0 = bounty_self_info(bc)
+    bc_unlock0 = bounty_get_unlock(bc)
+    failures += not step(
+        "M54 bounty self_info returns 3 tiers x 10 attempts, 30 bosses with "
+        "only 1001 opened, the 100-entry 10..50 price ladder, a future 3-day "
+        "deadline and full blood rows, while get_unlock starts at 1",
+        len(bc_draws) == 2 and all(d == 1 for d in bc_draws)
+        and len(bc_bosses) == 30
+        and [b["id"] for b in bc_bosses][:3] == [1001, 1002, 1003]
+        and [b["tier"] for b in bc_bosses]
+            == [1] * 10 + [2] * 10 + [3] * 10
+        and bc_info0["tiers"] == [
+            {"remaining": 10, "bought": 0, "type": 1},
+            {"remaining": 10, "bought": 0, "type": 2},
+            {"remaining": 10, "bought": 0, "type": 3}]
+        and [u["chapter_id"] for u in bc_info0["units"]]
+            == [b["id"] for b in bc_bosses]
+        and bc_info0["units"][0] == {
+            "chapter_id": 1001, "opened": 1, "passed": 0, "rewarded": 0}
+        and all(u["opened"] == 0 and u["passed"] == 0
+                and u["rewarded"] == 0 for u in bc_info0["units"][1:])
+        and len(bc_info0["prices"]) == BOUNTY_PRICE_COUNT
+        and bc_info0["prices"][0] == 10
+        and bc_info0["prices"][10] == 15
+        and bc_info0["prices"][99] == 50
+        and bc_info0["fresh_time"] > 0
+        and [b["chapter_id"] for b in bc_info0["blood"]]
+            == [b["id"] for b in bc_bosses]
+        and all(b["now"] == 1000 and b["total"] == 1000
+                for b in bc_info0["blood"])
+        and bc_info0["consumed"]
+        and bc_unlock0 == 1,
+        f"draws={bc_draws} bosses={len(bc_bosses)} "
+        f"info0={bc_info0} unlock={bc_unlock0}")
+
+    bc_buy = bounty_buy_times(bc, 1, 2)
+    bc_coin_buy = role_snapshot(bc)["coin"]
+    bc_buy_limit = bounty_buy_times(bc, 1, 255)
+    bc_coin_limit = role_snapshot(bc)["coin"]
+    bc_locked_tier = bounty_challenge(bc, 2001, 2)
+    bc_locked_type = bounty_challenge(bc, 1001, 2)
+    failures += not step(
+        "M54 bounty buy_times charges 10+10 gold for two tier-1 purchases, "
+        "answers status 3 past the 100-entry ladder, and challenge refuses a "
+        "locked tier or mismatched type",
+        bc_buy == {"status": 1, "type": 1, "remaining": 12, "bought": 2,
+                   "consumed": True}
+        and bc_coin_buy == bc_fund["coin"] - 20
+        and bc_buy_limit == {"status": 3, "type": None, "remaining": None,
+                             "bought": None, "consumed": True}
+        and bc_coin_limit == bc_coin_buy
+        and bc_locked_tier == {
+            "status": 3, "echo1": None, "fight": None, "echo2": None,
+            "now_blood": None, "total_blood": None, "consumed": True}
+        and bc_locked_type == bc_locked_tier,
+        f"buy={bc_buy} coin={bc_fund['coin']}->{bc_coin_buy}->{bc_coin_limit} "
+        f"limit={bc_buy_limit} tier={bc_locked_tier} type={bc_locked_type}")
+
+    bc_fight = bounty_challenge(bc, 1001, 1)
+    bc_info1 = bounty_self_info(bc)
+    bc_claim_locked = bounty_buy_get_reward(bc, 1002, 1)
+    bc_bag_before = dict(bag_items(bc))
+    bc_coin_before = role_snapshot(bc)["coin"]
+    bc_claim = bounty_buy_get_reward(bc, 1001, 1)
+    bc_bag_after = dict(bag_items(bc))
+    bc_coin_after = role_snapshot(bc)["coin"]
+    bc_claim2 = bounty_buy_get_reward(bc, 1001, 1)
+    bc_info2 = bounty_self_info(bc)
+    bc_rows = bc_rewards[1001]
+    bc_want_coin = sum(cnt for item_id, cnt in bc_rows if item_id == 20007)
+    bc_want_items = [(item_id, cnt) for item_id, cnt in bc_rows
+                     if item_id != 20007]
+    bc_claim_row = bc_claim["rewards"][0] if bc_claim["rewards"] else None
+    bc_claim_items = ([(row["type_id"], row["num"])
+                       for row in bc_claim_row["items"]]
+                      if bc_claim_row else [])
+    failures += not step(
+        "M54 bounty challenge 1001 wins the chapter boss fight, spends one "
+        "attempt and opens 1002; reward claim pays bountyrreward 1001 into bag "
+        "and gold, flips rewarded, and repeats/unpassed claims answer status 3",
+        bc_fight["status"] == 1 and bc_fight["consumed"]
+        and bc_fight["echo1"] == 1001 and bc_fight["echo2"] == 1001
+        and bc_fight["fight"]["win"] == 1
+        and len(bc_fight["fight"]["fighters"]) == 2
+        and bc_fight["now_blood"] == 0 and bc_fight["total_blood"] > 0
+        and bc_info1["tiers"][0] == {
+            "remaining": 11, "bought": 2, "type": 1}
+        and bc_info1["units"][0] == {
+            "chapter_id": 1001, "opened": 1, "passed": 1, "rewarded": 0}
+        and bc_info1["units"][1] == {
+            "chapter_id": 1002, "opened": 1, "passed": 0, "rewarded": 0}
+        and bc_info1["blood"][0] == {
+            "chapter_id": 1001, "now": 0, "total": 1000}
+        and bc_claim_locked == {"status": 3, "rewards": [], "consumed": True}
+        and bc_claim["status"] == 1 and bc_claim["consumed"]
+        and len(bc_claim["rewards"]) == 1
+        and bc_claim_row is not None
+        and bc_claim_row["coin"] == bc_want_coin
+        and bc_claim_row["gold"] == 0
+        and bc_claim_row["reputation"] == 0
+        and bc_claim_items == bc_want_items
+        and all(bc_bag_after.get(item_id, 0)
+                == bc_bag_before.get(item_id, 0) + cnt
+                for item_id, cnt in bc_want_items)
+        and bc_coin_after == bc_coin_before + bc_want_coin
+        and bc_claim2 == {"status": 3, "rewards": [], "consumed": True}
+        and bc_info2["units"][0]["rewarded"] == 1
+        and bc_info2["consumed"],
+        f"fight={bc_fight} info1={bc_info1} locked={bc_claim_locked} "
+        f"claim={bc_claim} row={bc_claim_row} want=({bc_want_coin},"
+        f"{bc_want_items}) bag={[(k, bc_bag_before.get(k), bc_bag_after.get(k)) for k, _ in bc_want_items]} "
+        f"coin={bc_coin_before}->{bc_coin_after} claim2={bc_claim2} "
+        f"info2={bc_info2['units'][0]}")
+    bc.close()
 
     viewer.close()
     client.close()

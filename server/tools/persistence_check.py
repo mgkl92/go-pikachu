@@ -466,6 +466,11 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             doublematch_times_buy, doublematch_roleinfo,
                             doublematch_rankinfo, doublematch_record_list,
                             doublematch_replay,
+                            bounty_self_info, bounty_challenge,
+                            bounty_buy_times, bounty_buy_get_reward,
+                            bounty_get_unlock, bounty_bosses,
+                            bounty_reward_table, BOUNTY_PRICE_COUNT,
+                            CMD_GER_STANDUP, CMD_GER_UNLOAD,
                             alpha_ger_bag_list, alpha_ger_attr,
                             alpha_ger_up_fight, alpha_ger_down_fight,
                             alpha_ger_up_enormous_exp,
@@ -585,7 +590,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 84
+SCHEMA_VERSION = 85
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -21794,6 +21799,274 @@ def main() -> int:
             f"counts={ae137_mig_counts} info={ae137_mig_info} "
             f"lineup={ae137_mig_lineup} recs={ae137_mig_records} "
             f"replay={ae137_mig_replay} uid={ae137_mig_role}/{ae137_role}")
+
+        print("\nPhase 138: 赏金/史诗副本 (0x3BC7/0x3BCA/0x3BCC/0x3BCE/0x3BD3, schema v85)")
+        ae138_acct = "ae138_" + str(args.port)
+        ae138 = login(args.port, ae138_acct)
+        drain_pushes(ae138)
+        ae138_base = role_snapshot(ae138)
+        ae138_role = ae138_base["uid"]
+        ae138_draws = [
+            mail_draw(ae138, mail_grant(
+                ae138, MAIL_BOX, MAIL_TID, "ae138 ger 37010",
+                0, 0, 37010, 1)),
+            mail_draw(ae138, mail_grant(
+                ae138, MAIL_BOX, MAIL_TID, "ae138 coin 1000",
+                20007, 1000)),
+        ]
+        drain_pushes(ae138)
+        ae138_fund = role_snapshot(ae138)
+        ae138_gers = all_ger_records(ae138)
+        ae138_strong = next(
+            r for r in ae138_gers if r["type_id"] == 37010)
+        ae138.call(CMD_GER_UNLOAD, bytes([1]))
+        ae138.call(CMD_GER_STANDUP,
+                   struct.pack(">BQ", 1, ae138_strong["ger_id"]))
+        drain_pushes(ae138)
+        ae138_bosses = bounty_bosses()
+        ae138_reward_rows = bounty_reward_table()
+        ae138_info0 = bounty_self_info(ae138)
+        ae138_unlock0 = bounty_get_unlock(ae138)
+        ae138_buy1 = bounty_buy_times(ae138, 1, 2)
+        ae138_coin_buy = role_snapshot(ae138)["coin"]
+        ae138_fight1 = bounty_challenge(ae138, 1001, 1)
+        ae138_info1 = bounty_self_info(ae138)
+        ae138_bag_before = dict(bag_items(ae138))
+        ae138_claim1 = bounty_buy_get_reward(ae138, 1001, 1)
+        ae138_bag_claim = dict(bag_items(ae138))
+        ae138_coin_claim = role_snapshot(ae138)["coin"]
+        ae138_claim_again = bounty_buy_get_reward(ae138, 1001, 1)
+        ae138_claim_unpassed = bounty_buy_get_reward(ae138, 1002, 1)
+        ae138_wins = [bounty_challenge(ae138, chapter_id, 1)
+                      for chapter_id in range(1002, 1011)]
+        ae138_info_tier = bounty_self_info(ae138)
+        ae138_unlock_tier = bounty_get_unlock(ae138)
+        ae138_pre_snap = role_snapshot(ae138)
+        ae138_pre_bag = dict(bag_items(ae138))
+        ae138.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        ae138_db_state = con.execute(
+            "SELECT cycle_end,unlocked_tier FROM role_bounty_state "
+            "WHERE role_id=?", (ae138_role,)).fetchone()
+        ae138_db_tiers = con.execute(
+            "SELECT tier,remaining,bought FROM role_bounty_tier "
+            "WHERE role_id=? ORDER BY tier", (ae138_role,)).fetchall()
+        ae138_db_units = con.execute(
+            "SELECT chapter_id,opened,passed,rewarded FROM role_bounty_unit "
+            "WHERE role_id=? ORDER BY chapter_id", (ae138_role,)).fetchall()
+        ae138_pre_schema = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        ae138_rows = ae138_reward_rows[1001]
+        ae138_want_coin = sum(
+            count for item_id, count in ae138_rows if item_id == 20007)
+        ae138_want_items = [(item_id, count) for item_id, count in ae138_rows
+                            if item_id != 20007]
+        ae138_claim_row = (ae138_claim1["rewards"][0]
+                           if ae138_claim1["rewards"] else None)
+        ae138_claim_items = ([(row["type_id"], row["num"])
+                              for row in ae138_claim_row["items"]]
+                             if ae138_claim_row else [])
+        ae138_want_units = (
+            [(1001, 1, 1, 1)] +
+            [(chapter_id, 1, 1, 0)
+             for chapter_id in range(1002, 1011)] +
+            [(2001, 1, 0, 0)])
+        failures += not step(
+            "M54 bounty sign-in/buy/challenge 1001 and rewards pay 800000 gold "
+            "+ 80x20035 + 40x20044 from bountyrreward, then nine more wins "
+            "open 1002..1010, unlock tier 2 with 2001 open, and write state "
+            "(cycle deadline, unlocked 2), tiers (1:2/2, 2:10/0, 3:10/0) and "
+            "11 unit rows into the v85 tables before SIGKILL",
+            len(ae138_draws) == 2 and all(d == 1 for d in ae138_draws)
+            and len(ae138_bosses) == 30
+            and [b["tier"] for b in ae138_bosses]
+                == [1] * 10 + [2] * 10 + [3] * 10
+            and ae138_info0["consumed"]
+            and ae138_info0["tiers"] == [
+                {"remaining": 10, "bought": 0, "type": 1},
+                {"remaining": 10, "bought": 0, "type": 2},
+                {"remaining": 10, "bought": 0, "type": 3}]
+            and len(ae138_info0["units"]) == 30
+            and ae138_info0["units"][0] == {
+                "chapter_id": 1001, "opened": 1, "passed": 0, "rewarded": 0}
+            and all(u["opened"] == 0 and u["passed"] == 0
+                    and u["rewarded"] == 0
+                    for u in ae138_info0["units"][1:])
+            and len(ae138_info0["prices"]) == BOUNTY_PRICE_COUNT
+            and ae138_info0["prices"][0] == 10
+            and ae138_info0["prices"][10] == 15
+            and ae138_info0["prices"][99] == 50
+            and ae138_info0["fresh_time"] > 0
+            and all(b["now"] == 1000 and b["total"] == 1000
+                    for b in ae138_info0["blood"])
+            and ae138_unlock0 == 1
+            and ae138_buy1 == {
+                "status": 1, "type": 1, "remaining": 12, "bought": 2,
+                "consumed": True}
+            and ae138_coin_buy == ae138_fund["coin"] - 20
+            and ae138_fight1["status"] == 1 and ae138_fight1["consumed"]
+            and ae138_fight1["fight"]["win"] == 1
+            and ae138_fight1["now_blood"] == 0
+            and ae138_fight1["total_blood"] == 333
+            and ae138_info1["tiers"][0] == {
+                "remaining": 11, "bought": 2, "type": 1}
+            and ae138_info1["units"][0] == {
+                "chapter_id": 1001, "opened": 1, "passed": 1, "rewarded": 0}
+            and ae138_info1["units"][1] == {
+                "chapter_id": 1002, "opened": 1, "passed": 0, "rewarded": 0}
+            and ae138_claim1["status"] == 1 and ae138_claim1["consumed"]
+            and len(ae138_claim1["rewards"]) == 1
+            and ae138_claim_row is not None
+            and ae138_claim_row["coin"] == ae138_want_coin == 800000
+            and ae138_claim_row["gold"] == 0
+            and ae138_claim_row["reputation"] == 0
+            and ae138_claim_items == ae138_want_items
+            and all(ae138_bag_claim.get(item_id, 0)
+                    == ae138_bag_before.get(item_id, 0) + count
+                    for item_id, count in ae138_want_items)
+            and ae138_coin_claim == ae138_coin_buy + ae138_want_coin
+            and ae138_claim_again == {
+                "status": 3, "rewards": [], "consumed": True}
+            and ae138_claim_unpassed == {
+                "status": 3, "rewards": [], "consumed": True}
+            and all(w["status"] == 1 and w["consumed"]
+                    and w["fight"]["win"] == 1 for w in ae138_wins)
+            and ae138_info_tier["tiers"] == [
+                {"remaining": 2, "bought": 2, "type": 1},
+                {"remaining": 10, "bought": 0, "type": 2},
+                {"remaining": 10, "bought": 0, "type": 3}]
+            and all(ae138_info_tier["units"][i]["passed"] == 1
+                    and ae138_info_tier["units"][i]["opened"] == 1
+                    for i in range(10))
+            and ae138_info_tier["units"][0]["rewarded"] == 1
+            and all(ae138_info_tier["units"][i]["rewarded"] == 0
+                    for i in range(1, 10))
+            and ae138_info_tier["units"][10] == {
+                "chapter_id": 2001, "opened": 1, "passed": 0, "rewarded": 0}
+            and all(ae138_info_tier["units"][i]["opened"] == 0
+                    for i in range(11, 30))
+            and ae138_unlock_tier == 2
+            and ae138_db_state is not None
+            and ae138_db_state[0] > 0
+            and ae138_db_state[1] == 2
+            and ae138_db_tiers == [(1, 2, 2), (2, 10, 0), (3, 10, 0)]
+            and ae138_db_units == ae138_want_units
+            and ae138_pre_schema == SCHEMA_VERSION,
+            f"draws={ae138_draws} info0={ae138_info0} unlock0={ae138_unlock0} "
+            f"buy1={ae138_buy1} coin={ae138_fund['coin']}->{ae138_coin_buy} "
+            f"fight1={ae138_fight1} info1={ae138_info1} "
+            f"claim1={ae138_claim1} coin_claim={ae138_coin_claim} "
+            f"again={ae138_claim_again} unpassed={ae138_claim_unpassed} "
+            f"wins={[(w['status'], w['fight'] and w['fight']['win']) for w in ae138_wins]} "
+            f"info_tier={ae138_info_tier} unlock_tier={ae138_unlock_tier} "
+            f"db=({ae138_db_state},{ae138_db_tiers},{ae138_db_units},"
+            f"v{ae138_pre_schema})")
+
+        server.start()
+        ae138_re = login(args.port, ae138_acct)
+        drain_pushes(ae138_re)
+        ae138_re_snap = role_snapshot(ae138_re)
+        ae138_re_info = bounty_self_info(ae138_re)
+        ae138_re_unlock = bounty_get_unlock(ae138_re)
+        ae138_re_claim = bounty_buy_get_reward(ae138_re, 1001, 1)
+        ae138_re_buy = bounty_buy_times(ae138_re, 2, 1)
+        ae138_re_coin = role_snapshot(ae138_re)["coin"]
+        ae138_re_bag = dict(bag_items(ae138_re))
+        ae138_re_info2 = bounty_self_info(ae138_re)
+        ae138_re.close()
+        failures += not step(
+            "M54 SIGKILL reload keeps gold, bag, 2/2 tier-1 attempts, all ten "
+            "passed flags and 2001 opened with unlock 2; the claimed 1001 "
+            "still refuses and buying one tier-2 attempt costs 10 gold",
+            ae138_re_snap["coin"] == ae138_pre_snap["coin"]
+            and all(ae138_re_bag.get(item_id, 0)
+                    == ae138_pre_bag.get(item_id, 0)
+                    for item_id, _ in ae138_want_items)
+            and ae138_re_info["consumed"]
+            and ae138_re_info["tiers"] == ae138_info_tier["tiers"]
+            and ae138_re_info["units"] == ae138_info_tier["units"]
+            and ae138_re_info["prices"] == ae138_info0["prices"]
+            and ae138_re_info["fresh_time"] == ae138_info_tier["fresh_time"]
+            and ae138_re_unlock == 2
+            and ae138_re_claim == {
+                "status": 3, "rewards": [], "consumed": True}
+            and ae138_re_buy == {
+                "status": 1, "type": 2, "remaining": 11, "bought": 1,
+                "consumed": True}
+            and ae138_re_coin == ae138_pre_snap["coin"] - 10
+            and ae138_re_info2["tiers"][1] == {
+                "remaining": 11, "bought": 1, "type": 2}
+            and ae138_re_info2["consumed"],
+            f"coin={ae138_re_snap['coin']}/{ae138_re_coin} "
+            f"info={ae138_re_info} unlock={ae138_re_unlock} "
+            f"claim={ae138_re_claim} buy={ae138_re_buy} "
+            f"info2={ae138_re_info2}")
+
+        # v84 downgrade fixture: drop the three v85 tables and let startup
+        # recreate them. The cycle resets and only 1001 is open again.
+        server.kill()
+        con = sqlite3.connect(args.db)
+        for table in ("role_bounty_unit", "role_bounty_tier",
+                      "role_bounty_state"):
+            con.execute(f"DROP TABLE {table}")
+        con.execute("PRAGMA user_version=84")
+        con.commit()
+        con.close()
+        server.start()
+        ae138_mig = login(args.port, ae138_acct)
+        drain_pushes(ae138_mig)
+        ae138_mig_role = role_snapshot(ae138_mig)["uid"]
+        ae138_mig_coin = role_snapshot(ae138_mig)["coin"]
+        ae138_mig_info = bounty_self_info(ae138_mig)
+        ae138_mig_unlock = bounty_get_unlock(ae138_mig)
+        ae138_mig.close()
+        con = sqlite3.connect(args.db)
+        ae138_mig_tables = sorted(row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE "
+            "'role_bounty%'"))
+        ae138_mig_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        ae138_mig_counts = (
+            con.execute(
+                "SELECT COUNT(*) FROM role_bounty_state WHERE role_id=?",
+                (ae138_role,)).fetchone()[0],
+            con.execute(
+                "SELECT COUNT(*) FROM role_bounty_tier WHERE role_id=?",
+                (ae138_role,)).fetchone()[0],
+            con.execute(
+                "SELECT COUNT(*) FROM role_bounty_unit WHERE role_id=?",
+                (ae138_role,)).fetchone()[0],
+        )
+        con.close()
+        failures += not step(
+            "a v84 database without role_bounty* migrates to schema v85, "
+            "recreates the three tables, resets the cycle (all 10/0, only "
+            "1001 open, unlock 1) and keeps the role/gold/bag",
+            ae138_mig_version == SCHEMA_VERSION
+            and ae138_mig_tables == [
+                "role_bounty_state", "role_bounty_tier",
+                "role_bounty_unit"]
+            and ae138_mig_counts == (1, 3, 1)
+            and ae138_mig_role == ae138_role
+            and ae138_mig_coin == ae138_re_coin
+            and ae138_mig_info["consumed"]
+            and ae138_mig_info["tiers"] == [
+                {"remaining": 10, "bought": 0, "type": 1},
+                {"remaining": 10, "bought": 0, "type": 2},
+                {"remaining": 10, "bought": 0, "type": 3}]
+            and ae138_mig_info["units"][0] == {
+                "chapter_id": 1001, "opened": 1, "passed": 0, "rewarded": 0}
+            and all(u["opened"] == 0 and u["passed"] == 0
+                    and u["rewarded"] == 0
+                    for u in ae138_mig_info["units"][1:])
+            and ae138_mig_info["fresh_time"] > 0
+            and ae138_mig_unlock == 1,
+            f"version={ae138_mig_version} tables={ae138_mig_tables} "
+            f"counts={ae138_mig_counts} info={ae138_mig_info} "
+            f"unlock={ae138_mig_unlock} uid={ae138_mig_role}/{ae138_role} "
+            f"coin={ae138_mig_coin}/{ae138_re_coin}")
 
     finally:
         server.stop()

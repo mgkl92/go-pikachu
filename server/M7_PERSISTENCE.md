@@ -290,6 +290,16 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > 冻结（原 UI `createEntryDialog` 返回 0，缺赛程/赛区/晋级榜/竞猜赔率/邮件奖励配置且
 > 与 `xml/race` 规则矛盾，无本地赛季/报名/竞猜/对阵/发奖状态），无代码/schema 改动、
 > 无新增持久化 phase，仍 **schema v84 / 535 条断言**。
+> M54 A3 切片 21 的 `0x3BC7/0x3BCA/0x3BCC/0x3BCE/0x3BD3` 赏金/史诗副本将 schema
+> 升至 v85，新增幂等 `role_bounty_state(role_id,cycle_end,unlocked_tier)` /
+> `role_bounty_tier(role_id,tier,remaining,bought)` / `role_bounty_unit(role_id,chapter_id,opened,passed,rewarded)`
+> 三表 + v84→v85 迁移，新增 phase 138 三条：新号 self_info 回三层 10/0、100 条
+> 价格阶梯、30 个 boss 血条与 1001 已开启；买 2 次扣 20 金、打 1001 并领奖发
+> 800000 金 + 80×20035 + 40×20044，再连打 1002..1010 解锁第 2 层并开启 2001 后
+> 直查三表（state cycle_end/unlocked=2、tier (1,2,2)/(2,10,0)/(3,10,0)、11 行
+> unit 状态）与 `user_version=85`；SIGKILL 重载保留金币/背包/次数/通关/领奖并
+> 拒绝重复领奖，买 1 次第 2 层扣 10 金；回拨 v84 删三表启动迁移重建空表并重置
+> 周期/解锁/未开启 boss、保留角色与金币；断言共 **538 条**；schema v85。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

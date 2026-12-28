@@ -473,6 +473,30 @@ struct DoubleBattleState {
   std::vector<DoubleBattleRecordState> records;  // newest appended last
 };
 
+// 赏金/史诗副本 (M54 A3 切片 17, PM_BountyManager 0x3BC7..0x3BD4, schema v85).
+// Three difficulty tiers of ten bosses share one 3-day cycle. Each tier carries
+// its remaining/bought attempts; each boss stores the client's three flags
+// (opened/passed/rewarded).
+inline constexpr size_t kBountyTierCount = 3;
+
+struct BountyTierState {
+  uint32_t remaining = 10;
+  uint32_t bought = 0;
+};
+
+struct BountyUnitState {
+  bool opened = false;
+  bool passed = false;
+  bool rewarded = false;
+};
+
+struct BountyState {
+  uint32_t cycle_end = 0;
+  uint8_t unlocked_tier = 1;
+  std::array<BountyTierState, kBountyTierCount> tiers{};
+  std::map<uint16_t, BountyUnitState> units;
+};
+
 // `exp_to_next` is injected by the caller so the curve stays configurable.
 using ExpCurve = uint32_t (*)(uint32_t level);
 
@@ -610,6 +634,10 @@ struct Role {
   // role_double_battle_state/lineup/record.
   DoubleBattleState double_battle;
   bool double_battle_dirty = false;
+  // 赏金/史诗副本 (M54 A3 切片 17, schema v85), persisted in
+  // role_bounty_state/tier/unit.
+  BountyState bounty;
+  bool bounty_dirty = false;
   // 训练师专精 (M46i, schema v57), persisted in role_trainer.
   uint32_t trainer_id = 0;
   uint16_t trainer_special_id = 0;

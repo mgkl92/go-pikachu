@@ -72,7 +72,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 84;
+constexpr int kSchemaVersion = 85;
 
 namespace {
 
@@ -1918,6 +1918,36 @@ bool Repository::Migrate() {
     version = 84;
     if (!SetUserVersion(version)) return false;
   }
+  // v84 -> v85: 赏金/史诗副本 (M54 A3 切片 17, PM_BountyManager
+  // 0x3BC7..0x3BD4). One state row (cycle deadline + unlocked tier), per-tier
+  // attempt counters and per-boss opened/passed/rewarded flags.
+  if (version < 85) {
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_bounty_state("
+              "role_id INTEGER PRIMARY KEY,"
+              "cycle_end INTEGER NOT NULL DEFAULT 0,"
+              "unlocked_tier INTEGER NOT NULL DEFAULT 1)")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_bounty_tier("
+              "role_id INTEGER NOT NULL,"
+              "tier INTEGER NOT NULL,"
+              "remaining INTEGER NOT NULL DEFAULT 0,"
+              "bought INTEGER NOT NULL DEFAULT 0,"
+              "PRIMARY KEY(role_id, tier))")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_bounty_unit("
+              "role_id INTEGER NOT NULL,"
+              "chapter_id INTEGER NOT NULL,"
+              "opened INTEGER NOT NULL DEFAULT 0,"
+              "passed INTEGER NOT NULL DEFAULT 0,"
+              "rewarded INTEGER NOT NULL DEFAULT 0,"
+              "PRIMARY KEY(role_id, chapter_id))")) {
+      return false;
+    }
+    version = 85;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -2047,6 +2077,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
   LoadGerSkins(&role);
   LoadSpecialTraining(&role);
   LoadDoubleBattle(&role);
+  LoadBounty(&role);
   LoadGerCrystals(&role);
   LoadItems(&role);
   LoadItemLevels(&role);
@@ -4529,6 +4560,77 @@ bool Repository::SaveSpecialTraining(const Role& role) {
   return true;
 }
 
+bool Repository::LoadBounty(Role* role) {
+  role->bounty = BountyState{};
+  bool clean = true;
+  {
+    Statement stmt(db_,
+                   "SELECT cycle_end,unlocked_tier FROM role_bounty_state "
+                   "WHERE role_id=?1");
+    stmt.BindInt64(1, role->id);
+    if (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      const sqlite3_int64 cycle_end = sqlite3_column_int64(stmt.stmt, 0);
+      const int tier = sqlite3_column_int(stmt.stmt, 1);
+      if (cycle_end < 0 || cycle_end > 0xFFFFFFFFLL) {
+        clean = false;
+      } else {
+        role->bounty.cycle_end = static_cast<uint32_t>(cycle_end);
+      }
+      if (tier < 1 || tier > static_cast<int>(kBountyTierCount)) {
+        clean = false;
+        role->bounty.unlocked_tier = 1;
+      } else {
+        role->bounty.unlocked_tier = static_cast<uint8_t>(tier);
+      }
+    }
+  }
+  {
+    Statement stmt(db_,
+                   "SELECT tier,remaining,bought FROM role_bounty_tier "
+                   "WHERE role_id=?1 ORDER BY tier");
+    stmt.BindInt64(1, role->id);
+    while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      const int tier = sqlite3_column_int(stmt.stmt, 0);
+      const sqlite3_int64 remaining = sqlite3_column_int64(stmt.stmt, 1);
+      const sqlite3_int64 bought = sqlite3_column_int64(stmt.stmt, 2);
+      if (tier < 1 || tier > static_cast<int>(kBountyTierCount) ||
+          remaining < 0 || remaining > 0xFFFFFFFFLL || bought < 0 ||
+          bought > 0xFFFFFFFFLL) {
+        clean = false;
+        continue;
+      }
+      BountyTierState& state =
+          role->bounty.tiers[static_cast<size_t>(tier - 1)];
+      state.remaining = static_cast<uint32_t>(remaining);
+      state.bought = static_cast<uint32_t>(bought);
+    }
+  }
+  {
+    Statement stmt(db_,
+                   "SELECT chapter_id,opened,passed,rewarded FROM "
+                   "role_bounty_unit WHERE role_id=?1 ORDER BY chapter_id");
+    stmt.BindInt64(1, role->id);
+    while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      const int chapter_id = sqlite3_column_int(stmt.stmt, 0);
+      if (chapter_id <= 0 || chapter_id > 0xFFFF) {
+        clean = false;
+        continue;
+      }
+      BountyUnitState unit;
+      unit.opened = sqlite3_column_int(stmt.stmt, 1) != 0;
+      unit.passed = sqlite3_column_int(stmt.stmt, 2) != 0;
+      unit.rewarded = sqlite3_column_int(stmt.stmt, 3) != 0;
+      if (!role->bounty.units
+               .emplace(static_cast<uint16_t>(chapter_id), unit)
+               .second) {
+        clean = false;
+      }
+    }
+  }
+  role->bounty_dirty = !clean;
+  return true;
+}
+
 bool Repository::LoadDoubleBattle(Role* role) {
   role->double_battle = DoubleBattleState{};
   bool clean = true;
@@ -4627,6 +4729,66 @@ bool Repository::LoadDoubleBattle(Role* role) {
     }
   }
   role->double_battle_dirty = !clean;
+  return true;
+}
+
+bool Repository::SaveBounty(const Role& role) {
+  if (!role.bounty_dirty) return true;
+  for (const char* sql :
+       {"DELETE FROM role_bounty_state WHERE role_id=?1",
+        "DELETE FROM role_bounty_tier WHERE role_id=?1",
+        "DELETE FROM role_bounty_unit WHERE role_id=?1"}) {
+    Statement del(db_, sql);
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] clear bounty failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  {
+    Statement stmt(db_,
+                   "INSERT INTO role_bounty_state(role_id,cycle_end,"
+                   "unlocked_tier) VALUES(?1,?2,?3)");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, static_cast<int64_t>(role.bounty.cycle_end));
+    stmt.BindInt64(3, static_cast<int64_t>(role.bounty.unlocked_tier));
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] insert bounty state failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  for (size_t i = 0; i < role.bounty.tiers.size(); ++i) {
+    const BountyTierState& tier = role.bounty.tiers[i];
+    Statement stmt(db_,
+                   "INSERT INTO role_bounty_tier(role_id,tier,remaining,"
+                   "bought) VALUES(?1,?2,?3,?4)");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, static_cast<int64_t>(i + 1));
+    stmt.BindInt64(3, static_cast<int64_t>(tier.remaining));
+    stmt.BindInt64(4, static_cast<int64_t>(tier.bought));
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] insert bounty tier failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  for (const auto& [chapter_id, unit] : role.bounty.units) {
+    Statement stmt(db_,
+                   "INSERT INTO role_bounty_unit(role_id,chapter_id,opened,"
+                   "passed,rewarded) VALUES(?1,?2,?3,?4,?5)");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, static_cast<int64_t>(chapter_id));
+    stmt.BindInt64(3, unit.opened ? 1 : 0);
+    stmt.BindInt64(4, unit.passed ? 1 : 0);
+    stmt.BindInt64(5, unit.rewarded ? 1 : 0);
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] insert bounty unit failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
   return true;
 }
 
@@ -5035,6 +5197,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   const bool ger_skins_ok = SaveGerSkins(role);
   const bool special_training_ok = SaveSpecialTraining(role);
   const bool double_battle_ok = SaveDoubleBattle(role);
+  const bool bounty_ok = SaveBounty(role);
   const bool equips_ok = SaveEquips(role);
   const bool item_levels_ok = SaveItemLevels(role);
   const bool item_enchants_ok = SaveItemEnchants(role);
@@ -5080,7 +5243,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
       !medal_states_ok || !medal_tasks_ok || !talents_ok || !trainer_ok ||
       !trainer_prof_ok || !brood_ok || !balance_trainer_ok || !pet_raise_ok ||
       !team_tags_ok || !ger_skins_ok || !special_training_ok ||
-      !double_battle_ok || !equips_ok || !item_levels_ok ||
+      !double_battle_ok || !bounty_ok || !equips_ok || !item_levels_ok ||
       !item_enchants_ok ||
       !item_up_stars_ok || !item_ranks_ok || !item_legends_ok ||
       !item_exps_ok || !item_rank_over_tims_ok || !item_z_attrs_ok ||
@@ -5156,6 +5319,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   role.special_training_dirty = false;
   role.special_training_buffs_dirty = false;
   role.double_battle_dirty = false;
+  role.bounty_dirty = false;
   return true;
 }
 

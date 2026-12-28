@@ -300,6 +300,13 @@ inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
     case 0x343C: return 0x343D;  // cs_family_worship_fight -> sc_family_worship_fight
     case 0x343E: return 0x343F;  // cs_family_worship_info -> sc_family_worship_info
     case 0x3443: return 0x3444;  // cs_family_worship_limit -> sc_family_worship_limit
+    // 赏金/史诗副本 (PM_BountyManager): all five pairs keep request+1; listed
+    // explicitly so the manager's fixed response ids stay in lockstep.
+    case 0x3BC7: return 0x3BC8;  // cs_bounty_self_info -> sc_bounty_self_info
+    case 0x3BCA: return 0x3BCB;  // cs_bounty_changllenge -> sc_bounty_changllenge
+    case 0x3BCC: return 0x3BCD;  // cs_bounty_buy_times -> sc_bounty_buy_times
+    case 0x3BCE: return 0x3BCF;  // cs_bounty_buy_get_reward -> sc_bounty_buy_get_reward
+    case 0x3BD3: return 0x3BD4;  // cs_bounty_get_unlock -> sc_bounty_get_unlock
     default: break;
   }
   return static_cast<uint16_t>(request_cmd + 1);

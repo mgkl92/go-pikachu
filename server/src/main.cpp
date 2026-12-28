@@ -642,6 +642,16 @@ int SelfTest() {
          "cs_doublematch_record_list reply is 0x52E8");
   expect(pkq::ResponseCommandFor(0x52E9) == 0x52EA,
          "cs_doublematch_replay reply is 0x52EA");
+  expect(pkq::ResponseCommandFor(0x3BC7) == 0x3BC8,
+         "cs_bounty_self_info reply is 0x3BC8");
+  expect(pkq::ResponseCommandFor(0x3BCA) == 0x3BCB,
+         "cs_bounty_changllenge reply is 0x3BCB");
+  expect(pkq::ResponseCommandFor(0x3BCC) == 0x3BCD,
+         "cs_bounty_buy_times reply is 0x3BCD");
+  expect(pkq::ResponseCommandFor(0x3BCE) == 0x3BCF,
+         "cs_bounty_buy_get_reward reply is 0x3BCF");
+  expect(pkq::ResponseCommandFor(0x3BD3) == 0x3BD4,
+         "cs_bounty_get_unlock reply is 0x3BD4");
   expect(pkq::ResponseCommandFor(0x5B69) == 0x5B6B, "cs_rate_info reply is 0x5B6B");
   expect(pkq::ResponseCommandFor(0x5B6C) == 0x5B6F, "cs_rate_class reply is 0x5B6F");
   expect(pkq::ResponseCommandFor(0x5B70) == 0x5B71, "cs_rate_search reply is 0x5B71");

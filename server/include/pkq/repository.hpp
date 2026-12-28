@@ -212,6 +212,7 @@ class Repository {
   bool SaveGerSkins(const Role& role);        // rewrites role_ger_skin (v82)
   bool SaveSpecialTraining(const Role& role);  // rewrites role_special_training* (v83)
   bool SaveDoubleBattle(const Role& role);    // rewrites role_double_battle* (v84)
+  bool SaveBounty(const Role& role);          // rewrites role_bounty* (v85)
   // 装备槽 (schema v52): rewrites item_equip when equips_dirty is set and
   // prunes rows whose item/ger vanished.
   bool SaveEquips(Role& role);
@@ -321,6 +322,7 @@ class Repository {
   bool LoadGerSkins(Role* role);
   bool LoadSpecialTraining(Role* role);
   bool LoadDoubleBattle(Role* role);
+  bool LoadBounty(Role* role);
   bool LoadEquips(Role* role);
   bool LoadItemLevels(Role* role);
   bool LoadItemEnchants(Role* role);

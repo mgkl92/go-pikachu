@@ -1405,6 +1405,64 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   登记延期。无代码/schema 改动（仍 v84），`vertical_slice` 572 /
   `persistence_check` 535 / `stub_report --no-log` 402/854 不变。
 
+## 4.24 赏金/史诗副本（M54 A3 切片 21）
+
+- 落地 5 条真实协议（`PM_BountyManager`，5 stubs / 16 callers；入口
+  `xml/functions` + `courtmoudle` type 837“史诗副本”30 级，同组 714/811/812
+  分别映射 type 1/3/2）：
+  - `0x3BC7 cs_bounty_self_info → 0x3BC8`（无参）：回 `u16 3` + 三层
+    `{u8 remaining,u8 bought,u8 type}`、`u16 30` + 每 boss
+    `{u16 chapterID,u8 opened,u8 passed,u8 rewarded}`、`u16 100` + 100 条
+    `u16` 购买价格阶梯、`u32 fresh_time`、`u16 30` + 每 boss
+    `{u16 chapterID,u64 nowBlood,u64 totalBlood}`。
+  - `0x3BCA cs_bounty_changllenge → 0x3BCB`（请求按客户端
+    `cs_bounty_changllenge.c` 读 `{u16 chapterID,u8 type}`，`protocol.yaml`
+    只记了 `short`）：校验 boss/层/解锁/已开启/未通关/次数后，以章节 boss
+    副本（`boss_dungeon_id`，缺省取章节最后一个副本）复用标准战斗管线
+    （`MakePlayerActor`/`MakeEnemy`/`MakePlayerTeam`/`MakeEnemyTeam` +
+    `ResolveTeamBattle`/`ResolveBattle` + `WriteTeamStructDatas`/
+    `WriteStructDatas` + `InsertBattle`）；成功扣 1 次、标记 passed、按同层
+    文件顺序开启下一 boss，通关第 10 个时解锁下一层并开启其首个 boss；
+    回 `{u8 status,u16 chapterID,structDatas,u16 chapterID,u64 nowBlood,
+    u64 totalBlood}`。
+  - `0x3BCC cs_bounty_buy_times → 0x3BCD`（请求 `{u8 type,u8 count}`）：
+    按 `BountyPriceForIndex(bought+i)` 累计扣金币，上限 `kBountyPriceCount=100`
+    且每层购买数不可越界，推 `PushCurrency`；回
+    `{u8 status,u8 type,u32 remaining,u32 bought}`。
+  - `0x3BCE cs_bounty_buy_get_reward → 0x3BCF`（请求按客户端读
+    `{u16 rewardID,u8 type}`）：匹配 boss 的 `reward_id`/`id`，要求 passed
+    且未 rewarded；`GrantRewards` 发放 `bountyrreward` 行（如 1001 =
+    coin 800000 + 80×20035 + 40×20044），推 `PushItems`/`PushCurrency`；
+    回 `{u8 status,u16 1,PM_RewardInfo}`（`protocol.yaml` 只描述了前两字段）。
+  - `0x3BD3 cs_bounty_get_unlock → 0x3BD4`（无参）：回 `{u8 unlockedTier}`。
+- 配表：`Catalog` 扫描 `xml/bounty/bounty_dungeon` 的三层 30 个
+  `<boss id boss_name boss_ico1 description rewardid normal open empty/>`
+  （`tier = dun_id`、`order` 为层内 0 基序号、`next_id` 按文件顺序串联）与
+  `xml/bounty/bountyrreward` 的 30 组 `rewardid` 奖励行（全部
+  `rewardtype=1`）；boss `id`/`rewardid` 同时作为章节 `chapterID` 与
+  `rewardID`，章节及 boss 副本复用现有 `xml/chapter` 解析结果。
+- 状态与持久化：新增 `Role::bounty`（`cycle_end`、`unlocked_tier=1`、
+  3 层 `{remaining=10,bought=0}`、`map<chapter_id,{opened,passed,rewarded}>`）
+  与 `bounty_dirty`；schema **v85** 新增 `role_bounty_state`、
+  `role_bounty_tier`、`role_bounty_unit` 三表与 v84→v85 幂等迁移；
+  `LoadBounty`/`SaveBounty` 接入角色加载与保存事务，所有写操作先做整份
+  `Role` 快照回滚，再同事务 `SaveRole`。
+- 两处无本地配表数值按最小闭环常量固定并在 `world.hpp` 注释登记：
+  周期 `kBountyCycleSeconds=3*24*3600`（首次请求从 `now` 起算，过期后重置
+  三层与 boss 并只开启各已解锁层首个 boss）；100 级购买价格阶梯
+  `BountyPriceForIndex(i)=min(50,10+(i/10)*5)`；boss 血量展示
+  `kBountyBossHp=1000`，通关后 `nowBlood=0` 否则 `1000`（与 type 837 规则
+  “不会保留关卡血量”一致）；`xml/allbuy` 无 bounty 行，无法从本地配表读取
+  价格。
+- 验证：`frame.hpp` 显式登记 5 组 cmd→resp，`main.cpp` self-test 覆盖；
+  `vertical_slice.py` 新增 3 条（信息/购买/通关/领奖/解锁与推送形状），
+  `persistence_check.py` 新增 Phase 138 三条（直查三表、SIGKILL 后保留、
+  回拨 v84 删三表迁移重建并保留角色）；全量 `vertical_slice` **575 PASS**、
+  `persistence_check` **538 PASS**、`stub_report --no-log` **407 implemented /
+  849 stubs**（-5 桩）、schema v85。
+- 注意：本项与既有“悬赏任务”大厅逻辑（`onBountryStart` / `home
+  bounty_info` / `post_bounty` / `0x4eec`）是两套不同系统，勿混淆。
+
 ---
 
 ## 5. 缺口（下一刀）

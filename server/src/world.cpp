@@ -2303,6 +2303,13 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
       OnDoubleMatchRecordList(session, in, out);
       break;
     case kCmdDoubleMatchReplay: OnDoubleMatchReplay(session, in, out); break;
+    case kCmdBountySelfInfo: OnBountySelfInfo(session, in, out); break;
+    case kCmdBountyChallenge: OnBountyChallenge(session, in, out); break;
+    case kCmdBountyBuyTimes: OnBountyBuyTimes(session, in, out); break;
+    case kCmdBountyBuyGetReward:
+      OnBountyBuyGetReward(session, in, out);
+      break;
+    case kCmdBountyGetUnlock: OnBountyGetUnlock(session, in, out); break;
     case kCmdGerDetail: OnGerDetail(session, in, out); break;
     case kCmdAlphaGerBagList: OnAlphaGerBagList(session, in, out); break;
     case kCmdAlphaGerAttr: OnAlphaGerAttr(session, in, out); break;
@@ -9222,6 +9229,358 @@ void World::OnDoubleMatchReplay(SessionState* session, SerBuffer* in,
               static_cast<long long>(role->id),
               static_cast<unsigned long long>(record_id),
               found->fight_blob.size());
+}
+
+bool World::EnsureBountyCycle(Role* role, int64_t now) {
+  if (role == nullptr || catalog_ == nullptr) return false;
+  BountyState& state = role->bounty;
+  if (state.unlocked_tier < 1 ||
+      state.unlocked_tier > static_cast<uint8_t>(kBountyTierCount)) {
+    state.unlocked_tier = 1;
+    role->bounty_dirty = true;
+  }
+  if (state.cycle_end != 0 &&
+      now < static_cast<int64_t>(state.cycle_end)) {
+    return false;
+  }
+  state.cycle_end = static_cast<uint32_t>(now + kBountyCycleSeconds);
+  for (BountyTierState& tier : state.tiers) {
+    tier.remaining = kBountyFreeTimes;
+    tier.bought = 0;
+  }
+  state.units.clear();
+  for (const BountyBossProto& boss : catalog_->bounty_bosses()) {
+    if (boss.order == 0 && boss.tier >= 1 &&
+        boss.tier <= state.unlocked_tier) {
+      BountyUnitState unit;
+      unit.opened = true;
+      state.units[boss.id] = unit;
+    }
+  }
+  role->bounty_dirty = true;
+  return true;
+}
+
+void World::OnBountySelfInfo(SessionState* session, SerBuffer* in,
+                             SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr || catalog_ == nullptr) return;
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const BountyState before = role->bounty;
+  if (EnsureBountyCycle(role, now) && repository_ != nullptr &&
+      !repository_->SaveRole(*role)) {
+    role->bounty = before;
+    role->bounty_dirty = true;
+  }
+  const BountyState& state = role->bounty;
+  out->WriteU16(static_cast<uint16_t>(kBountyTierCount));
+  for (size_t i = 0; i < state.tiers.size(); ++i) {
+    const BountyTierState& tier = state.tiers[i];
+    out->WriteU8(static_cast<uint8_t>(std::min<uint32_t>(255, tier.remaining)));
+    out->WriteU8(static_cast<uint8_t>(std::min<uint32_t>(255, tier.bought)));
+    out->WriteU8(static_cast<uint8_t>(i + 1));
+  }
+  const std::vector<BountyBossProto>& bosses = catalog_->bounty_bosses();
+  out->WriteU16(static_cast<uint16_t>(bosses.size()));
+  for (const BountyBossProto& boss : bosses) {
+    const auto it = state.units.find(boss.id);
+    const BountyUnitState unit =
+        it == state.units.end() ? BountyUnitState{} : it->second;
+    out->WriteU16(boss.id);
+    out->WriteU8(unit.opened ? 1 : 0);
+    out->WriteU8(unit.passed ? 1 : 0);
+    out->WriteU8(unit.rewarded ? 1 : 0);
+  }
+  out->WriteU16(static_cast<uint16_t>(kBountyPriceCount));
+  for (uint32_t i = 0; i < kBountyPriceCount; ++i) {
+    out->WriteU16(static_cast<uint16_t>(BountyPriceForIndex(i)));
+  }
+  out->WriteU32(state.cycle_end);
+  out->WriteU16(static_cast<uint16_t>(bosses.size()));
+  for (const BountyBossProto& boss : bosses) {
+    const auto it = state.units.find(boss.id);
+    const bool passed = it != state.units.end() && it->second.passed;
+    out->WriteU16(boss.id);
+    out->WriteU64(passed ? 0 : kBountyBossHp);
+    out->WriteU64(kBountyBossHp);
+  }
+}
+
+void World::OnBountyChallenge(SessionState* session, SerBuffer* in,
+                              SerBuffer* out) {
+  uint16_t chapter_id = 0;
+  uint8_t type = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || catalog_ == nullptr || repository_ == nullptr ||
+      !in->ReadU16(&chapter_id) || !in->ReadU8(&type)) {
+    out->WriteU8(kBountyStatusInvalid);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const BountyState before_cycle = role->bounty;
+  if (EnsureBountyCycle(role, now) && !repository_->SaveRole(*role)) {
+    role->bounty = before_cycle;
+    role->bounty_dirty = true;
+    out->WriteU8(kBountyStatusSaveFailed);
+    return;
+  }
+  const BountyBossProto* boss = catalog_->FindBountyBoss(chapter_id);
+  if (boss == nullptr || type < 1 ||
+      type > static_cast<uint8_t>(kBountyTierCount) || boss->tier != type ||
+      type > role->bounty.unlocked_tier) {
+    out->WriteU8(kBountyStatusLocked);
+    return;
+  }
+  const auto unit_it = role->bounty.units.find(chapter_id);
+  if (unit_it == role->bounty.units.end() || !unit_it->second.opened ||
+      unit_it->second.passed) {
+    out->WriteU8(kBountyStatusLocked);
+    return;
+  }
+  BountyTierState& tier_state =
+      role->bounty.tiers[static_cast<size_t>(type - 1)];
+  if (tier_state.remaining == 0) {
+    out->WriteU8(kBountyStatusNoTimes);
+    return;
+  }
+  const StageProto* chapter = catalog_->FindStage(chapter_id);
+  const DungeonProto* dungeon = nullptr;
+  if (chapter != nullptr) {
+    if (chapter->boss_dungeon_id != 0) {
+      dungeon = catalog_->FindDungeon(chapter->boss_dungeon_id);
+    }
+    if (dungeon == nullptr) {
+      const std::vector<uint32_t>& ids =
+          catalog_->DungeonsOfChapter(chapter_id);
+      if (!ids.empty()) dungeon = catalog_->FindDungeon(ids.back());
+    }
+  }
+  const Ger* fielded = FirstFieldedGer(*role);
+  const GerProto* proto =
+      fielded == nullptr ? nullptr : catalog_->FindAnyGer(fielded->type_id);
+  if (dungeon == nullptr || fielded == nullptr || proto == nullptr) {
+    out->WriteU8(kBountyStatusLocked);
+    return;
+  }
+  const BattleActor player = MakePlayerActor(
+      *catalog_, *role, *proto, fielded->level, fielded->intelligence_lv);
+  const BattleActor enemy =
+      MakeEnemy(*catalog_, dungeon->enemy_type_id, dungeon->enemy_level);
+  const uint64_t seed = (static_cast<uint64_t>(role->id) << 32) ^
+                        (++next_ger_id_);
+  const BattleTeam player_team = MakePlayerTeam(*catalog_, *role);
+  const BattleTeam enemy_team = MakeEnemyTeam(enemy);
+  const bool team_battle = UseTeamBattle(player_team, enemy_team);
+  BattleResult result;
+  if (team_battle) {
+    result = ResolveTeamBattle(player_team, enemy_team, seed, 0, 0,
+                               &skill_catalog_);
+  } else {
+    result = ResolveBattle(player, enemy, seed, 0, 0);
+  }
+  const bool win = result.win;
+
+  Role old_role = *role;
+  tier_state.remaining -= 1;
+  if (win) {
+    BountyUnitState& unit = role->bounty.units[chapter_id];
+    unit.opened = true;
+    unit.passed = true;
+    unit.rewarded = false;
+    if (boss->next_id != 0) {
+      role->bounty.units[boss->next_id].opened = true;
+    } else if (type == role->bounty.unlocked_tier &&
+               type < static_cast<uint8_t>(kBountyTierCount)) {
+      role->bounty.unlocked_tier = static_cast<uint8_t>(type + 1);
+      for (const BountyBossProto& next_boss : catalog_->bounty_bosses()) {
+        if (next_boss.tier == role->bounty.unlocked_tier &&
+            next_boss.order == 0) {
+          role->bounty.units[next_boss.id].opened = true;
+        }
+      }
+    }
+  }
+  role->bounty_dirty = true;
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    role->bounty_dirty = true;
+    out->WriteU8(kBountyStatusSaveFailed);
+    return;
+  }
+  repository_->InsertBattle(role->id, dungeon->id, seed, win);
+
+  const uint64_t total_hp = std::max<uint64_t>(1, enemy.max_hp);
+  out->WriteU8(kBountyStatusOk);
+  out->WriteU16(chapter_id);
+  if (team_battle) {
+    WriteTeamStructDatas(out, player_team, enemy_team, result);
+  } else {
+    uint64_t damage_dealt = 0;
+    for (const BattleLogEntry& entry : result.log) {
+      if (entry.actor == 0 && entry.damage > 0) damage_dealt += entry.damage;
+    }
+    damage_dealt = std::min<uint64_t>(damage_dealt, enemy.max_hp);
+    if (damage_dealt == 0) damage_dealt = 1;
+    WriteStructDatas(out, player, enemy, result, damage_dealt, enemy.max_hp,
+                     win);
+  }
+  out->WriteU16(chapter_id);
+  out->WriteU64(win ? 0 : total_hp);
+  out->WriteU64(total_hp);
+  std::printf("[world] bounty challenge role=%lld chapter=%u type=%u win=%d "
+              "seed=%llu\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned>(chapter_id),
+              static_cast<unsigned>(type), win ? 1 : 0,
+              static_cast<unsigned long long>(seed));
+}
+
+void World::OnBountyBuyTimes(SessionState* session, SerBuffer* in,
+                             SerBuffer* out) {
+  uint8_t type = 0;
+  uint8_t count = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || catalog_ == nullptr || repository_ == nullptr ||
+      !in->ReadU8(&type) || !in->ReadU8(&count) || type < 1 ||
+      type > static_cast<uint8_t>(kBountyTierCount) || count == 0) {
+    out->WriteU8(kBountyStatusInvalid);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const BountyState before_cycle = role->bounty;
+  if (EnsureBountyCycle(role, now) && !repository_->SaveRole(*role)) {
+    role->bounty = before_cycle;
+    role->bounty_dirty = true;
+    out->WriteU8(kBountyStatusSaveFailed);
+    return;
+  }
+  BountyTierState& tier_state =
+      role->bounty.tiers[static_cast<size_t>(type - 1)];
+  if (tier_state.bought >= kBountyPriceCount ||
+      static_cast<uint32_t>(count) >
+          kBountyPriceCount - tier_state.bought) {
+    out->WriteU8(kBountyStatusLocked);
+    return;
+  }
+  uint32_t cost = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    cost += BountyPriceForIndex(tier_state.bought + i);
+  }
+  if (role->gold < static_cast<int64_t>(cost)) {
+    out->WriteU8(kBountyStatusNoTimes);
+    return;
+  }
+  Role old_role = *role;
+  role->gold -= static_cast<int64_t>(cost);
+  tier_state.remaining += count;
+  tier_state.bought += count;
+  role->bounty_dirty = true;
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    role->bounty_dirty = true;
+    out->WriteU8(kBountyStatusSaveFailed);
+    return;
+  }
+  PushCurrency(session, /*pre_push=*/true);
+  out->WriteU8(kBountyStatusOk);
+  out->WriteU8(type);
+  out->WriteU32(tier_state.remaining);
+  out->WriteU32(tier_state.bought);
+  std::printf("[world] bounty buy_times role=%lld type=%u count=%u cost=%u "
+              "remaining=%u bought=%u\n",
+              static_cast<long long>(role->id), static_cast<unsigned>(type),
+              static_cast<unsigned>(count), cost, tier_state.remaining,
+              tier_state.bought);
+}
+
+void World::OnBountyBuyGetReward(SessionState* session, SerBuffer* in,
+                                 SerBuffer* out) {
+  uint16_t reward_id = 0;
+  uint8_t type = 0;
+  Role* role = RoleOf(session);
+  if (role == nullptr || catalog_ == nullptr || repository_ == nullptr ||
+      !in->ReadU16(&reward_id) || !in->ReadU8(&type)) {
+    out->WriteU8(kBountyStatusInvalid);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const BountyState before_cycle = role->bounty;
+  if (EnsureBountyCycle(role, now) && !repository_->SaveRole(*role)) {
+    role->bounty = before_cycle;
+    role->bounty_dirty = true;
+    out->WriteU8(kBountyStatusSaveFailed);
+    return;
+  }
+  const BountyBossProto* boss =
+      catalog_->FindBountyBossByReward(reward_id);
+  if (boss == nullptr || boss->id != reward_id || type < 1 ||
+      type > static_cast<uint8_t>(kBountyTierCount) || boss->tier != type ||
+      type > role->bounty.unlocked_tier) {
+    out->WriteU8(kBountyStatusLocked);
+    return;
+  }
+  const auto unit_it = role->bounty.units.find(boss->id);
+  if (unit_it == role->bounty.units.end() || !unit_it->second.passed ||
+      unit_it->second.rewarded) {
+    out->WriteU8(kBountyStatusLocked);
+    return;
+  }
+  const BountyRewardProto* reward =
+      catalog_->FindBountyReward(boss->reward_id);
+  if (reward == nullptr || reward->entries.empty()) {
+    out->WriteU8(kBountyStatusLocked);
+    return;
+  }
+  Role old_role = *role;
+  const GrantedRewards granted = GrantRewards(role, reward->entries);
+  role->bounty.units[boss->id].rewarded = true;
+  role->bounty_dirty = true;
+  std::vector<std::pair<uint32_t, uint32_t>> items;
+  for (const RewardEntry* entry : granted.items) {
+    items.emplace_back(entry->value, entry->count);
+  }
+  if (!repository_->SaveRole(*role)) {
+    *role = old_role;
+    role->bounty_dirty = true;
+    out->WriteU8(kBountyStatusSaveFailed);
+    return;
+  }
+  PushItems(session, granted.items, granted.new_items, /*pre_push=*/true);
+  if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0 ||
+      granted.medal != 0) {
+    PushCurrency(session, /*pre_push=*/true);
+  }
+  out->WriteU8(kBountyStatusOk);
+  out->WriteU16(1);
+  WriteRewardInfo(out, granted.coin, 0, 0, granted.gold, granted.badge, items);
+  std::printf("[world] bounty reward role=%lld chapter=%u reward=%u "
+              "coin=%u items=%zu\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned>(boss->id),
+              static_cast<unsigned>(reward_id), granted.coin, items.size());
+}
+
+void World::OnBountyGetUnlock(SessionState* session, SerBuffer* in,
+                              SerBuffer* out) {
+  (void)in;
+  Role* role = RoleOf(session);
+  if (role == nullptr || catalog_ == nullptr) {
+    out->WriteU8(1);
+    return;
+  }
+  const int64_t now = static_cast<int64_t>(std::time(nullptr));
+  const BountyState before = role->bounty;
+  if (EnsureBountyCycle(role, now) && repository_ != nullptr &&
+      !repository_->SaveRole(*role)) {
+    role->bounty = before;
+    role->bounty_dirty = true;
+  }
+  uint8_t unlocked = role->bounty.unlocked_tier;
+  if (unlocked < 1 || unlocked > static_cast<uint8_t>(kBountyTierCount)) {
+    unlocked = 1;
+  }
+  out->WriteU8(unlocked);
 }
 
 void World::OnGerSavedTag(SessionState* session, SerBuffer* in,
