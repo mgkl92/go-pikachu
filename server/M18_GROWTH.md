@@ -1340,6 +1340,71 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 `vertical_slice` 572 / `persistence_check` 535 / `stub_report --no-log`
 402/854 不变。
 
+## 4.23 王者争霸（华丽大赛）余量冻结（M54 A3 切片 20）
+
+- 入口与既有状态：`PM_LayerKingRaceInterface::getFunctionType()` 返回 `0xd0`
+  （208），对应 `xml/functions` 与 `xml/courtmoudle` 的 208“华丽大赛”
+  `level=45`；但客户端 `PM_LayerKingRaceInterface::createEntryDialog @0x1764778`
+  恒返回 0，主城赛场菜单无入口（M36 已记录）。M36 已落地 4 组协议/持久化断言：
+  `0x3481 cs_race2_info → 0x3482`（空赛季 11 字节）、`0x3485 cs_race2_openclose
+  → 0x3486`、`0x348b cs_race2_knockout_fighter → 0x348c`（20 行演示淘汰赛
+  对阵）、`0x3496 cs_race2_get_fight_rec → 0x3497`（空应答）。
+- 本次余量 7 条全部仍是 generated stub：`0x3483 cs_race2_sign(u8) → 0x3484`、
+  `0x3487 cs_race2_arena_fighter → 0x3488`、`0x3489 cs_race2_fight(u32,u8) →
+  0x348a`、`0x348d cs_race2_get_gamble → 0x348e`、`0x348f
+  cs_race2_do_gamble(u32,u32,u32) → 0x3490`、`0x3491 cs_race2_final_info →
+  0x3492`、`0x3498 cs_race2_cancel_sign → 0x3499`（`protocol.md` 漏 0x3499 行，
+  `protocol.yaml` 记 `ReadUINT8`）。
+- 客户端入口/线序取证：
+  - `sign` 仅由 `PM_LayerKingRaceSignUp::onCommitClick` 在选中赛区（4 个赛区之一）
+    后发出；`sc_race2_sign` 读 `u8 status`（1 提示并重发 `cs_race2_info`，2/3
+    提示）。`cancel_sign` 仅由 `onCancelClick` 确认框发出，确认框用
+    `PM_LayerKingRaceInterface::getNowPriceForCancelSign` 读字段 `+0xb0`；
+    `sc_race2_cancel_sign` 读 `u8 status`（1 提示并重发 info，2/3/4 仅提示）。
+    注意：`sc_race2_info 0x3482` 尾部 u32 读入 `+0xb0`，实为**取消报名价格**，
+    不是 lastReplayID；lastReplayID 是 `+0xb4`，仅由 `cs_race2_get_fight_rec`
+    客户端本地写入。空赛季下两者均为 0，M36 既有 11 字节断言不受影响。
+  - `0x3487` 空请求，`sc_race2_arena_fighter` 读 `u16 count +
+    count×arena_fighter`；`arena_fighter::read` 为 `u32 roleID,string name,
+    u8,u8,u32,u128,u8,u32,u32,u16,u32`。`cs_race2_arena_fighter` 被
+    `PM_LayerCourtMain/TK_SceneMain/PM_LayerWorld/TK_LayerEventEmperor/
+    TK_Layerkingrule/PM_LayerKingRaceKnockOut(New)` 的服务器消息回调以及
+    `PM_LayerKingRaceInterface::onLoadingScene` 多处在阶段切换/挑战后重发，用于
+    刷新 0x3488 的 `this+0x48` 选手列表。
+  - `0x3489 cs_race2_fight(roleID, u8 flag)` 由 `PM_NodeKingRaceKnockOut/
+    RoleInfo::onChallengeClick` 发出；`sc_race2_fight 0x348a` 由淘汰赛面板
+    `onServerMsgRecv` 解析为 `u8 status`，`status==1` 时再读
+    `u8 myDice, u8 enemyDice, u16 count`，`count!=0` 时读
+    `TK_NetStructFight::sc_fight_request`，把 fight_type 设为 0x15、按
+    `arena_fighter::setdice` 写入骰子并打开 `PM_KingRaceBattle::scene`，随后重发
+    `cs_race2_arena_fighter`；status 2..7 只弹提示。
+  - `0x348d` 空请求；`sc_race2_get_gamble` 读 `u16 count +
+    count×gamble_info{u32,u32,u32,u32,u8}`，随后固定读 8 组 `{u32,u32}`
+    （中间还读一个 u16 但未使用）。`0x348f` 请求 `{u32 param1, u32 targetRoleID,
+    u32 amount}`（`PM_NodeKingRaceGamble::onCommitClick` 取节点字段 + 目标选手
+    roleID），应答 `sc_race2_do_gamble` 仅 `u8 status`（1..7 全部只弹提示）。
+  - `0x3491` 空请求，`sc_race2_final_info` 读 `u16 count +
+    count×arena_fighter`，第一个 fighter 的 roleID 被写入 `kingID` (`+0xe8`)；
+    `PM_LayerKingRaceFinalResult::init` 打开 `gui_kingrace_winner.ccbi` 后请求。
+- 配表与规则缺口：可用资料只有 `xml/race` 帮助文案与 `xml/function_rule`
+  functionType=208 文案，且互相矛盾：`xml/race` 写 33 级、6 阶段（报名/淘汰/
+  小组/八强/半决赛/决赛）、小组 3 轮、八强后五局三胜、决赛与季军同日、押注
+  18:00 截止；`function_rule` 208 写 45 级、7 阶段（增加主城赛场/荣耀殿堂）、
+  小组 12:00-18:00 4 组×4 人共 6 轮取前 2、单场押注上限 100W/200W/400W/800W、
+  押中返 2 倍本金、按冠军/亚军/季军/第4/5-8/9-16/参与奖邮件发奖。decoded xml
+  中没有任何可机读的赛程时间表/阶段 epoch、赛区分组与种子、晋级榜 4 席 NPC/
+  对手阵容、各区战力前 4 名单、单场战斗骰子/结算规则、取消报名价格公式、
+  竞猜赔率/注额档位/结算与返还、邮件奖励物品与数量、荣耀殿堂/称号状态；仅有
+  `xml/race` 文案与 `xml/functions`/`courtmoudle` 入口配置，`king_box`/
+  `king_buff` 属其他系统。
+- 状态缺口：Role/repository/catalog 无赛季阶段、赛区报名、淘汰赛晋级榜、
+  小组/淘汰对阵与竞猜下注、骰子战报、荣耀殿堂、邮件发奖状态；除 M36 的 20 行
+  硬编码演示淘汰赛外无任何选手/阶段数据来源。7 条全部保留 generated stub。
+- 冻结结论：原 UI 入口 `createEntryDialog` 返回 0，余量 7 条均为跨服周赛的
+  报名/对阵/竞猜/决赛操作且无赛程、奖励、赔率或玩家池配置；不写空 handler，
+  登记延期。无代码/schema 改动（仍 v84），`vertical_slice` 572 /
+  `persistence_check` 535 / `stub_report --no-log` 402/854 不变。
+
 ---
 
 ## 5. 缺口（下一刀）

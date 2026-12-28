@@ -133,7 +133,12 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 19 已完成极限挑战 `PM_ExtremeFightManager` 7 条与无尽之塔
+- **A3b 进展**：切片 20 已完成王者争霸（华丽大赛）`PM_LayerKingRaceInterface`
+  余量 7 条取证冻结（`0x3483/0x3487/0x3489/0x348d/0x348f/0x3491/0x3498`；
+  `createEntryDialog` 恒返回 0 原 UI 不可达，`xml/race` 与 `function_rule` 208
+  规则互相矛盾且无赛程/报名/分组/竞猜赔率/邮件奖励配表，服务端仅 M36 空赛季
+  与演示淘汰赛，余 7 条保留 generated stub；无代码/schema 改动，基线
+  572/535/402-854 不变，见 `M18_GROWTH.md` §4.23）。切片 19 已完成极限挑战 `PM_ExtremeFightManager` 7 条与无尽之塔
   `PM_EndlessTowerManager` 10 条取证冻结（极限挑战入口 type 838/95 级可达，有
   `xml/exchapter` 50 关与 `xml/exchapterreward` 两榜 19 档，但依赖双人组队/镜像
   与双榜排行，缺赛季周期、每日重置、初始/购买次数与价格、镜像刷新、助战奖励
@@ -163,9 +168,10 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `M18_GROWTH.md` §4.19）。切片 15 已完成 `PM_SpecialTrainingManager` 精灵特训 5 条
   （`0x5bcd/0x5bcf/0x5bd1/0x5bd3/0x5bd5`，schema v83 四表 + v82→v83 迁移，
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
-  `M18_GROWTH.md` §4.18）。下一刀候选顺序：KingRace 余量（`PM_LayerKingRaceInterface`
-  剩余命令）；3v3 其余刷新/战斗/调序/自己战报/回放写接口仍留在 A3b-core
-  待整体设计。
+  `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如 `PM_CampaignManager`、
+  `PM_DimensionSpaceManager`、`PM_GuideFightManager`、`PM_TwinsManager` 等）
+  按入口/结算证据重新排序；3v3 其余刷新/战斗/调序/自己战报/回放写接口仍留在
+  A3b-core 待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
   largefight、WorldKing、公会战、xbattle/mbattle、爬塔、极限战等可进入玩法，
   按“能进入 → 能打 → 能结算 → 能回放/持久化”收口；
@@ -438,3 +444,40 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     排行属跨服展示；10 条全 stub，按规则冻结。
 - 切片 19 无代码/schema 改动（仍 v84），基线 `vertical_slice` 572 /
   `persistence_check` 535 / `stub_report --no-log` 402/854 不变。
+
+- `PM_LayerKingRaceInterface` 王者争霸（华丽大赛）余量 7 条（`0x3483
+  cs_race2_sign → 0x3484`、`0x3487 cs_race2_arena_fighter → 0x3488`、
+  `0x3489 cs_race2_fight → 0x348a sc_fight_request`、`0x348d
+  cs_race2_get_gamble → 0x348e`、`0x348f cs_race2_do_gamble → 0x3490`、
+  `0x3491 cs_race2_final_info → 0x3492`、`0x3498 cs_race2_cancel_sign → 0x3499`，
+  切片 20 冻结）：
+  - 入口 `PM_LayerKingRaceInterface::getFunctionType()=0xd0`（`xml/functions`/
+    `courtmoudle` 208“华丽大赛”45 级），但 `createEntryDialog @0x1764778` 恒返回
+    0，原 UI 无入口；M36 已完成 `0x3481/0x3485/0x348b/0x3496` 共 4 组协议级断言
+    （空赛季/开关回显/20 行演示淘汰赛/空回放 ack）。
+  - 线序/入口：`sign(u8)` 仅报名面板 `onCommitClick`（选 4 赛区之一后）发出；
+    `sc_race2_sign` 只读 `u8 status`（1 重拉 info，2/3 提示）。`cancel_sign` 仅
+    取消确认框发出；`sc_race2_cancel_sign` 只读 `u8 status`（1 重拉 info，2/3/4
+    提示）。`sc_race2_info 0x3482` 尾 u32 实际读入 `+0xb0` 为取消报名价格
+    （`getNowPriceForCancelSign`），不是 lastReplayID（后者在 `+0xb4` 仅由
+    `cs_race2_get_fight_rec` 本地写入，空赛季两者为 0，不破坏 M36 断言）。
+    `0x3487` 空请求→`sc_race2_arena_fighter` 读 `u16 count + count×
+    arena_fighter{u32 roleID,string name,u8,u8,u32,u128,u8,u32,u32,u16,u32}`；
+    `0x3489` 请求 `{u32 roleID,u8}`→`0x348a` 读 `u8 status`，status=1 时再读
+    `u8 myDice,u8 enemyDice,u16 count`，count!=0 时读 `sc_fight_request`（客户端
+    置 fight_type 0x15、写骰子并打开 `PM_KingRaceBattle::scene` 后重发 arena）；
+    `0x348d`→`0x348e` 读 `u16 count + gamble_info{u32,u32,u32,u32,u8}` 再固定读
+    8 组 `{u32,u32}`；`0x348f` 请求 `{u32,u32,u32}`→`0x3490` 仅 `u8 status`
+    （1..7 全为提示）；`0x3491`→`0x3492` 读 `u16 count + arena_fighter` 行并把首个
+    roleID 设 kingID（`+0xe8`）。
+  - 配表缺口：`xml/race` 与 `xml/function_rule` 208 仅中文规则且互相矛盾
+    （33 vs 45 级、6 vs 7 阶段、小组 3 轮 vs 6 轮；后者写押注上限
+    100W/200W/400W/800W、押中 2 倍本金、7 档邮件发奖），无任何机读赛程 epoch、
+    赛区/分组/种子、晋级榜 4 席对手、各区前 4 选手、骰子战结算、取消价格公式、
+    竞猜赔率/注额/返还、邮件奖励物品数量或荣耀殿堂/称号数据；`king_box`/
+    `king_buff` 属其他系统。
+  - 状态缺口：Role/repository/catalog 无赛季阶段、报名/晋级榜、小组与淘汰对
+    阵、竞猜下注、战报/骰子、荣耀殿堂或发奖状态；7 条均 generated stub，单账号
+    只能返回空表或编造跨服淘汰赛数据；不写空 handler，保留 stub 并登记延期。
+  - 切片 20 无代码/schema 改动（仍 v84），`vertical_slice` 572 /
+    `persistence_check` 535 / `stub_report --no-log` 402/854 不变。
