@@ -143,7 +143,14 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 38 已完成 `PM_ZoomMapManager` 世界地图/异兽入侵 9 条
+- **A3b 进展**：切片 39 已完成 `PM_WorldRankMatchManager` 冠军排位赛 18 条
+  请求取证冻结（17 个命令号，解析入口 type 832 `PM_WorldRankMatchInterface`
+  120 级 VIP1，`onEntryClicked`/`TK_SceneLoading` 发 `0x4651/0x465a/0x4665`；
+  仅加载 `worldrankmatch_reward` 30 行排名奖励表，缺赛季/匹配/三队布阵/
+  装备独立槽/积分升降级/每日结算/购买刷新价格与跨服排行状态，服务端 mode 2
+  明确未建模；18 条保留 generated stub，移入 §6；无代码/schema 改动，基线
+  577/543/408-848 不变，见 `M18_GROWTH.md` §4.50），叠加此前切片 38
+  已完成 `PM_ZoomMapManager` 世界地图/异兽入侵 9 条
   请求 + 3 推送取证冻结（请求 `0x5e25 time/0x5e27 info/0x5e2a boss_info/
   0x5e2d refresh_info/0x5e30 fight/0x5e32 evilEye/0x5e34 rank/
   0x5e37 rankReward/0x27a3 role_big_map_key`，应答 `0x5e26/0x5e29/0x5e2c/
@@ -1777,6 +1784,46 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     `world.hpp`/`frame.hpp`/`main.cpp`/`vertical_slice`/`persistence_check`
     零命中；依赖多人共享 Boss/排行与完整活动战斗，单玩家无真实闭环；9 条保留
     generated stub，无代码/schema 改动（仍 v85），575/538/407-849 不变。
+
+- `PM_WorldRankMatchManager` 冠军排位赛 18 条（切片 39 冻结）：
+  - 请求/应答：`0x4651 ger_pos_list→0x4652`、`0x4653 ger_stand_up→0x4654`、
+    `0x4655 ger_unload→0x4656`、`0x4657 ger_move_pos→0x4658`、
+    `0x465a item_equip→0x465b`、`0x465c item_up_eqiup→0x465d`、
+    `0x465e item_down_eqiup→0x465f`、`0x4660 diamond_eqiup→0x4661`、
+    `0x4663 diamond_down_eqiup→0x4664`、`0x4665 rank_info→0x4666`、
+    `0x4667 buy_times→0x4668`、`0x4669 rank_list→0x466a`、
+    `0x466b fight→0x466c`、`0x466d refresh→0x466e`、
+    `0x466f record_detail→0x4670`、`0x4674 record_list→0x4675`、
+    `0x4676 role_detail→0x4677`、`0x4679 ger_detail→0x467a`；共 17 个命令号
+    （`0x465a` 同时在 `ItemManager` 与 `PM_WorldRankMatchManager` 注册，
+    generated_handlers 17628/18543 两条）。`sc_largefight_*` 还复用
+    `0x48b0 sc_alphaGer_update`、`0x48b2 sc_alphaGer_up_fight`、
+    `0x48b4 sc_alphaGer_down_fight` 与 `0x5b12 sc_largefight_item2_ger_down_equip`；
+    `cs_largefight_rank_list` 客户端实际写 `{u32 1,u32 startRank,u32 count}`，
+    `protocol.yaml` 列 4 参数（含 bool）不一致。
+  - 入口：`PM_WorldRankMatchInterface::getFunctionType = 0x340`（832）；
+    `xml/functions` type 832「冠军排位赛」120 级 VIP1，`xml/courtmoudle`
+    type 832 unlocklv 120；`createEntryDialog` 返回 0，`createFunctionDialog`
+    创建主面板。`onEntryClicked` 与 `TK_SceneLoading::initDataOnFrame:422`
+    发 `0x4651 ger_pos_list`、`0x465a item_equip`、`0x4665 rank_info`；
+    主面板/布阵/排行/战报/对比面板分别触发阵型、装备、刷新、购买次数、
+    排行榜、战报、角色详情与 `cs_largefight_fight`。
+  - 配表：`PM_WorldRankMatchManager` 构造函数只加载
+    `xml/worldrankmatch_reward.xb`（table 9，30 行），字段仅
+    `ranklevel/id/icon/bigicon/bg1/levelup/start/end/name/namepic/neednum`
+    + 5 项排行奖励 + 5 项每日奖励；缺赛季开放/结算周期、匹配与三队对手
+    生成、每场积分公式（规则只给主动胜 +20/负 -12）、晋级/降级赛触发与
+    失败扣分、每日 2 点结算与领奖状态、全服/跨服分组与排行、购买次数价格/
+    上限、刷新价格/免费刷新次数，以及称号发放与到期回收。
+  - 客户端/服务端状态：规则 832 要求 3 支队伍、同队精灵不可重复、跨队
+    装备不可重复使用、跨服匹配三场两胜、每日 10 次挑战/2 次免费刷新、
+    前 200 名最强王者等；服务端 `Role`/repository/schema v86 无 3 队编成、
+    largefight 独立装备槽或赛季/次数/积分/排行/战报/战报回放/领奖表；
+    `include/pkq/world.hpp:231/296` 与 `src/world.cpp:27413/27498` 明确
+    largefight 独立装备槽 mode 2 尚未建模并拒绝，`world.cpp:3379` 队伍精灵
+    字段恒 0。18 条全为 generated stub，单服单玩家无法形成跨服匹配/排行/
+    结算闭环，保留 stub 并移入延期；无代码/schema 改动，基线 577/543/408-848
+    不变。
 
 - A3a 残留冻结（M46m，`M18_GROWTH.md` §4.48、`M46_BATTLE_SKILL_RESEARCH.md`
   §8.40）：

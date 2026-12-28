@@ -3692,6 +3692,45 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
 
 ---
 
+## 4.50 冠军排位赛冻结（M54 A3 切片 39）
+
+- 结论：`PM_WorldRankMatchManager` 18 条（17 个命令号）全为 generated stub，
+  属于全区全服跨服赛事「冠军排位赛」（`xml/functions` type 832，120 级 VIP1；
+  `xml/courtmoudle` type 832 unlocklv 120），单服单玩家无法形成跨服匹配、三队
+  对战、积分升降级与排行榜闭环；按 M54 口径取证冻结并移入 §6，不写空 handler。
+- 入口/客户端链路：`PM_WorldRankMatchInterface::getFunctionType = 0x340`，
+  `createEntryDialog` 返回 0、`createFunctionDialog` 创建 `PM_LayerWorldRankMatchMain`；
+  `onEntryClicked` 与 `TK_SceneLoading::initDataOnFrame:422` 发
+  `cs_largefight_ger_pos_list 0x4651`、`cs_largefight_item_equip 0x465a`、
+  `cs_largefight_rank_info 0x4665`；布阵/装备/排行/战报/对比面板分别触发阵型
+  调整、装备与钻石槽、刷新、购买次数、排行榜、战报、角色/精灵详情和
+  `cs_largefight_fight 0x466b`。
+- 线序/命令：请求与应答逐条为 `0x4651→0x4652`、`0x4653→0x4654`、
+  `0x4655→0x4656`、`0x4657→0x4658`、`0x465a→0x465b`、`0x465c→0x465d`、
+  `0x465e→0x465f`、`0x4660→0x4661`、`0x4663→0x4664`、`0x4665→0x4666`、
+  `0x4667→0x4668`、`0x4669→0x466a`、`0x466b→0x466c`、`0x466d→0x466e`、
+  `0x466f→0x4670`、`0x4674→0x4675`、`0x4676→0x4677`、`0x4679→0x467a`；
+  其中 `0x465a` 同时在 `ItemManager` 与 `PM_WorldRankMatchManager` 注册（
+  `generated_handlers.cpp:17628/18543`）；响应分发另复用
+  `0x48b0 sc_alphaGer_update`、`0x48b2 sc_alphaGer_up_fight`、
+  `0x48b4 sc_alphaGer_down_fight` 与 `0x5b12 sc_largefight_item2_ger_down_equip`。
+  `cs_largefight_rank_list` 源码写 `{u32 1,u32 startRank,u32 count}`，
+  `protocol.yaml` 列 4 参数（第 4 个 bool）与实际不符。
+- 配表：构造函数只加载 `xml/worldrankmatch_reward.xb`（table 9，30 行，
+  `id/ranklevel 1..30` 与 `start/end/neednum`、排行/每日奖励各 5 项）；
+  `function_rule` type 832 仅中文规则，明确 3 队、同队不重复精灵、跨队装备不
+  可复用、跨服三场两胜、每日 10 次挑战/2 次免费刷新/可购买、胜 +20/负 -12、
+  晋级/降级/前 200 最强王者/每日 2 点结算/赛季称号与奖励；缺赛季周期与
+  分组、对手生成与机器人/三队阵容、刷新与购买价格/上限、晋级赛扣分与
+  降级初始分、每日结算/领奖/称号回收数据。
+- 状态缺口：服务端 `Role`/repository/schema v86 无冠军赛 3 队编成、独立
+  装备槽或赛季/次数/积分/排行/战报/回放/领奖表；`include/pkq/world.hpp:231/296`
+  与 `src/world.cpp:27413/27498` 已注明 largefight mode 2 独立装备槽未建模并
+  拒绝，`src/world.cpp:3379` 的队伍精灵字段恒 0；`vertical_slice` 与
+  `persistence_check` 零命中。18 条保留 generated stub，无代码/schema 改动，
+  基线维持 `vertical_slice` 577 / `persistence_check` 543 /
+  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。
