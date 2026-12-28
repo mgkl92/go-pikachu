@@ -275,6 +275,9 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > `user_version=84`）；SIGKILL 重载保留分数/次数/阵容/战报且 replay 可用，
 > times_buy 扣 10000 金币并升 can/max/next 为 4/6/15000；回拨 v83 删三表启动迁移
 > 重建空表并重置周期/战报、保留角色；断言共 **535 条**；schema v84。
+> M54 A3 切片 17 完成 `PM_MapHallsManager` 道馆系统 9 条取证冻结（依赖联盟大赛
+> 馆主/首席/学徒跨角色状态与未配置的挑战/每日收益，无状态写入），无代码/schema
+> 改动、无新增持久化 phase，仍 **schema v84 / 535 条断言**。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

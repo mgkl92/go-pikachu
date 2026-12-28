@@ -133,15 +133,23 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 16 已完成 `PM_DoubleBattleManager` 双打联赛 10 条
+- **A3b 进展**：切片 17 已完成 `PM_MapHallsManager` 道馆系统 9 条取证冻结
+  （`0x5eec/0x5eed`、`0x5eee/0x5eef`、`0x5ef0/0x5ef1`、`0x5ef2/0x5ef3`、
+  `0x5ef4/0x5ef5`、`0x5ef6/0x5ef7`、`0x5ef8→0x28cb`、`0x5ef9/0x5efa`、
+  `0x5efb/0x5efc`）：协议/入口可确认但配表仅 `xml/halls` 8 条展示字段，缺馆主/
+  首席弟子/学徒跨角色占位、挑战与每日收益数值、战斗门槛/强化队伍及
+  `PM_LeagueContestManager` 赛季前置（该 owner 全部仍是 generated stub），无法
+  形成真实状态/扣费/奖励闭环，移入 §6 延期冻结（无代码/schema 改动，
+  `vertical_slice` 572 / `persistence_check` 535 / `stub_report` 402/854 不变，
+  见 `M18_GROWTH.md` §4.20）。切片 16 已完成 `PM_DoubleBattleManager` 双打联赛 10 条
   （`0x502a/0x52d3/0x52d8/0x52db/0x52dd/0x52df/0x52e1/0x52e3/0x52e7/0x52e9`
   与 sign 后推送 `0x52ec`，解析 `xml/doublebattle` 7 段位，schema v84 三表 +
   v83→v84 迁移，`vertical_slice` 6 步 + `persistence_check` phase 137 三条，见
   `M18_GROWTH.md` §4.19）。切片 15 已完成 `PM_SpecialTrainingManager` 精灵特训 5 条
   （`0x5bcd/0x5bcf/0x5bd1/0x5bd3/0x5bd5`，schema v83 四表 + v82→v83 迁移，
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
-  `M18_GROWTH.md` §4.18）。下一刀候选顺序：`PM_MapHallsManager`
-  → `PM_3v3MatchInterface` → 极限战/爬塔（已登记不可达）→ KingRace 余量。
+  `M18_GROWTH.md` §4.18）。下一刀候选顺序：`PM_3v3MatchInterface`
+  → 极限战/爬塔（已登记不可达）→ KingRace 余量。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
   largefight、WorldKing、公会战、xbattle/mbattle、爬塔、极限战等可进入玩法，
   按“能进入 → 能打 → 能结算 → 能回放/持久化”收口；
@@ -262,3 +270,54 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     可验收的真实扣费与产出闭环；7 条全部不写空 handler，保留 generated stub 并
     登记延期。无代码改动、无 schema 迁移（仍 v77），`vertical_slice` 仍 547 PASS、
     `persistence_check` 仍 500 PASS、`stub_report --no-log` 仍 359/897。
+
+- `PM_MapHallsManager` 道馆系统 9 条（`0x5eec cs_halls_badge → 0x5eed
+  sc_halls_badge`、`0x5eee cs_halls_main_info → 0x5eef sc_halls_main_info`、
+  `0x5ef0 cs_halls_fight_data_view → 0x5ef1 sc_halls_fight_data_view`、
+  `0x5ef2 cs_halls_challenge → 0x5ef3 sc_halls_challenge`、`0x5ef4
+  cs_halls_apprentice → 0x5ef5 sc_halls_apprentice`、`0x5ef6 cs_halls_job →
+  0x5ef7 sc_halls_job`、`0x5ef8 cs_halls_fight_data_view_dtl → 0x28cb`、
+  `0x5ef9 cs_halls_rank_list → 0x5efa sc_halls_rank_list`、`0x5efb
+  cs_halls_reward_preview → 0x5efc sc_halls_reward_preview`，切片 17 冻结；
+  重点取证 0x5eec/0x5eed 与 0x5ef4/0x5ef5）：
+  - `0x5eec cs_halls_badge` 空请求；`sc_halls_badge` 清空
+    `std::map<Halls_ID,u8>` 后读 `u16 count`，再逐条读 `count×u8` 并按 1..count
+    插入。入口为 `PM_NodeBigZoomMapEntrance::onClick` /
+    `PM_LayerBigZoomMapEntranceIntroduction::onClick` /
+    `PM_FunctionManager::taskFunctionJump`(0x356) 进大地图；消费方是
+    `PM_NodeBadgeDisplay::onResetWnd`（1..8 徽章节点显示）与
+    `PM_LayerLeagueContestSign::onResetWnd`（`map::at(hallID)` 判断 8 馆报名状态）。
+    该 map 唯一写入点是 `sc_halls_challenge 0x5ef3` 的 `{u8 badgeFlag,u8 hallID}`
+    （`badgeFlag!=0` 时 `map[hallID]=flag`），故本命令只有读、没有独立可成立的
+    徽章状态生产者。
+  - `0x5ef4 cs_halls_apprentice(u8 hallID)`：客户端入口
+    `PM_LayerHallsMain::onApprenticeClick → commitApprentice`，仅当 myJob 为无业
+    或学徒且确认后发；`sc_halls_apprentice` 读 `u8 status`，`status<2` 读
+    `TK_NetStructFight::sc_fight_request` + `PM_RewardInfo::create`，`status==1`
+    再读 `u8 hallID` 并写 `myJob={hallID, jobType=2}`，2..8 仅
+    `TK_Message::showMessage` 通用提示（无错误码语义）。主面板
+    `PM_LayerHallsMain` 只能由 `sc_halls_main_info 0x5eef` 创建：
+    `PM_NodeHallsEntrance::onEnterClick` 先发 `0x5efb`+`0x5eee` 且受
+    `PM_LeagueContestManager+0x18 < 0xc` 闸门；`PM_HallsMainInfo` 必须携带馆主与
+    首席弟子两份 `p_evilIrrupt_fight_player` 行。`protocol.md` 把 0x5ef5 简写为
+    `u8,u8`，与反编译可变长布局不一致。
+  - 同 owner 其余 7 条绑定同一跨角色玩法：`sc_halls_main_info` 回
+    `u8 hallID,u8 challengeCount` + 两份玩家快照；`sc_halls_fight_data_view` 回
+    `TK_DataTeamCompare`；`sc_halls_challenge` 按 `u8 status, u8 hallID?, u8
+    fightType(1 馆主/3 大师姐)` 回战斗+奖励+`u8 badgeFlag,u8 hallID`；
+    `sc_halls_job` 回 `u8 hallsID,u8 jobType`；`0x5ef8` 复用 `0x28cb` 他人队伍详情；
+    `sc_halls_rank_list` 回两段 `u16 count + 玩家行`（学生榜/自己）；
+    `sc_halls_reward_preview` 顺序回挑战奖励与每日奖励两份 `PM_RewardInfo`。
+  - 配表缺口：唯一表 `xml/halls` 仅 8 个 `<hall>`（ID 1..8，`mapId/name/nameres/
+    hallres/hallname/badge/badgeres/efcccb/bgpath` 全为展示字段）；`xml/function_rule`
+    规则 859 只有中文说明（8 馆、挑战馆主得徽章、拜师打强化大师姐、馆主弱化
+    99%..70%、每日 20:00 馆主/学徒收益），无结构化奖励/成本/门槛数值；
+    `xml/dojangchapter`/`dojang_rank_reward` 属已落地的 M11 0x27f5..0x27fb 章节
+    道馆，与本 owner 无关。缺馆主/首席/学徒玩家占位与轮换数据（由
+    `PM_LeagueContestManager` 联盟大赛决出，而该 owner 全部仍是 generated stub）、
+    挑战/拜师战斗队伍与门槛、每日收益邮件 1210/1211 金额、挑战/每日奖励明细。
+  - 冻结结论：0x5eec 的徽章位与 0x5ef4 的战斗/奖励/拜师状态均无配表与跨角色状态
+    来源，且前置依赖未实现的联盟大赛赛季；无法形成真实状态/扣费/奖励闭环。9 条
+    全部不写空 handler，保留 generated stub；无代码/schema 改动（仍 v84），
+    `vertical_slice` 仍 572 PASS、`persistence_check` 仍 535 PASS、
+    `stub_report --no-log` 仍 402/854。
