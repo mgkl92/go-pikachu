@@ -735,6 +735,13 @@ CMD_GER_CHANGE_TAG = 0x28C6
 SC_GER_CHANGE_TAG = 0x28C7
 CMD_GER_SAVED_TAG = 0x28CF
 SC_GER_SAVED_TAG = 0x28D0
+# 精灵皮肤 (PM_GerSkinManager, M54 A2 切片 14): 0x28BC -> 0x28BD list,
+# 0x28F6 -> 0x28F7 select; 0x28D1 is the async unlock push after cs_item_use.
+CMD_GER_SKIN_LIST = 0x28BC
+SC_GER_SKIN_LIST = 0x28BD
+CMD_GER_SKIN_SELECT = 0x28F6
+SC_GER_SKIN_SELECT = 0x28F7
+SC_GER_SKIN_UNLOCK = 0x28D1
 CMD_HOME_BUILD = 0x5143
 CMD_HOME_UP_STAGE = 0x5145
 CMD_HOME_GET_FRIEND = 0x5149
@@ -2111,6 +2118,50 @@ def ger_buy_tag(client: "Client", tag: int) -> tuple[int, int, bool]:
     return reply.cmd, status, r.pos == len(r.data)
 
 
+def ger_skin_list(client: "Client", ger_uid: int) -> dict:
+    """cs_ger_skin_list 0x28BC {u64 uid} -> 0x28BD {uid, skins, states}."""
+    reply = client.call(CMD_GER_SKIN_LIST, struct.pack(">Q", ger_uid))
+    assert reply.cmd == SC_GER_SKIN_LIST, hex(reply.cmd)
+    r = Reader(reply.payload)
+    uid = r.u64()
+    skins = [r.u32() for _ in range(r.u16())]
+    states = [r.u32() for _ in range(r.u16())]
+    return {"uid": uid, "skins": skins, "states": states,
+            "consumed": r.pos == len(r.data)}
+
+
+def ger_skin_select(client: "Client", ger_uid: int,
+                    skin_id: int) -> dict:
+    """cs_ger_skin_select 0x28F6 {u64 uid, u32 skin} -> 0x28F7."""
+    reply = client.call(CMD_GER_SKIN_SELECT,
+                        struct.pack(">QI", ger_uid, skin_id))
+    assert reply.cmd == SC_GER_SKIN_SELECT, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    out = {"status": status, "uid": None, "skin_id": None,
+           "consumed": r.pos == len(r.data)}
+    if status == 1:
+        out["uid"] = r.u64()
+        out["skin_id"] = r.u32()
+        out["consumed"] = r.pos == len(r.data)
+    return out
+
+
+def item_use_real(client: "Client", uid: int, count: int = 1) -> dict:
+    """ItemManager::cs_item_use 0x2979 {u64 uid, u32 count} -> 0x297A."""
+    reply = client.call(CMD_ITEM_USE, struct.pack(">QI", uid, count))
+    assert reply.cmd == 0x297A, hex(reply.cmd)
+    r = Reader(reply.payload)
+    status = r.u8()
+    out = {"status": status, "uid": None, "count": None,
+           "consumed": r.pos == len(r.data)}
+    if status == 1:
+        out["uid"] = r.u64()
+        out["count"] = r.u32()
+        out["consumed"] = r.pos == len(r.data)
+    return out
+
+
 def _ger_encode_save_members(members: list[dict]) -> bytes:
     body = struct.pack(">H", len(members))
     for member in members:
@@ -2505,7 +2556,9 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # M53 HomeBoss claim pushes refreshed 0x3D56.
                                SC_HOMEBOSS_INFO,
                                # M41 Alpha 巨化推精灵更新 0x48B0.
-                               SC_ALPHA_GER_UPDATE):
+                               SC_ALPHA_GER_UPDATE,
+                               # M54 精灵皮肤解锁推送 0x28D1.
+                               SC_GER_SKIN_UNLOCK):
             if response.cmd == reply_cmd:
                 break
             self.pushes.append(response)
@@ -2630,7 +2683,7 @@ def read_ger_record(r: "Reader") -> dict:
             r.u32()
     for _ in range(r.u16()):       # damage-rate rows: u8, u32, u32
         r.u8(); r.u32(); r.u32()
-    r.u32()                        # skinID
+    rec["skin_id"] = r.u32()       # skinID
     rec["speed"] = r.u32()
     rec["artifact_level"] = r.u8()
     rec["intelligence_lv"] = r.u8()
@@ -20420,6 +20473,262 @@ def run(port: int, account: str) -> bool:
         f"buys=({tg_buy2},{tg_buy3},{tg_buy4},{tg_buy5}) "
         f"gold={tg_snap_final['gold']} state={tg_state_final}")
     tg.close()
+
+    # 28x. M54 A2 切片 14 — 精灵皮肤 (0x28BC/0x28F6, schema v82).
+    # PM_GerSkinManager lists the skins whose SuperGer_Skin_2.ger_id matches the
+    # spirit type (or its gertype_remap functionid-834 dark-gold counterpart),
+    # with a parallel state list (0 unowned / 1 owned / 2 selected). Type-19
+    # skin items (ids 1001..1381) unlock role-wide via cs_item_use, persist to
+    # role_ger_skin and push 0x28D1; cs_ger_skin_select stores Ger::skin_id and
+    # answers 0x28F7 {status, uid, skinID}. 0x28F6 collides with the unreachable
+    # cs_ger_set_body and 0x2900 with cs_ger_up_intelligence, so only the active
+    # skin commands are wired.
+    sk = login_extra(account + "sk")
+    drain_pushes(sk)
+    sk_draws = [
+        mail_draw(sk, mail_grant(
+            sk, MAIL_BOX, MAIL_TID, "sk ger 37010", 0, 0, 37010, 1)),
+        mail_draw(sk, mail_grant(
+            sk, MAIL_BOX, MAIL_TID, "sk ger 47010", 0, 0, 47010, 1)),
+        mail_draw(sk, mail_grant(
+            sk, MAIL_BOX, MAIL_TID, "sk ger 38090", 0, 0, 38090, 1)),
+    ]
+    drain_pushes(sk)
+    sk_gers0 = all_ger_records(sk)
+    sk_start = next(row for row in sk_gers0 if row["type_id"] == 5020)
+    sk_37010 = next(row for row in sk_gers0 if row["type_id"] == 37010)
+    sk_47010 = next(row for row in sk_gers0 if row["type_id"] == 47010)
+    sk_38090 = next(row for row in sk_gers0 if row["type_id"] == 38090)
+    sk_uid_37010 = sk_37010["ger_id"]
+    sk_uid_47010 = sk_47010["ger_id"]
+    sk_uid_38090 = sk_38090["ger_id"]
+    sk_list_37010 = ger_skin_list(sk, sk_uid_37010)
+    sk_list_47010 = ger_skin_list(sk, sk_uid_47010)
+    sk_list_38090 = ger_skin_list(sk, sk_uid_38090)
+    sk_list_start = ger_skin_list(sk, sk_start["ger_id"])
+    sk_list_unknown = ger_skin_list(sk, 999999)
+    sk_list_bad_reply = sk.call(CMD_GER_SKIN_LIST, b"\x00\x01")
+    sk_list_bad_cmd = sk_list_bad_reply.cmd
+    sk_list_bad = Reader(sk_list_bad_reply.payload)
+    sk_list_bad_uid = sk_list_bad.u64()
+    sk_list_bad_skins = [sk_list_bad.u32() for _ in range(sk_list_bad.u16())]
+    sk_list_bad_states = [sk_list_bad.u32() for _ in range(sk_list_bad.u16())]
+    sk_list_bad_done = sk_list_bad.pos == len(sk_list_bad.data)
+    sk_sel_unowned = ger_skin_select(sk, sk_uid_37010, 1051)
+    sk_sel_wrong_type = ger_skin_select(sk, sk_uid_37010, 1001)
+    sk_sel_unknown_skin = ger_skin_select(sk, sk_uid_37010, 9999)
+    sk_sel_unknown_ger = ger_skin_select(sk, 999999, 1051)
+    sk_sel_trailing_reply = sk.call(
+        CMD_GER_SKIN_SELECT, struct.pack(">QII", sk_uid_37010, 1051, 0))
+    sk_sel_trailing = Reader(sk_sel_trailing_reply.payload)
+    sk_sel_trailing_status = sk_sel_trailing.u8()
+    sk_sel_trailing_done = sk_sel_trailing.pos == len(sk_sel_trailing.data)
+    sk_sel_default = ger_skin_select(sk, sk_uid_37010, 0)
+    sk_gers_after_refusals = {
+        row["ger_id"]: row["skin_id"] for row in all_ger_records(sk)}
+    failures += not step(
+        "M54 cs_ger_skin_list 0x28BD lists skins by spirit type + gertype "
+        "remap with unowned states and refuses select before unlock/malformed "
+        "requests",
+        sk_draws == [1, 1, 1]
+        and sk_list_37010 == {"uid": sk_uid_37010,
+                              "skins": [1051, 1052, 1053, 1054],
+                              "states": [0, 0, 0, 0], "consumed": True}
+        and sk_list_47010 == {"uid": sk_uid_47010,
+                              "skins": [1051, 1052, 1053, 1054],
+                              "states": [0, 0, 0, 0], "consumed": True}
+        and sk_list_38090 == {"uid": sk_uid_38090, "skins": [1381],
+                              "states": [0], "consumed": True}
+        and sk_list_start["skins"] == [] and sk_list_start["states"] == []
+        and sk_list_start["consumed"]
+        and sk_list_unknown == {"uid": 999999, "skins": [], "states": [],
+                                "consumed": True}
+        and sk_list_bad_cmd == SC_GER_SKIN_LIST
+        and sk_list_bad_uid == 0 and sk_list_bad_skins == []
+        and sk_list_bad_states == [] and sk_list_bad_done
+        and sk_sel_unowned == {"status": 2, "uid": None, "skin_id": None,
+                               "consumed": True}
+        and sk_sel_wrong_type["status"] == 2 and sk_sel_wrong_type["consumed"]
+        and sk_sel_unknown_skin["status"] == 2
+        and sk_sel_unknown_skin["consumed"]
+        and sk_sel_unknown_ger["status"] == 2
+        and sk_sel_unknown_ger["consumed"]
+        and sk_sel_trailing_status == 2 and sk_sel_trailing_done
+        and sk_sel_default == {"status": 1, "uid": sk_uid_37010,
+                               "skin_id": 0, "consumed": True}
+        and sk_gers_after_refusals.get(sk_uid_37010) == 0
+        and sk_gers_after_refusals.get(sk_uid_47010) == 0
+        and sk_gers_after_refusals.get(sk_uid_38090) == 0,
+        f"draws={sk_draws} list37010={sk_list_37010} "
+        f"list47010={sk_list_47010} list38090={sk_list_38090} "
+        f"start={sk_list_start} unknown={sk_list_unknown} "
+        f"bad=({sk_list_bad_cmd},{sk_list_bad_uid},{sk_list_bad_skins},"
+        f"{sk_list_bad_states},{sk_list_bad_done}) "
+        f"sel=({sk_sel_unowned},{sk_sel_wrong_type},{sk_sel_unknown_skin},"
+        f"{sk_sel_unknown_ger},{sk_sel_trailing_status},{sk_sel_default}) "
+        f"skins={sk_gers_after_refusals}")
+
+    sk_no_item = item_use_real(sk, 1051, 1)
+    sk_item_draws = [
+        mail_draw(sk, mail_grant(
+            sk, MAIL_BOX, MAIL_TID, "sk item 1051", 1051, 1)),
+        mail_draw(sk, mail_grant(
+            sk, MAIL_BOX, MAIL_TID, "sk item 1052", 1052, 1)),
+        mail_draw(sk, mail_grant(
+            sk, MAIL_BOX, MAIL_TID, "sk item 1381", 1381, 1)),
+    ]
+    drain_pushes(sk)
+    sk_bag0 = dict(bag_items(sk))
+    sk.pushes.clear()
+    sk_use_1051 = item_use_real(sk, 1051, 1)
+    sk.call(CMD_VERSION)
+    sk_use_1051_frames = list(sk.pushes)
+    sk_unlock_1051 = next(
+        (f for f in sk_use_1051_frames if f.cmd == SC_GER_SKIN_UNLOCK), None)
+    sk_unlock_1051_id = (
+        Reader(sk_unlock_1051.payload).u32()
+        if sk_unlock_1051 is not None else None)
+    sk_bag1 = dict(bag_items(sk))
+    sk_list_after_1051 = ger_skin_list(sk, sk_uid_37010)
+    sk_list_47010_after_1051 = ger_skin_list(sk, sk_uid_47010)
+    sk_use_dupe_draw = mail_draw(sk, mail_grant(
+        sk, MAIL_BOX, MAIL_TID, "sk item 1051 dupe", 1051, 1))
+    drain_pushes(sk)
+    sk_bag1b = dict(bag_items(sk))
+    sk.pushes.clear()
+    sk_use_dupe = item_use_real(sk, 1051, 1)
+    sk.call(CMD_VERSION)
+    sk_use_dupe_frames = list(sk.pushes)
+    sk_bag1c = dict(bag_items(sk))
+    sk.pushes.clear()
+    sk_use_1052 = item_use_real(sk, 1052, 1)
+    sk.call(CMD_VERSION)
+    sk_unlock_1052_frames = list(sk.pushes)
+    sk_unlock_1052 = next(
+        (f for f in sk_unlock_1052_frames if f.cmd == SC_GER_SKIN_UNLOCK),
+        None)
+    sk_unlock_1052_id = (
+        Reader(sk_unlock_1052.payload).u32()
+        if sk_unlock_1052 is not None else None)
+    sk.pushes.clear()
+    sk_use_1381 = item_use_real(sk, 1381, 1)
+    sk.call(CMD_VERSION)
+    sk_unlock_1381_frames = list(sk.pushes)
+    sk_unlock_1381 = next(
+        (f for f in sk_unlock_1381_frames if f.cmd == SC_GER_SKIN_UNLOCK),
+        None)
+    sk_unlock_1381_id = (
+        Reader(sk_unlock_1381.payload).u32()
+        if sk_unlock_1381 is not None else None)
+    sk_list_unlocked_37010 = ger_skin_list(sk, sk_uid_37010)
+    sk_list_unlocked_38090 = ger_skin_list(sk, sk_uid_38090)
+    sk_bag2 = dict(bag_items(sk))
+    failures += not step(
+        "M54 cs_item_use consumes Type-19 skin items once, pushes 0x28D1 "
+        "unlock {u32 skinID}, makes the skin owned role-wide and refuses a "
+        "second use without consuming the dupe",
+        sk_no_item == {"status": 2, "uid": None, "count": None,
+                       "consumed": True}
+        and sk_item_draws == [1, 1, 1]
+        and sk_bag0.get(1051) == 1 and sk_bag0.get(1052) == 1
+        and sk_bag0.get(1381) == 1
+        and sk_use_1051 == {"status": 1, "uid": 1051, "count": 1,
+                            "consumed": True}
+        and sk_unlock_1051_id == 1051
+        and sk_bag1.get(1051, 0) == 0
+        and sk_bag1.get(1052) == 1 and sk_bag1.get(1381) == 1
+        and sk_list_after_1051["states"] == [1, 0, 0, 0]
+        and sk_list_47010_after_1051["states"] == [1, 0, 0, 0]
+        and sk_use_dupe_draw == 1 and sk_bag1b.get(1051) == 1
+        and sk_use_dupe == {"status": 2, "uid": None, "count": None,
+                            "consumed": True}
+        and not any(f.cmd == SC_GER_SKIN_UNLOCK for f in sk_use_dupe_frames)
+        and sk_bag1c.get(1051) == 1
+        and sk_use_1052 == {"status": 1, "uid": 1052, "count": 1,
+                            "consumed": True}
+        and sk_unlock_1052_id == 1052
+        and sk_use_1381 == {"status": 1, "uid": 1381, "count": 1,
+                            "consumed": True}
+        and sk_unlock_1381_id == 1381
+        and sk_list_unlocked_37010["states"] == [1, 1, 0, 0]
+        and sk_list_unlocked_38090["states"] == [1]
+        and sk_bag2.get(1051) == 1 and sk_bag2.get(1052, 0) == 0
+        and sk_bag2.get(1381, 0) == 0,
+        f"no_item={sk_no_item} draws={sk_item_draws} bag0="
+        f"{ {k: sk_bag0.get(k, 0) for k in (1051, 1052, 1381)} } "
+        f"use1051={sk_use_1051} unlock={sk_unlock_1051_id} bag1="
+        f"{ {k: sk_bag1.get(k, 0) for k in (1051, 1052, 1381)} } "
+        f"after151={sk_list_after_1051}/{sk_list_47010_after_1051} "
+        f"dupe=({sk_use_dupe_draw},{sk_use_dupe},"
+        f"{[hex(f.cmd) for f in sk_use_dupe_frames]},"
+        f"{ {k: sk_bag1c.get(k, 0) for k in (1051, 1052, 1381)} }) "
+        f"use1052={sk_use_1052}/{sk_unlock_1052_id} "
+        f"use1381={sk_use_1381}/{sk_unlock_1381_id} "
+        f"unlocked={sk_list_unlocked_37010}/{sk_list_unlocked_38090} bag2="
+        f"{ {k: sk_bag2.get(k, 0) for k in (1051, 1052, 1381)} }")
+
+    sk_sel_1051 = ger_skin_select(sk, sk_uid_37010, 1051)
+    sk_rec_1051 = next(
+        row for row in all_ger_records(sk) if row["ger_id"] == sk_uid_37010)
+    sk_list_sel1051 = ger_skin_list(sk, sk_uid_37010)
+    sk_sel_1052 = ger_skin_select(sk, sk_uid_37010, 1052)
+    sk_rec_1052 = next(
+        row for row in all_ger_records(sk) if row["ger_id"] == sk_uid_37010)
+    sk_list_sel1052 = ger_skin_list(sk, sk_uid_37010)
+    sk_sel_cross = ger_skin_select(sk, sk_uid_37010, 1381)
+    sk_sel_default2 = ger_skin_select(sk, sk_uid_37010, 0)
+    sk_rec_default = next(
+        row for row in all_ger_records(sk) if row["ger_id"] == sk_uid_37010)
+    sk_list_default = ger_skin_list(sk, sk_uid_37010)
+    sk_sel_47010 = ger_skin_select(sk, sk_uid_47010, 1051)
+    sk_rec_47010 = next(
+        row for row in all_ger_records(sk) if row["ger_id"] == sk_uid_47010)
+    sk_sel_38090 = ger_skin_select(sk, sk_uid_38090, 1381)
+    sk_rec_38090 = next(
+        row for row in all_ger_records(sk) if row["ger_id"] == sk_uid_38090)
+    sk_sel_bad_ger = ger_skin_select(sk, 999999, 1051)
+    sk_sel_final = ger_skin_select(sk, sk_uid_37010, 1051)
+    sk_records_final = {row["ger_id"]: row["skin_id"]
+                        for row in all_ger_records(sk)}
+    failures += not step(
+        "M54 cs_ger_skin_select stores the selected skin on the spirit, marks "
+        "it state 2, accepts gertype-remap skins, allows default skin 0 and "
+        "refuses cross-type/unowned/malformed selections",
+        sk_sel_1051 == {"status": 1, "uid": sk_uid_37010, "skin_id": 1051,
+                        "consumed": True}
+        and sk_rec_1051["skin_id"] == 1051
+        and sk_list_sel1051["states"] == [2, 1, 0, 0]
+        and sk_sel_1052 == {"status": 1, "uid": sk_uid_37010,
+                            "skin_id": 1052, "consumed": True}
+        and sk_rec_1052["skin_id"] == 1052
+        and sk_list_sel1052["states"] == [1, 2, 0, 0]
+        and sk_sel_cross == {"status": 2, "uid": None, "skin_id": None,
+                             "consumed": True}
+        and sk_sel_default2 == {"status": 1, "uid": sk_uid_37010,
+                                "skin_id": 0, "consumed": True}
+        and sk_rec_default["skin_id"] == 0
+        and sk_list_default["states"] == [1, 1, 0, 0]
+        and sk_sel_47010 == {"status": 1, "uid": sk_uid_47010,
+                             "skin_id": 1051, "consumed": True}
+        and sk_rec_47010["skin_id"] == 1051
+        and sk_sel_38090 == {"status": 1, "uid": sk_uid_38090,
+                             "skin_id": 1381, "consumed": True}
+        and sk_rec_38090["skin_id"] == 1381
+        and sk_sel_bad_ger["status"] == 2 and sk_sel_bad_ger["consumed"]
+        and sk_sel_final == {"status": 1, "uid": sk_uid_37010,
+                             "skin_id": 1051, "consumed": True}
+        and sk_records_final.get(sk_uid_37010) == 1051
+        and sk_records_final.get(sk_uid_47010) == 1051
+        and sk_records_final.get(sk_uid_38090) == 1381,
+        f"sel1051={sk_sel_1051} rec={sk_rec_1051.get('skin_id')} "
+        f"list={sk_list_sel1051} sel1052={sk_sel_1052} "
+        f"rec1052={sk_rec_1052.get('skin_id')} list2={sk_list_sel1052} "
+        f"cross={sk_sel_cross} default={sk_sel_default2}/"
+        f"{sk_rec_default.get('skin_id')}/{sk_list_default} "
+        f"remap={sk_sel_47010}/{sk_rec_47010.get('skin_id')} "
+        f"1381={sk_sel_38090}/{sk_rec_38090.get('skin_id')} "
+        f"bad={sk_sel_bad_ger} final={sk_sel_final}/{sk_records_final}")
+    sk.close()
 
     viewer.close()
     client.close()

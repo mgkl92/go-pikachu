@@ -2357,6 +2357,17 @@ class Catalog {
     if (const GerProto* proto = FindSuperGer(type_id)) return proto;
     return FindMirageGer(type_id);
   }
+  // 精灵皮肤 (M54 A2 切片 14, PM_GerSkinManager): `xml/SuperGer_Skin_2`
+  // maps skin ids (1001..1381, which are also the Type-19 skin item ids) to
+  // their owning spirit type, and `xml/gertype_remap` functionid 834 maps the
+  // dark-gold forms (e.g. 47010) back to the base type (37010). The client's
+  // getSkinIDByGerTypeID accepts a skin when either type matches.
+  [[nodiscard]] uint32_t FindGerSkinOwner(uint32_t skin_id) const {
+    const auto it = ger_skins_.find(skin_id);
+    return it == ger_skins_.end() ? 0 : it->second;
+  }
+  [[nodiscard]] std::vector<uint32_t> GerSkinIdsForType(uint32_t ger_type) const;
+  [[nodiscard]] bool IsGerSkinForType(uint32_t skin_id, uint32_t ger_type) const;
   // `xml/commonconfig` compose keys: 暗金.七夕苍鸾 (47150) + 100x 凤凰精血石
   // (22056) -> 神宠.浴火凤凰 (38060), with the four level gates 0/100/200/300.
   [[nodiscard]] uint16_t compose_target_type_id() const { return compose_target_type_id_; }
@@ -2660,6 +2671,8 @@ class Catalog {
   std::unordered_map<uint32_t, ShopBoxProto> shop_boxes_;
   std::unordered_map<uint32_t, ItemProto> items_;
   std::unordered_map<uint16_t, std::vector<uint32_t>> items_by_type_;
+  std::unordered_map<uint32_t, uint32_t> ger_skins_;
+  std::unordered_map<uint32_t, uint32_t> ger_type_remap_834_;
   // `xml/diamond_choose` (`equip`, `diamond1`): Alpha equipment type -> the
   // chip type it accepts (125->131, 128->132, 126->133, 127->134, 129->135,
   // 130->136).

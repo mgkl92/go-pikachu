@@ -453,6 +453,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             ger_pos_entries,
                             ger_team_state, ger_buy_tag, ger_set_icon,
                             ger_set_tag, ger_saved_tag, ger_change_tag,
+                            ger_skin_list, ger_skin_select, item_use_real,
                             all_ger_records,
                             alpha_ger_bag_list, alpha_ger_attr,
                             alpha_ger_up_fight, alpha_ger_down_fight,
@@ -573,7 +574,7 @@ REWARD = 5000
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
 # Must track kSchemaVersion in src/repository.cpp: phase 6 asserts that a v1
 # database ends up stamped with exactly this.
-SCHEMA_VERSION = 81
+SCHEMA_VERSION = 82
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> bool:
@@ -15442,7 +15443,7 @@ def main() -> int:
         con = sqlite3.connect(args.db)
         cols = [row[1] for row in con.execute("PRAGMA table_info(ger)")]
         legacy = [c for c in cols if c not in (
-            "enormous_exp", "enormous_level", "enormous_skin")]
+            "enormous_exp", "enormous_level", "enormous_skin", "skin_id")]
         col_sql = ", ".join(legacy)
         con.execute("ALTER TABLE ger RENAME TO ger_v72_old")
         con.execute(
@@ -20920,6 +20921,297 @@ def main() -> int:
             f"counts={ae134_mig_counts} state={ae134_mig_state} "
             f"saved={ae134_mig_saved} change={ae134_mig_change} "
             f"uid={ae134_mig_uid}/{ae134_role}")
+
+        print("\nPhase 135: 精灵皮肤 (0x28BC/0x28F6/0x28D1, schema v82)")
+        ae135_acct = "ae135_" + str(args.port)
+        ae135 = login(args.port, ae135_acct)
+        drain_pushes(ae135)
+        ae135_role = role_snapshot(ae135)["uid"]
+        ae135_draws = [
+            mail_draw(ae135, mail_grant(
+                ae135, MAIL_BOX, MAIL_TID, "ae135 ger 37010", 0, 0, 37010, 1)),
+            mail_draw(ae135, mail_grant(
+                ae135, MAIL_BOX, MAIL_TID, "ae135 ger 47010", 0, 0, 47010, 1)),
+            mail_draw(ae135, mail_grant(
+                ae135, MAIL_BOX, MAIL_TID, "ae135 ger 38090", 0, 0, 38090, 1)),
+            mail_draw(ae135, mail_grant(
+                ae135, MAIL_BOX, MAIL_TID, "ae135 skin 1051", 1051, 1)),
+            mail_draw(ae135, mail_grant(
+                ae135, MAIL_BOX, MAIL_TID, "ae135 skin 1052", 1052, 1)),
+            mail_draw(ae135, mail_grant(
+                ae135, MAIL_BOX, MAIL_TID, "ae135 skin 1381", 1381, 1)),
+        ]
+        drain_pushes(ae135)
+        ae135_gers0 = all_ger_records(ae135)
+        ae135_uid_37010 = next(
+            row["ger_id"] for row in ae135_gers0 if row["type_id"] == 37010)
+        ae135_uid_47010 = next(
+            row["ger_id"] for row in ae135_gers0 if row["type_id"] == 47010)
+        ae135_uid_38090 = next(
+            row["ger_id"] for row in ae135_gers0 if row["type_id"] == 38090)
+        ae135_list0_37010 = ger_skin_list(ae135, ae135_uid_37010)
+        ae135_list0_47010 = ger_skin_list(ae135, ae135_uid_47010)
+        ae135_list0_38090 = ger_skin_list(ae135, ae135_uid_38090)
+        ae135_pushes = []
+        ae135_use_1051 = item_use_real(ae135, 1051, 1)
+        ae135.call(CMD_VERSION)
+        ae135_unlock_1051 = [
+            Reader(f.payload).u32() for f in ae135.pushes
+            if f.cmd == 0x28D1]
+        ae135.pushes.clear()
+        ae135_use_1052 = item_use_real(ae135, 1052, 1)
+        ae135.call(CMD_VERSION)
+        ae135_unlock_1052 = [
+            Reader(f.payload).u32() for f in ae135.pushes
+            if f.cmd == 0x28D1]
+        ae135.pushes.clear()
+        ae135_use_1381 = item_use_real(ae135, 1381, 1)
+        ae135.call(CMD_VERSION)
+        ae135_unlock_1381 = [
+            Reader(f.payload).u32() for f in ae135.pushes
+            if f.cmd == 0x28D1]
+        ae135_sel_37010 = ger_skin_select(ae135, ae135_uid_37010, 1051)
+        ae135_sel_47010 = ger_skin_select(ae135, ae135_uid_47010, 1051)
+        ae135_sel_38090 = ger_skin_select(ae135, ae135_uid_38090, 1381)
+        ae135_pre_list_37010 = ger_skin_list(ae135, ae135_uid_37010)
+        ae135_pre_list_47010 = ger_skin_list(ae135, ae135_uid_47010)
+        ae135_pre_list_38090 = ger_skin_list(ae135, ae135_uid_38090)
+        ae135_pre_records = {
+            row["type_id"]: row["skin_id"]
+            for row in all_ger_records(ae135)
+            if row["type_id"] in (37010, 47010, 38090)}
+        ae135_pre_bag = dict(bag_items(ae135))
+        ae135.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        ae135_db_skins = con.execute(
+            "SELECT skin_id FROM role_ger_skin WHERE role_id=? "
+            "ORDER BY skin_id", (ae135_role,)).fetchall()
+        ae135_db_gers = con.execute(
+            "SELECT type_id,skin_id FROM ger WHERE role_id=? AND "
+            "type_id IN (37010,47010,38090) ORDER BY type_id",
+            (ae135_role,)).fetchall()
+        ae135_db_items = con.execute(
+            "SELECT item_id,count FROM item WHERE role_id=? AND "
+            "item_id IN (1051,1052,1381) ORDER BY item_id",
+            (ae135_role,)).fetchall()
+        ae135_schema = con.execute("PRAGMA user_version").fetchone()[0]
+        ae135_db_ok = (
+            ae135_db_skins == [(1051,), (1052,), (1381,)]
+            and ae135_db_gers == [
+                (37010, 1051), (38090, 1381), (47010, 1051)]
+            and ae135_db_items == []
+            and ae135_schema == SCHEMA_VERSION)
+        failures += not step(
+            "0x28BC/0x28F6/0x28D1 unlock three Type-19 skin items, store "
+            "role_ger_skin rows and per-spirit ger.skin_id, consume the "
+            "stack-1 items and push the unlock id",
+            ae135_draws == [1, 1, 1, 1, 1, 1]
+            and ae135_list0_37010 == {
+                "uid": ae135_uid_37010,
+                "skins": [1051, 1052, 1053, 1054],
+                "states": [0, 0, 0, 0], "consumed": True}
+            and ae135_list0_47010 == {
+                "uid": ae135_uid_47010,
+                "skins": [1051, 1052, 1053, 1054],
+                "states": [0, 0, 0, 0], "consumed": True}
+            and ae135_list0_38090 == {
+                "uid": ae135_uid_38090, "skins": [1381],
+                "states": [0], "consumed": True}
+            and ae135_use_1051 == {
+                "status": 1, "uid": 1051, "count": 1, "consumed": True}
+            and ae135_unlock_1051 == [1051]
+            and ae135_use_1052 == {
+                "status": 1, "uid": 1052, "count": 1, "consumed": True}
+            and ae135_unlock_1052 == [1052]
+            and ae135_use_1381 == {
+                "status": 1, "uid": 1381, "count": 1, "consumed": True}
+            and ae135_unlock_1381 == [1381]
+            and ae135_sel_37010 == {
+                "status": 1, "uid": ae135_uid_37010, "skin_id": 1051,
+                "consumed": True}
+            and ae135_sel_47010 == {
+                "status": 1, "uid": ae135_uid_47010, "skin_id": 1051,
+                "consumed": True}
+            and ae135_sel_38090 == {
+                "status": 1, "uid": ae135_uid_38090, "skin_id": 1381,
+                "consumed": True}
+            and ae135_pre_list_37010 == {
+                "uid": ae135_uid_37010,
+                "skins": [1051, 1052, 1053, 1054],
+                "states": [2, 1, 0, 0], "consumed": True}
+            and ae135_pre_list_47010 == {
+                "uid": ae135_uid_47010,
+                "skins": [1051, 1052, 1053, 1054],
+                "states": [2, 1, 0, 0], "consumed": True}
+            and ae135_pre_list_38090 == {
+                "uid": ae135_uid_38090, "skins": [1381],
+                "states": [2], "consumed": True}
+            and ae135_pre_records == {
+                37010: 1051, 47010: 1051, 38090: 1381}
+            and all(ae135_pre_bag.get(item, 0) == 0
+                    for item in (1051, 1052, 1381))
+            and ae135_db_ok,
+            f"draws={ae135_draws} list0=({ae135_list0_37010},"
+            f"{ae135_list0_47010},{ae135_list0_38090}) use="
+            f"({ae135_use_1051}/{ae135_unlock_1051},"
+            f"{ae135_use_1052}/{ae135_unlock_1052},"
+            f"{ae135_use_1381}/{ae135_unlock_1381}) sel="
+            f"({ae135_sel_37010},{ae135_sel_47010},{ae135_sel_38090}) "
+            f"pre=({ae135_pre_list_37010},{ae135_pre_list_47010},"
+            f"{ae135_pre_list_38090},{ae135_pre_records}) "
+            f"bag={ {k: ae135_pre_bag.get(k, 0) for k in (1051, 1052, 1381)} } "
+            f"db=({ae135_db_skins},{ae135_db_gers},{ae135_db_items},"
+            f"v{ae135_schema})")
+        con.close()
+        server.start()
+        ae135_re = login(args.port, ae135_acct)
+        drain_pushes(ae135_re)
+        ae135_re_list_37010 = ger_skin_list(ae135_re, ae135_uid_37010)
+        ae135_re_list_47010 = ger_skin_list(ae135_re, ae135_uid_47010)
+        ae135_re_list_38090 = ger_skin_list(ae135_re, ae135_uid_38090)
+        ae135_re_records = {
+            row["type_id"]: row["skin_id"]
+            for row in all_ger_records(ae135_re)
+            if row["type_id"] in (37010, 47010, 38090)}
+        ae135_re_clear = ger_skin_select(ae135_re, ae135_uid_37010, 0)
+        ae135_re_rec_clear = next(
+            row for row in all_ger_records(ae135_re)
+            if row["type_id"] == 37010)["skin_id"]
+        ae135_re_select_1052 = ger_skin_select(
+            ae135_re, ae135_uid_37010, 1052)
+        ae135_re_list_37010_1052 = ger_skin_list(ae135_re, ae135_uid_37010)
+        ae135_re.close()
+        server.kill()
+        server.start()
+        ae135_final = login(args.port, ae135_acct)
+        drain_pushes(ae135_final)
+        ae135_final_list_37010 = ger_skin_list(
+            ae135_final, ae135_uid_37010)
+        ae135_final_list_47010 = ger_skin_list(
+            ae135_final, ae135_uid_47010)
+        ae135_final_list_38090 = ger_skin_list(
+            ae135_final, ae135_uid_38090)
+        ae135_final_records = {
+            row["type_id"]: row["skin_id"]
+            for row in all_ger_records(ae135_final)
+            if row["type_id"] in (37010, 47010, 38090)}
+        ae135_final_bag = dict(bag_items(ae135_final))
+        ae135_final.close()
+        con = sqlite3.connect(args.db)
+        ae135_final_skins = con.execute(
+            "SELECT skin_id FROM role_ger_skin WHERE role_id=? "
+            "ORDER BY skin_id", (ae135_role,)).fetchall()
+        ae135_final_gers = con.execute(
+            "SELECT type_id,skin_id FROM ger WHERE role_id=? AND "
+            "type_id IN (37010,47010,38090) ORDER BY type_id",
+            (ae135_role,)).fetchall()
+        ae135_final_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "SIGKILL reload restores role_ger_skin ownership and per-spirit "
+            "skin_id lists; selecting 0 then 1052 on 37010 survives another "
+            "SIGKILL with all three consumed skin stacks still gone",
+            ae135_re_list_37010 == ae135_pre_list_37010
+            and ae135_re_list_47010 == ae135_pre_list_47010
+            and ae135_re_list_38090 == ae135_pre_list_38090
+            and ae135_re_records == ae135_pre_records
+            and ae135_re_clear == {
+                "status": 1, "uid": ae135_uid_37010, "skin_id": 0,
+                "consumed": True}
+            and ae135_re_rec_clear == 0
+            and ae135_re_select_1052 == {
+                "status": 1, "uid": ae135_uid_37010, "skin_id": 1052,
+                "consumed": True}
+            and ae135_re_list_37010_1052["states"] == [1, 2, 0, 0]
+            and ae135_final_list_37010 == {
+                "uid": ae135_uid_37010,
+                "skins": [1051, 1052, 1053, 1054],
+                "states": [1, 2, 0, 0], "consumed": True}
+            and ae135_final_list_47010 == {
+                "uid": ae135_uid_47010,
+                "skins": [1051, 1052, 1053, 1054],
+                "states": [2, 1, 0, 0], "consumed": True}
+            and ae135_final_list_38090 == {
+                "uid": ae135_uid_38090, "skins": [1381],
+                "states": [2], "consumed": True}
+            and ae135_final_records == {
+                37010: 1052, 47010: 1051, 38090: 1381}
+            and all(ae135_final_bag.get(item, 0) == 0
+                    for item in (1051, 1052, 1381))
+            and ae135_final_skins == [(1051,), (1052,), (1381,)]
+            and ae135_final_gers == [
+                (37010, 1052), (38090, 1381), (47010, 1051)]
+            and ae135_final_version == SCHEMA_VERSION,
+            f"reload=({ae135_re_list_37010},{ae135_re_list_47010},"
+            f"{ae135_re_list_38090},{ae135_re_records}) clear="
+            f"({ae135_re_clear},{ae135_re_rec_clear}) sel1052="
+            f"({ae135_re_select_1052},{ae135_re_list_37010_1052}) final="
+            f"({ae135_final_list_37010},{ae135_final_list_47010},"
+            f"{ae135_final_list_38090},{ae135_final_records}) bag="
+            f"{ {k: ae135_final_bag.get(k, 0) for k in (1051, 1052, 1381)} } "
+            f"db=({ae135_final_skins},{ae135_final_gers},"
+            f"v{ae135_final_version})")
+
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DROP TABLE role_ger_skin")
+        con.execute("ALTER TABLE ger DROP COLUMN skin_id")
+        con.execute("PRAGMA user_version=81")
+        con.commit()
+        con.close()
+        server.start()
+        ae135_mig = login(args.port, ae135_acct)
+        drain_pushes(ae135_mig)
+        ae135_mig_list_37010 = ger_skin_list(ae135_mig, ae135_uid_37010)
+        ae135_mig_list_38090 = ger_skin_list(ae135_mig, ae135_uid_38090)
+        ae135_mig_records = {
+            row["type_id"]: row["skin_id"]
+            for row in all_ger_records(ae135_mig)
+            if row["type_id"] in (37010, 47010, 38090)}
+        ae135_mig_sel = ger_skin_select(
+            ae135_mig, ae135_uid_37010, 1051)
+        ae135_mig_uid = role_snapshot(ae135_mig)["uid"]
+        ae135_mig.close()
+        con = sqlite3.connect(args.db)
+        ae135_mig_tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name='role_ger_skin'")]
+        ae135_mig_count = con.execute(
+            "SELECT COUNT(*) FROM role_ger_skin").fetchone()[0]
+        ae135_mig_columns = [
+            row[1] for row in con.execute("PRAGMA table_info(ger)")]
+        ae135_mig_gers = con.execute(
+            "SELECT type_id,skin_id FROM ger WHERE role_id=? AND "
+            "type_id IN (37010,47010,38090) ORDER BY type_id",
+            (ae135_role,)).fetchall()
+        ae135_mig_version = con.execute(
+            "PRAGMA user_version").fetchone()[0]
+        con.close()
+        failures += not step(
+            "a v81 database without role_ger_skin or ger.skin_id migrates to "
+            "schema v82, adds skin_id with default 0 and resets 0x28BC/0x28F6 "
+            "ownership and selections",
+            ae135_mig_version == SCHEMA_VERSION
+            and ae135_mig_tables == ["role_ger_skin"]
+            and ae135_mig_count == 0
+            and "skin_id" in ae135_mig_columns
+            and ae135_mig_gers == [
+                (37010, 0), (38090, 0), (47010, 0)]
+            and ae135_mig_list_37010["states"] == [0, 0, 0, 0]
+            and ae135_mig_list_38090["states"] == [0]
+            and ae135_mig_records == {37010: 0, 47010: 0, 38090: 0}
+            and ae135_mig_sel == {
+                "status": 2, "uid": None, "skin_id": None,
+                "consumed": True}
+            and ae135_mig_uid == ae135_role,
+            f"version={ae135_mig_version} tables={ae135_mig_tables} "
+            f"count={ae135_mig_count} has_skin_id="
+            f"{'skin_id' in ae135_mig_columns} gers={ae135_mig_gers} "
+            f"list37010={ae135_mig_list_37010} "
+            f"list38090={ae135_mig_list_38090} rec={ae135_mig_records} "
+            f"sel={ae135_mig_sel} uid={ae135_mig_uid}/{ae135_role}")
 
     finally:
         server.stop()

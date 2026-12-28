@@ -608,6 +608,10 @@ int SelfTest() {
          "cs_ger_change_tag reply is 0x28C7");
   expect(pkq::ResponseCommandFor(0x28CF) == 0x28D0,
          "cs_ger_saved_tag reply is 0x28D0");
+  expect(pkq::ResponseCommandFor(0x28BC) == 0x28BD,
+         "cs_ger_skin_list reply is 0x28BD");
+  expect(pkq::ResponseCommandFor(0x28F6) == 0x28F7,
+         "cs_ger_skin_select reply is 0x28F7");
   expect(pkq::ResponseCommandFor(0x5B69) == 0x5B6B, "cs_rate_info reply is 0x5B6B");
   expect(pkq::ResponseCommandFor(0x5B6C) == 0x5B6F, "cs_rate_class reply is 0x5B6F");
   expect(pkq::ResponseCommandFor(0x5B70) == 0x5B71, "cs_rate_search reply is 0x5B71");

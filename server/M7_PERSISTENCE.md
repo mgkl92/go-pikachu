@@ -89,13 +89,15 @@
 | `role_team_tag` (v81) | `role_id`, `tag` (0..9), `icon_id` (u8), `saved` (0/1), `formation_type`；PK `(role_id,tag)` | M54 A2 切片 13 `cs_ger_set_icon 0x28C0` 覆盖 tag→icon（`0x28AC` 尾部输出图标行）、`cs_ger_set_tag 0x28C4` 写整份快照并置 `saved=1`/`formation_type`；与 `role_team_tag_member/entry` 同事务 DELETE+INSERT | 阶段 134 / v80→v81 fixture |
 | `role_team_tag_member` (v81) | `role_id`, `tag`, `kind` (0 主阵 / 1 副官), `pos` (主 1..8 / 副 1..128), `ger_uid`；PK `(role_id,tag,kind,pos)` | M54 A2 切片 13 `cs_ger_set_tag 0x28C4` 记录快照成员；`cs_ger_saved_tag 0x28CF` 回放成员列表（副官钻石计数输出 u16 0）；`cs_ger_change_tag 0x28C6` 依此重置并穿回编队装备 | 阶段 134 / v80→v81 fixture |
 | `role_team_tag_entry` (v81) | `role_id`, `tag`, `kind`, `member_pos`, `entry_kind` (0 精灵道具 / 1 副官奖章或道具), `ord`, `entry_pos`, `entry_uid`；PK `(role_id,tag,kind,member_pos,entry_kind,ord)` | M54 A2 切片 13 `cs_ger_set_tag 0x28C4` 存每个成员的道具/奖章条目（uid 校验存在性），`saved_tag 0x28CF` 回放，`change_tag 0x28C6` 把道具 uid 作为 `EquipRecord` 穿回或把奖章 uid 设 `slot=clamp(pos-1,0,7)`；失败整份 `Role` 快照回滚 | 阶段 134 / v80→v81 fixture |
+| `ger`.**skin_id** (v82) | 当前选中的皮肤 id（u32，默认 0 = 默认皮肤）；随 `LoadGers` 第 12 列读回 | M54 A2 切片 14 `cs_ger_skin_select 0x28F6` 成功后改 `Ger::skin_id` 并 `SaveRole`（`SaveGers` 写入第 12 列），`WriteGerSnapshot`/Alpha 同步镜头输出 `skinID`；`sc_ger_skin_select`/`cs_ger_skin_list` 只读派生 state 2；v81→v82 条件 ADD COLUMN（`PRAGMA table_info(ger)` 检查） | 阶段 135 / v81→v82 fixture |
+| `role_ger_skin` (v82) | `role_id`, `skin_id` (u32)；PK `(role_id,skin_id)` | M54 A2 切片 14 `cs_item_use 0x2979` 使用 Type-19 皮肤物品后把 `skin_id` 加入 `Role::owned_ger_skins` + `ger_skins_dirty`，`SaveGerSkins` 在 `SaveRole` 同事务 DELETE+INSERT 全表；`LoadGerSkins` 校验范围/重复并标脏；`0x28BC cs_ger_skin_list` 的 0/1 状态由该集合与 `ger.skin_id` 派生；v81→v82 幂等 `CREATE TABLE IF NOT EXISTS` | 阶段 135 / v81→v82 fixture |
 | `role`.**daily_reward_claimed_day / daily_reward_generic_id / daily_reward_title_mask** (v69) | 上次 type2 领取的本地 YYYYMMDD、上次领取的 `reward_daily` 行号（0/1..90，30→31、90→31 循环）与 `reward_title` 0..9 领取位图；默认 0 | M41 切片 24 `cs_daily_draw 0x2AFD`（type 1 title / type 2 daily）成功后置字段 + `daily_reward_dirty` 并 `SaveRole`；`LoadRoleBy*` 读回；`cs_daily_get_list 0x2AF9` 只读推导下一条/已领；v68→v69 条件 ADD COLUMN（检查 `PRAGMA table_info(role)`，兼容 v36 回拨 fixture） | 阶段 110 |
 | `friend_energy` (v35) | owner_id, day, other_id, sent, pending | 0x2ddd 送体力（写自己 + 对方的行）/ 0x2de0 领取（只清 `pending`）；次数另记 `role_daily` key 6/7 | 阶段 44 |
 
-验收脚本：`python3 tools/persistence_check.py`（至 phase 134，**524 条断言**，含
+验收脚本：`python3 tools/persistence_check.py`（至 phase 135，**527 条断言**，含
 v60→v61 `role_homeboss`、v61→v62 `item_level`、v62→v63 `item_enchant`、
 v63→v64 `item_up_star`、v64→v65 `item_rank`、v65→v66 `item_legend`、
-v66→v67 `item_exp`、v67→v68 `item_rank_over_tim`、v68→v69 `role.daily_reward_*`、v69→v70 `item_z_attr`/`item_z_refine`、v70→v71 `item_formation_attr`/`item_formation_refine`、v71→v72 `ger.enormous_*`、v72→v73 `item_alpha_diamond`、v73→v74 `item_alpha_rank`、v74→v75 `item_alpha_soul`、v75→v76 `ger_crystal`、v76→v77 `item_soul_attr`、v77→v78 `role_brood`、v78→v79 `role_balance_trainer`、v79→v80 `role_pet_raise*`、v80→v81 `role_team_tag*` 迁移，M41 单次/一键/精灵一键/
+v66→v67 `item_exp`、v67→v68 `item_rank_over_tim`、v68→v69 `role.daily_reward_*`、v69→v70 `item_z_attr`/`item_z_refine`、v70→v71 `item_formation_attr`/`item_formation_refine`、v71→v72 `ger.enormous_*`、v72→v73 `item_alpha_diamond`、v73→v74 `item_alpha_rank`、v74→v75 `item_alpha_soul`、v75→v76 `ger_crystal`、v76→v77 `item_soul_attr`、v77→v78 `role_brood`、v78→v79 `role_balance_trainer`、v79→v80 `role_pet_raise*`、v80→v81 `role_team_tag*`、v81→v82 `ger.skin_id`/`role_ger_skin` 迁移，M41 单次/一键/精灵一键/
 装备附魔/粉色升星/装备升品/传奇锻造/完美精炼/传奇锻造进阶/神赐锻造/符文精炼升品/
 符文传奇锻造/粉色装备升品与 SIGKILL；phase 96 断言
 costtype 1/2/5 材料组扣除、legend 1..5 与 SIGKILL；phase 97 断言
@@ -240,6 +242,15 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > `PRAGMA user_version=81`；SIGKILL 重载后 `saved_tag`/`change_tag` 回放一致，
 > 再 SIGKILL 保留标记；回拨 v80 删四表迁移重建空表并重置 `now/max/icon`；断言共
 > **524 条**；schema v81。
+> M54 A2 切片 14 的 `0x28BC/0x28F6/0x28D1` 精灵皮肤将 schema 升至 v82，在
+> `ger` 增加 `skin_id` 并新增幂等 `role_ger_skin` 表，新增 phase 135 三条：
+> 新号领 37010/47010/38090 与 1051/1052/1381 三个 Type-19 皮肤物品，三次
+> `cs_item_use` 各推 `0x28D1` 并扣掉物品，选 37010=1051、47010=1051、
+> 38090=1381，DB 核对 `role_ger_skin` 三行、`ger.skin_id` 与空 `item`；SIGKILL
+> 重载 ownership/选择一致，再选 0→1052 并再次 SIGKILL 保留三组状态且物品仍空；
+> 回拨 v81 删 `role_ger_skin` + `ALTER TABLE ger DROP COLUMN skin_id` 启动迁移
+> 重建表/列并把三只皮肤重置为 0、重选未拥有回 2；断言共 **527 条**；
+> schema v82。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

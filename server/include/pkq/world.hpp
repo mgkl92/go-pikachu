@@ -587,6 +587,26 @@ inline constexpr size_t kTeamTagMaxMainMembers = 8;
 inline constexpr size_t kTeamTagMaxLieuMembers = 128;
 inline constexpr size_t kTeamTagMaxItemRows = 128;
 inline constexpr size_t kTeamTagMaxDiamondRows = 16;
+// 精灵皮肤 (M54 A2 切片 14, PM_GerSkinManager, schema v82):
+//   0x28BC cs_ger_skin_list {u64 gerUID} -> 0x28BD sc_ger_skin_list
+//     {u64 gerUID, u16 n, n x u32 skinID, u16 n, n x u32 state}
+//     (state 0 unowned, 1 owned, 2 selected; the client re-forces 2 on the
+//     selected skin)
+//   0x28F6 cs_ger_skin_select {u64 gerUID, u32 skinID} -> 0x28F7
+//     {u8 status, [u64 gerUID, u32 skinID] when status == 1}
+//   0x28D1 sc_ger_skin_unlock {u32 skinID} is a push sent after cs_item_use
+//     unlocks a skin item; there is no working cs_ger_skin_unlock caller.
+// 0x28F6 collides with TK_GerManager::cs_ger_set_body (u64,u8, callers=0)
+// and 0x2900 collides with cs_ger_up_intelligence (already implemented), so
+// only the two active skin commands are wired; the collision is frozen in
+// M54_CLOSURE_SCOPE.md §6.
+inline constexpr uint16_t kCmdGerSkinList = 0x28BC;
+inline constexpr uint16_t kScGerSkinList = 0x28BD;
+inline constexpr uint16_t kCmdGerSkinSelect = 0x28F6;
+inline constexpr uint16_t kScGerSkinSelect = 0x28F7;
+inline constexpr uint16_t kScGerSkinUnlock = 0x28D1;
+inline constexpr uint8_t kGerSkinOk = 1;
+inline constexpr uint8_t kGerSkinFailed = 2;
 inline constexpr uint16_t kCmdFormationEffect = 0x46BC;
 inline constexpr uint16_t kCmdBattleProgress = 0x27D9;
 // cs_battle_info (0x27DB) is {u8 type, u16 chapterId}. The second field is the
@@ -3903,6 +3923,8 @@ class World {
   void OnGerSetTag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerChangeTag(SessionState* session, SerBuffer* in, SerBuffer* out);
   void OnGerSavedTag(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerSkinList(SessionState* session, SerBuffer* in, SerBuffer* out);
+  void OnGerSkinSelect(SessionState* session, SerBuffer* in, SerBuffer* out);
   // Writes the sc_ger_pos_list payload (0x28AC) for the role's current team.
   void WriteGerPosListPayload(const Role* role, SerBuffer* out);
   // Pushes sc_ger_pos_list after the team roster changes so the client clears

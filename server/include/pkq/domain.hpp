@@ -39,6 +39,10 @@ struct Ger {
   uint64_t enormous_exp = 0;
   uint32_t enormous_level = 0;
   uint8_t enormous_skin = 0;
+  // 精灵皮肤 (M54 A2 切片 14, schema v82): selected skin id
+  // (GerData+0x1a4, 0 = default skin). Ownership is role-wide in
+  // Role::owned_ger_skins.
+  uint32_t skin_id = 0;
 };
 
 struct ItemStack {
@@ -532,6 +536,11 @@ struct Role {
   uint8_t team_tag_now = 0;
   uint8_t team_tag_max = 0;
   bool team_tags_dirty = false;
+  // 精灵皮肤 (M54 A2 切片 14, schema v82), persisted in role_ger_skin. The
+  // set holds skin ids unlocked by using their Type-19 skin item; each Ger's
+  // selected skin lives in Ger::skin_id.
+  std::unordered_set<uint32_t> owned_ger_skins;
+  bool ger_skins_dirty = false;
   // 训练师专精 (M46i, schema v57), persisted in role_trainer.
   uint32_t trainer_id = 0;
   uint16_t trainer_special_id = 0;

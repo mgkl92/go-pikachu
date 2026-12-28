@@ -937,6 +937,50 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 
 ---
 
+## 4.17 精灵皮肤（M54 A2 切片 14）
+
+- `PM_GerSkinManager` 皮肤列表/选择与 `cs_item_use` Type-19 解锁闭环（无独立
+  `0x2900 cs_ger_skin_unlock` 入口：callers=0 且与已实现的
+  `cs_ger_up_intelligence` 冲突，见 §6）。
+- 请求/应答：
+  - `0x28bc cs_ger_skin_list`：请求 `{u64 gerUID}`；应答 `0x28bd {u64 gerUID,
+    u16 skinCount, skinCount×u32 skinID, u16 stateCount, stateCount×u32 state}`
+    （0 未拥有 / 1 已拥有 / 2 当前选择；客户端 `sc_ger_skin_list` 还会对已选
+    skin 强置 2）。未知 gerUID/畸形包回显 `{u64 0, u16 0, u16 0}`。
+  - `0x28f6 cs_ger_skin_select`：请求 `{u64 gerUID, u32 skinID}`；应答 `0x28f7`
+    失败仅 `{u8 2}`、成功 `{u8 1, u64 gerUID, u32 skinID}`；`skinID=0` 表示
+    使用默认皮肤。目标需为本人精灵、已解锁（`role_ger_skin`）且
+    `SuperGer_Skin_2.ger_id` 与精灵类型或其 `gertype_remap` functionid 834
+    暗金形态匹配（如 37010/47010 共用 1051..1054）。
+  - 解锁：`cs_item_use 0x2979` 支持真实客户端 `{u64 uid, u32 count}` 12 字节
+    布局（兼容旧 16 字节经验药布局）。Type-19 皮肤物品（`xml/item/item` 的
+    id 1001..1381 且在 `SuperGer_Skin_2` 表内）要求 count=1、未拥有、持有
+    Stack=1 物品；成功消耗 1 个、写入 `role_ger_skin`、同事务保存、push
+    `0x28d1 sc_ger_skin_unlock {u32 skinID}` 并回 `{u8 1, u64 uid, u32 count}`；
+    重复使用/数量不为 1 回 `{u8 2}` 且不消耗。
+- 配表：`xml/SuperGer_Skin` 42 行（`catalog` 记录 39 个有 owner 的皮肤 id）与
+  `xml/SuperGer_Skin_2` 39 行 `skinid → ger_id`（末行含 UTF-8 替换符，按行首
+  数字抽取）；`xml/gertype_remap` functionid 834 提供 34 条暗金↔基础类型映射。
+  `Catalog::FindGerSkinOwner` / `GerSkinIdsForType` / `IsGerSkinForType` 提供
+  查询（列表排序输出）。
+- 状态与持久化（schema v82）：`Ger::skin_id`（u32，默认 0）写入
+  `WriteGerSnapshot` 与 Alpha 同步镜头；`Role` 增
+  `owned_ger_skins`/`ger_skins_dirty`；`repository.cpp` 升 `kSchemaVersion = 82`，
+  v81→v82 条件 `ALTER TABLE ger ADD COLUMN skin_id INTEGER NOT NULL DEFAULT 0`
+  （`PRAGMA table_info(ger)` 检查）并 `CREATE TABLE IF NOT EXISTS role_ger_skin(
+  role_id, skin_id, PRIMARY KEY(role_id,skin_id))`；`LoadGerSkins` 校验范围/重复，
+  `SaveGerSkins` 在 `SaveRole` 同事务 DELETE+INSERT，失败并入 OR 链回滚。
+- 验证：`vertical_slice.py` 新增 1 条 3 步（列表按类型/暗金 remap 过滤与未拥有
+  state、畸形/未知/未解锁/跨类型选择拒绝；Type-19 物品单次使用消耗、push
+  0x28d1、重复使用不扣；选择 1051/1052、默认 0、暗金 47010 选 1051、38090 选
+  1381 与 `sc_ger_info`/Alpha 快照 skin_id 回显，共 **558 PASS**）；
+  `persistence_check.py` 新增 phase 135 三条（直查 `role_ger_skin`/`ger.skin_id`/
+  `item` 与 v82；SIGKILL 后 ownership/选择保留并再选 0→1052；回拨 v81 删表并
+  DROP COLUMN `ger.skin_id` 启动迁移重建、所有 skin_id 归 0 且重新选择未拥有回 2，
+  共 **527 PASS**）；`stub_report --no-log` 当前 **387 implemented / 869 stubs**。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。

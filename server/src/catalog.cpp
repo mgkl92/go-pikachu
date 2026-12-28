@@ -4537,6 +4537,52 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               balance_breakthrough_items_.end());
   }
 
+  // 精灵皮肤 (M54 A2 切片 14, PM_GerSkinManager): SuperGer_Skin_2 maps the
+  // 39 skin ids onto their owning spirit type, and gertype_remap functionid 834
+  // maps the dark-gold forms to the base form so the client's
+  // getSkinIDByGerTypeID accepts both. The final row of SuperGer_Skin_2 ends
+  // with a replacement character after "38090"; ToU32 parses its leading run.
+  {
+    auto read_tsv = [&decoded_dir](const std::string& file) {
+      std::string text = ReadFile(decoded_dir + "/" + file);
+      if (text.size() >= 3 &&
+          static_cast<unsigned char>(text[0]) == 0xEF &&
+          static_cast<unsigned char>(text[1]) == 0xBB &&
+          static_cast<unsigned char>(text[2]) == 0xBF) {
+        text.erase(0, 3);
+      }
+      return ParseTsv(text);
+    };
+    const TsvTable skins = read_tsv("xml/SuperGer_Skin_2");
+    const int skin_col = skins.ColumnIndex("skinid");
+    const int ger_col = skins.ColumnIndex("ger_id");
+    if (skin_col >= 0 && ger_col >= 0) {
+      const int max_col = std::max(skin_col, ger_col);
+      for (const auto& row : skins.rows) {
+        if (static_cast<int>(row.size()) <= max_col) continue;
+        const uint32_t skin_id = ToU32(&row[static_cast<size_t>(skin_col)]);
+        const uint32_t ger_id = ToU32(&row[static_cast<size_t>(ger_col)]);
+        if (skin_id == 0 || ger_id == 0) continue;
+        ger_skins_[skin_id] = ger_id;
+      }
+    }
+    const TsvTable remap = read_tsv("xml/gertype_remap");
+    const int fid_col = remap.ColumnIndex("functionid");
+    const int src_col = remap.ColumnIndex("srcid");
+    const int dst_col = remap.ColumnIndex("dstid");
+    if (fid_col >= 0 && src_col >= 0 && dst_col >= 0) {
+      const int max_col = std::max({fid_col, src_col, dst_col});
+      for (const auto& row : remap.rows) {
+        if (static_cast<int>(row.size()) <= max_col) continue;
+        if (ToU32(&row[static_cast<size_t>(fid_col)]) != 834) continue;
+        const uint32_t src = ToU32(&row[static_cast<size_t>(src_col)]);
+        const uint32_t dst = ToU32(&row[static_cast<size_t>(dst_col)]);
+        if (src == 0 || dst == 0) continue;
+        ger_type_remap_834_[src] = dst;
+      }
+    }
+  }
+
   for (const StageProto& stage : stages_) {
     for (uint32_t reward_id : stage.reward_ids) {
       if (chapter_rewards_.find(reward_id) != chapter_rewards_.end()) ++box_count;
@@ -4658,12 +4704,39 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
               pet_raise_upranks_.size(), pet_raise_rewards_.size());
   std::printf("[catalog] %zu trainer specialization skill rows, %zu character rows\n",
               trainer_special_skills_.size(), trainer_special_characters_.size());
+  std::printf("[catalog] %zu 精灵皮肤 rows, %zu gertype remap rows\n",
+              ger_skins_.size(), ger_type_remap_834_.size());
   return !gers_.empty();
 }
 
 const GerProto* Catalog::FindGer(uint32_t type_id) const {
   const auto it = gers_.find(type_id);
   return it == gers_.end() ? nullptr : &it->second;
+}
+
+std::vector<uint32_t> Catalog::GerSkinIdsForType(uint32_t ger_type) const {
+  std::vector<uint32_t> out;
+  if (ger_type == 0) return out;
+  uint32_t remapped = 0;
+  const auto remap_it = ger_type_remap_834_.find(ger_type);
+  if (remap_it != ger_type_remap_834_.end()) remapped = remap_it->second;
+  for (const auto& [skin_id, owner] : ger_skins_) {
+    if (owner == ger_type || (remapped != 0 && owner == remapped)) {
+      out.push_back(skin_id);
+    }
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+bool Catalog::IsGerSkinForType(uint32_t skin_id, uint32_t ger_type) const {
+  if (skin_id == 0 || ger_type == 0) return false;
+  const auto it = ger_skins_.find(skin_id);
+  if (it == ger_skins_.end()) return false;
+  if (it->second == ger_type) return true;
+  const auto remap_it = ger_type_remap_834_.find(ger_type);
+  return remap_it != ger_type_remap_834_.end() &&
+         remap_it->second == it->second;
 }
 
 const GerSecondRankCostProto* Catalog::FindGerSecondRankCost(

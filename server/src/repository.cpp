@@ -72,7 +72,7 @@ Repository::~Repository() { Close(); }
 // The highest schema version this binary understands. Every bump needs a step in
 // Migrate(), an assertion in tools/persistence_check.py and a row in
 // M7_PERSISTENCE.md.
-constexpr int kSchemaVersion = 81;
+constexpr int kSchemaVersion = 82;
 
 namespace {
 
@@ -1800,6 +1800,37 @@ bool Repository::Migrate() {
     version = 81;
     if (!SetUserVersion(version)) return false;
   }
+  // v81 -> v82: 精灵皮肤 (M54 A2 切片 14, PM_GerSkinManager 0x28BC/0x28F6
+  // and ItemManager cs_item_use 0x2979). `ger.skin_id` is the selected skin
+  // (+0x1a4, 0 default) and `role_ger_skin` the role-wide unlocked skin ids.
+  // Column presence is checked because older migration fixtures rewind
+  // user_version over a database that already has skin_id.
+  if (version < 82) {
+    bool present = false;
+    {
+      Statement stmt(db_, "PRAGMA table_info(ger)");
+      while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+        const unsigned char* col = sqlite3_column_text(stmt.stmt, 1);
+        if (col != nullptr &&
+            std::string_view(reinterpret_cast<const char*>(col)) == "skin_id") {
+          present = true;
+          break;
+        }
+      }
+    }
+    if (!present &&
+        !Exec("ALTER TABLE ger ADD COLUMN skin_id INTEGER NOT NULL DEFAULT 0")) {
+      return false;
+    }
+    if (!Exec("CREATE TABLE IF NOT EXISTS role_ger_skin("
+              "role_id INTEGER NOT NULL,"
+              "skin_id INTEGER NOT NULL,"
+              "PRIMARY KEY(role_id, skin_id))")) {
+      return false;
+    }
+    version = 82;
+    if (!SetUserVersion(version)) return false;
+  }
   std::printf("[db] schema at version %d (was %d)\n", version, from);
   return true;
 }
@@ -1926,6 +1957,7 @@ std::optional<Role> Repository::LoadRoleWithQuery(const char* sql, int64_t key) 
       static_cast<uint16_t>(sqlite3_column_int(stmt.stmt, 33));
 
   LoadGers(&role);
+  LoadGerSkins(&role);
   LoadGerCrystals(&role);
   LoadItems(&role);
   LoadItemLevels(&role);
@@ -1995,7 +2027,7 @@ bool Repository::LoadGers(Role* role) {
   Statement stmt(db_,
                  "SELECT id,type_id,star,level,exp,intelligence_lv,intelligence_exp,"
                  "awake_skills,awake_resets,enormous_exp,enormous_level,"
-                 "enormous_skin FROM ger WHERE role_id=?1 ORDER BY id");
+                 "enormous_skin,skin_id FROM ger WHERE role_id=?1 ORDER BY id");
   stmt.BindInt64(1, role->id);
   while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
     Ger ger;
@@ -2022,8 +2054,35 @@ bool Repository::LoadGers(Role* role) {
     const int enormous_skin = sqlite3_column_int(stmt.stmt, 11);
     ger.enormous_skin =
         enormous_skin < 0 ? 0 : static_cast<uint8_t>(enormous_skin & 0xFF);
+    const sqlite3_int64 skin_id = sqlite3_column_int64(stmt.stmt, 12);
+    ger.skin_id = skin_id < 0 || skin_id > 0xFFFFFFFFLL
+                      ? 0
+                      : static_cast<uint32_t>(skin_id);
     role->gers.push_back(ger);
   }
+  return true;
+}
+
+bool Repository::LoadGerSkins(Role* role) {
+  role->owned_ger_skins.clear();
+  bool clean = true;
+  {
+    Statement stmt(db_,
+                   "SELECT skin_id FROM role_ger_skin WHERE role_id=?1 "
+                   "ORDER BY skin_id");
+    stmt.BindInt64(1, role->id);
+    while (sqlite3_step(stmt.stmt) == SQLITE_ROW) {
+      const sqlite3_int64 skin_id = sqlite3_column_int64(stmt.stmt, 0);
+      if (skin_id <= 0 || skin_id > 0xFFFFFFFFLL) {
+        clean = false;
+        continue;
+      }
+      if (!role->owned_ger_skins.insert(static_cast<uint32_t>(skin_id)).second) {
+        clean = false;
+      }
+    }
+  }
+  role->ger_skins_dirty = !clean;
   return true;
 }
 
@@ -3789,8 +3848,8 @@ bool Repository::SaveGers(Role& role) {
       Statement insert(
           db_,
           "INSERT INTO ger(role_id,type_id,star,level,exp,intelligence_lv,intelligence_exp,"
-          "awake_skills,awake_resets,enormous_exp,enormous_level,enormous_skin) "
-          "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)");
+          "awake_skills,awake_resets,enormous_exp,enormous_level,enormous_skin,"
+          "skin_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)");
       insert.BindInt64(1, role.id);
       insert.BindInt64(2, ger.type_id);
       insert.BindInt(3, ger.star);
@@ -3803,6 +3862,7 @@ bool Repository::SaveGers(Role& role) {
       insert.BindInt64(10, static_cast<int64_t>(ger.enormous_exp));
       insert.BindInt(11, static_cast<int>(ger.enormous_level));
       insert.BindInt(12, static_cast<int>(ger.enormous_skin));
+      insert.BindInt64(13, static_cast<int64_t>(ger.skin_id));
       sqlite3_step(insert.stmt);
       ger.id = sqlite3_last_insert_rowid(db_);
       continue;
@@ -3813,7 +3873,8 @@ bool Repository::SaveGers(Role& role) {
         db_,
         "UPDATE ger SET type_id=?1,level=?2,exp=?3,star=?4,intelligence_lv=?5,"
         "intelligence_exp=?6,awake_skills=?7,awake_resets=?8,"
-        "enormous_exp=?9,enormous_level=?10,enormous_skin=?11 WHERE id=?12");
+        "enormous_exp=?9,enormous_level=?10,enormous_skin=?11,skin_id=?12 "
+        "WHERE id=?13");
     stmt.BindInt(1, ger.type_id);
     stmt.BindInt(2, ger.level);
     stmt.BindInt64(3, ger.exp);
@@ -3825,7 +3886,8 @@ bool Repository::SaveGers(Role& role) {
     stmt.BindInt64(9, static_cast<int64_t>(ger.enormous_exp));
     stmt.BindInt(10, static_cast<int>(ger.enormous_level));
     stmt.BindInt(11, static_cast<int>(ger.enormous_skin));
-    stmt.BindInt64(12, ger.id);
+    stmt.BindInt64(12, static_cast<int64_t>(ger.skin_id));
+    stmt.BindInt64(13, ger.id);
     sqlite3_step(stmt.stmt);
   }
   // Drop the rows this role no longer owns.  Without this, removing a spirit
@@ -4159,6 +4221,34 @@ bool Repository::SavePetRaise(const Role& role) {
   return true;
 }
 
+bool Repository::SaveGerSkins(const Role& role) {
+  if (!role.ger_skins_dirty) return true;
+  {
+    Statement del(db_, "DELETE FROM role_ger_skin WHERE role_id=?1");
+    del.BindInt64(1, role.id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] clear ger skins failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  std::vector<uint32_t> skin_ids(role.owned_ger_skins.begin(),
+                                 role.owned_ger_skins.end());
+  std::sort(skin_ids.begin(), skin_ids.end());
+  for (uint32_t skin_id : skin_ids) {
+    Statement stmt(db_,
+                   "INSERT INTO role_ger_skin(role_id,skin_id) VALUES(?1,?2)");
+    stmt.BindInt64(1, role.id);
+    stmt.BindInt64(2, static_cast<int64_t>(skin_id));
+    if (sqlite3_step(stmt.stmt) != SQLITE_DONE) {
+      std::fprintf(stderr, "[db] insert role_ger_skin failed: %s\n",
+                   sqlite3_errmsg(db_));
+      return false;
+    }
+  }
+  return true;
+}
+
 bool Repository::SaveTeamTags(const Role& role) {
   if (!role.team_tags_dirty) return true;
   {
@@ -4465,6 +4555,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   const bool balance_trainer_ok = SaveBalanceTrainer(role);
   const bool pet_raise_ok = SavePetRaise(role);
   const bool team_tags_ok = SaveTeamTags(role);
+  const bool ger_skins_ok = SaveGerSkins(role);
   const bool equips_ok = SaveEquips(role);
   const bool item_levels_ok = SaveItemLevels(role);
   const bool item_enchants_ok = SaveItemEnchants(role);
@@ -4509,7 +4600,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   if (!row_ok || !gers_ok || !ger_crystals_ok || !formation_ok || !mirage_ok || !items_ok || !medals_ok ||
       !medal_states_ok || !medal_tasks_ok || !talents_ok || !trainer_ok ||
       !trainer_prof_ok || !brood_ok || !balance_trainer_ok || !pet_raise_ok ||
-      !team_tags_ok || !equips_ok || !item_levels_ok ||
+      !team_tags_ok || !ger_skins_ok || !equips_ok || !item_levels_ok ||
       !item_enchants_ok ||
       !item_up_stars_ok || !item_ranks_ok || !item_legends_ok ||
       !item_exps_ok || !item_rank_over_tims_ok || !item_z_attrs_ok ||
@@ -4581,6 +4672,7 @@ bool Repository::SaveRoleImpl(Role& role, int64_t replaced_ger_id,
   role.balance_trainer_parts_dirty = false;
   role.pet_raise_dirty = false;
   role.team_tags_dirty = false;
+  role.ger_skins_dirty = false;
   return true;
 }
 

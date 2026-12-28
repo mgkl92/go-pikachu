@@ -2282,6 +2282,8 @@ void World::HandleCommand(SessionState* session, uint16_t cmd, SerBuffer* in, Se
     case kCmdGerSetTag: OnGerSetTag(session, in, out); break;
     case kCmdGerChangeTag: OnGerChangeTag(session, in, out); break;
     case kCmdGerSavedTag: OnGerSavedTag(session, in, out); break;
+    case kCmdGerSkinList: OnGerSkinList(session, in, out); break;
+    case kCmdGerSkinSelect: OnGerSkinSelect(session, in, out); break;
     case kCmdGerDetail: OnGerDetail(session, in, out); break;
     case kCmdAlphaGerBagList: OnAlphaGerBagList(session, in, out); break;
     case kCmdAlphaGerAttr: OnAlphaGerAttr(session, in, out); break;
@@ -2899,7 +2901,7 @@ void World::WriteGerSnapshot(const Role& role, const Ger& ger, SerBuffer* out) {
     for (uint16_t candidate : resets) out->WriteU32(candidate);
   }
   out->WriteU16(0);                                   // 10 damage-rate rows (none)
-  out->WriteU32(0);                                   // 11 skinID
+  out->WriteU32(ger.skin_id);                         // 11 skinID
   out->WriteU32(proto == nullptr ? 0 : proto->Attribute(27));  // 12 speed
   // 13 artifact level. Level 0 makes the formation screen index the artifact
   // table with -1 (PM_LayerFormationGerEquip::onResetWnd+2576), so keep it at 1.
@@ -2951,7 +2953,7 @@ void World::WriteGerAlphaData(const Role& role, const Ger& ger,
   out->WriteU64(0);  // u128 fightPower high limb
   out->WriteU64(fight_power);
   out->WriteU64(ger.exp);
-  out->WriteU32(0);  // skinID
+  out->WriteU32(ger.skin_id);  // skinID
   WriteGerAlphaAttrs(role, ger, out);
   out->WriteU16(0);  // breakLevel
   out->WriteU16(0);  // extra attribute rows
@@ -7707,6 +7709,97 @@ void World::OnGerChangeTag(SessionState* session, SerBuffer* in,
               snapshot.members.size());
 }
 
+void World::OnGerSkinList(SessionState* session, SerBuffer* in,
+                          SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t ger_uid = 0;
+  if (role == nullptr || !in->ReadU64(&ger_uid) || !in->eof()) {
+    out->WriteU64(0);
+    out->WriteU16(0);
+    out->WriteU16(0);
+    return;
+  }
+  const Ger* ger = nullptr;
+  if (ger_uid != 0 && ger_uid <= static_cast<uint64_t>(INT64_MAX)) {
+    ger = role->FindGer(static_cast<int64_t>(ger_uid));
+  }
+  out->WriteU64(ger_uid);
+  if (ger == nullptr || catalog_ == nullptr) {
+    out->WriteU16(0);
+    out->WriteU16(0);
+    return;
+  }
+  // PM_GerSkinManager::sc_ger_skin_list reads the ger uid, then the skin id
+  // list (u16 n + n x u32), then a parallel state list (u16 n + n x u32):
+  // 0 unowned, 1 owned, 2 selected. The client overrides the selected entry
+  // to 2 on its own, and onResetWnd maps 0 -> unlock button, 1 -> select
+  // button, 2 -> none.
+  const std::vector<uint32_t> skins =
+      catalog_->GerSkinIdsForType(ger->type_id);
+  const size_t count = std::min<size_t>(skins.size(), 0xFFFF);
+  out->WriteU16(static_cast<uint16_t>(count));
+  for (size_t i = 0; i < count; ++i) out->WriteU32(skins[i]);
+  out->WriteU16(static_cast<uint16_t>(count));
+  for (size_t i = 0; i < count; ++i) {
+    uint32_t state = 0;
+    if (ger->skin_id == skins[i]) {
+      state = 2;
+    } else if (role->owned_ger_skins.count(skins[i]) != 0) {
+      state = 1;
+    }
+    out->WriteU32(state);
+  }
+  std::printf("[world] ger skin_list role=%lld ger=%llu type=%u skins=%zu "
+              "selected=%u\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid), ger->type_id,
+              count, ger->skin_id);
+}
+
+void World::OnGerSkinSelect(SessionState* session, SerBuffer* in,
+                            SerBuffer* out) {
+  Role* role = RoleOf(session);
+  uint64_t ger_uid = 0;
+  uint32_t skin_id = 0;
+  if (role == nullptr || !in->ReadU64(&ger_uid) || !in->ReadU32(&skin_id) ||
+      !in->eof()) {
+    out->WriteU8(kGerSkinFailed);
+    return;
+  }
+  if (ger_uid == 0 || ger_uid > static_cast<uint64_t>(INT64_MAX)) {
+    out->WriteU8(kGerSkinFailed);
+    return;
+  }
+  Ger* ger = role->FindGer(static_cast<int64_t>(ger_uid));
+  if (ger == nullptr) {
+    out->WriteU8(kGerSkinFailed);
+    return;
+  }
+  if (skin_id != 0) {
+    if (catalog_ == nullptr ||
+        !catalog_->IsGerSkinForType(skin_id, ger->type_id) ||
+        role->owned_ger_skins.count(skin_id) == 0) {
+      out->WriteU8(kGerSkinFailed);
+      return;
+    }
+  }
+  if (ger->skin_id != skin_id) {
+    const Role old_role = *role;
+    ger->skin_id = skin_id;
+    if (!repository_->SaveRole(*role)) {
+      *role = old_role;
+      out->WriteU8(kGerSkinFailed);
+      return;
+    }
+  }
+  out->WriteU8(kGerSkinOk);
+  out->WriteU64(ger_uid);
+  out->WriteU32(skin_id);
+  std::printf("[world] ger skin_select role=%lld ger=%llu skin=%u\n",
+              static_cast<long long>(role->id),
+              static_cast<unsigned long long>(ger_uid), skin_id);
+}
+
 void World::OnGerSavedTag(SessionState* session, SerBuffer* in,
                           SerBuffer* out) {
   Role* role = RoleOf(session);
@@ -12412,11 +12505,71 @@ bool IsExclusiveDecomposeItem(uint16_t type) {
 
 void World::OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out) {
   Role* role = RoleOf(session);
+  if (role == nullptr) {
+    out->WriteU8(1);
+    return;
+  }
   uint32_t item_id = 0;
   uint32_t count = 0;
   uint64_t ger_slot = 0;
-  if (role == nullptr || !in->ReadU32(&item_id) || !in->ReadU32(&count) || !in->ReadU64(&ger_slot)) {
+  uint64_t item_uid = 0;
+  // The real client (ItemManager::cs_item_use @0x1d93db4) sends {u64 uid,
+  // u32 count}, 12 bytes. The old tests and the legacy MVP request use
+  // {u32 itemID, u32 count, u64 gerSlot}, 16 bytes. Accept both so the
+  // exp-potion tests stay valid while real skill/skin item uses work.
+  if (in->readable() == 12) {
+    if (!in->ReadU64(&item_uid) || !in->ReadU32(&count) || !in->eof() ||
+        item_uid == 0 || item_uid > UINT32_MAX || count == 0) {
+      out->WriteU8(1);
+      return;
+    }
+    item_id = static_cast<uint32_t>(item_uid);
+  } else if (in->readable() == 16) {
+    if (!in->ReadU32(&item_id) || !in->ReadU32(&count) ||
+        !in->ReadU64(&ger_slot) || !in->eof()) {
+      out->WriteU8(1);
+      return;
+    }
+    item_uid = static_cast<uint64_t>(item_id);
+  } else {
     out->WriteU8(1);
+    return;
+  }
+  // Type-19 skin items (ids 1001..1381) are keyed by the SuperGer_Skin_2
+  // table and unlock the skin for the whole role. First use consumes the
+  // Stack-1 item, persists role_ger_skin and pushes 0x28D1 sc_ger_skin_unlock
+  // ({u32 skinID}) so PM_LayerGerSkinUnlockShow pops up. sc_item_use status 1
+  // reads {u64 uid, u32 count} and removes the item from the client bag.
+  // SuperGer_Skin_2 keys the skin by its item id (skinid == Type-19 item id),
+  // so membership in the table is the only gate; FindGerSkinOwner returns the
+  // owner spirit type, not the skin id.
+  const uint32_t skin_id = item_id;
+  if (catalog_ != nullptr && catalog_->FindGerSkinOwner(skin_id) != 0) {
+    if (count != 1 || role->FindItem(item_id) == nullptr ||
+        role->owned_ger_skins.count(skin_id) != 0) {
+      out->WriteU8(2);
+      return;
+    }
+    const Role old_role = *role;
+    if (!role->ConsumeItem(item_id, 1)) {
+      out->WriteU8(2);
+      return;
+    }
+    role->owned_ger_skins.insert(skin_id);
+    role->ger_skins_dirty = true;
+    if (!repository_->SaveRole(*role)) {
+      *role = old_role;
+      out->WriteU8(2);
+      return;
+    }
+    SerBuffer unlock;
+    unlock.WriteU32(skin_id);
+    QueueStatePush(session->id, kScGerSkinUnlock, unlock.raw(), false);
+    out->WriteU8(1);
+    out->WriteU64(item_uid);
+    out->WriteU32(count);
+    std::printf("[world] item use skin unlock role=%lld item=%u skin=%u\n",
+                static_cast<long long>(role->id), item_id, skin_id);
     return;
   }
   if (!role->ConsumeItem(item_id, count)) {
@@ -12440,7 +12593,7 @@ void World::OnItemUse(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // reload inside the 1 Hz autosave window hands the item back or drops the exp.
   repository_->SaveRole(*role);
   PushAchievementChange(session, {kTaskConditionFightPower});
-  // Real layout (ItemManager::sc_item_use): u8, u64, u32.
+  // Legacy exp-potion reply kept stable for the existing vertical tests.
   out->WriteU8(0);
   out->WriteU64(static_cast<uint64_t>(ger_slot));
   out->WriteU32(gained);
