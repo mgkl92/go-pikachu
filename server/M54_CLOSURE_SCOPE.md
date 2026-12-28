@@ -145,7 +145,25 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 
 > 注：`TK_NodeHuLao` 是客户端历史内部类名，`PM_LLTowerInterface`（type 202「铃铃塔」）仅是受 `getIsHulaoOnLine` 控制的旧限时活动入口，`function_rule` 无对应规则、当前服务端也无活动状态，属于当前《去吧皮卡丘》不可进入的残留，直接忽略。另一组内部类 `TK_LayerHuaRong` / `TK_NodeHuaRong` 对应 type 203 当前玩法「无尽深渊」（`function_rule` 705 与 `huarong_*` 配表），不按旧名「华容道」处理。
 
-- **A3b 进展**：切片 40 已完成符文争夺战（StoneWar）剩余 8 条请求取证冻结
+- **A3b 进展**：切片 41 已完成无尽深渊（type 203，客户端内部类
+  `TK_LayerHuaRong` / `TK_NodeHuaRong`）取证冻结（12 个已登记请求命令 =
+  18 条 generated stub 记录，另有 `TK_NodeHuaRong::onSweepClick` 内联发出的
+  `0x2c73` 未进 protocol.yaml/stub_report；请求
+  `0x2c25 info/0x2c28 info_on/0x2c2f last_rank_list/0x2c31 cur_rank_list/
+  0x2c39 buy/0x2c43 fight/0x2c57 rank/0x2c60 open_time/0x2c6a succ_reward/
+  0x2c6d select/0x2c6f pass/0x2c71 reward_view`，应答
+  `0x2c26/0x2c27/0x2c29/0x2c30/0x2c32/0x2c3a/0x2c44/0x2c58/0x2c61/0x2c6b/
+  0x2c6e/0x2c70/0x2c72`，未登记失败应答 `0x2c2a`、扫荡 `0x2c73→0x2c74`
+  与推送 `0x2c4d/0x2c76`；入口 `xml/functions` type 203 无尽深渊 20 级 /
+  `courtmoudle` type 203 unlocklv 20；配表仅 `huarong_dungeon` 192 行
+  （4 难度 ×3 路径 ×16 关，除 Name/addMorale/boss_postion/dungeon_icon 外
+  Number/coin/exprole/expgeneral/dropitem1/2 全 0）、`huarong_pass_reward`
+  31 个阈值（10..300，200 重复）、`huarong_star_reward` 4×前 10 名金币，
+  规则 705 仅文本；缺关卡行到 300 关的映射、敌人阵容/等级/数值、闯关与
+  扫荡奖励内容、鼓舞上限与次数恢复、自动战斗门槛、跨玩家当前/上期排行与
+  每日/赛季结算、称号 needtype 6 进度；schema v86 无任何 hron 状态，12 条
+  命令保留 generated stub（`0x2c73` 未注册），移入 §6；无代码/schema 改动，
+  基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.52），叠加此前切片 40 已完成符文争夺战（StoneWar）剩余 8 条请求取证冻结
   （`PM_StoneWarData` / `PM_LayerStoneWarFight` / `TK_RoleData`：请求
   `0x2ab6 compose/0x2ab8 get_target/0x2abb fight/0x2abd use_protect/
   0x2abf buy_attacktime/0x2ac2 fight_ten/0x2ac7 multi_compose/0x2ac5
@@ -404,8 +422,9 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
   `PM_ZoomMapManager` 等）
   按入口/结算证据重新排序（下一候选 `PM_ShadowPvpManager`、
-  无尽深渊 type 203（内部类 `TK_LayerHuaRong` / `TK_NodeHuaRong`），
-  `PM_BountyManager` 已在切片 21 实现赏金 5 条；`TK_NodeHuLao` 旧活动直接忽略）；3v3 其余
+  `TK_UnionChapterData`/`TK_UnionWarDataManager`；无尽深渊 type 203 已在
+  切片 41 冻结；`PM_BountyManager` 已在切片 21 实现赏金 5 条；`TK_NodeHuLao`
+  旧活动直接忽略）；3v3 其余
   刷新/战斗/调序/自己战报/回放写接口仍留在 A3b-core 待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
   largefight、WorldKing、公会战、xbattle/mbattle、爬塔、极限战等可进入玩法，
@@ -1873,6 +1892,62 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     `world.cpp:17462` 仍固定输出全零 info 默认帧。8 条全为 generated stub 且
     依赖多于一名玩家的碎片/战斗闭环，保留 stub 并移入延期；无代码/schema 改动，
     基线 577/543/408-848 不变。
+
+- 无尽深渊（type 203，内部类 `TK_LayerHuaRong` / `TK_NodeHuaRong`；切片 41 冻结）：
+  - 请求/应答：12 个已登记请求号——`0x2c25 cs_hron_info`（`TK_EventManager` /
+    `TK_LayerHuaRong` 双注册；开放回 `0x2c26 {u8 challengeTimes,u16 bestScore,
+    u8 star,u8 isSelected,u32 maxBuff}`，未开放回 `0x2c27 {u32 beginTime}`）、
+    `0x2c28 cs_hron_info_on`→`0x2c29 {u16 curDungeonNum,u16 attackAdd,u16 hpAdd,
+    u32 morale,u16 dungeonID1,u16 dungeonID2,u16 dungeonID3,u16 havePassReward,
+    u8 challengeTimes,u8 lastFightResult,u16 bestRank,u32 maxBuff}`（失败另有
+    `0x2c2a {u8 reason 1..3}`，未登记）、`0x2c2f last_rank_list {u8}`→
+    `0x2c30` / `0x2c31 cur_rank_list {u8}`→`0x2c32` 均为 `{u8 star,u16 count,
+    count×{String name,u16 score,u32 roleID}}`、`0x2c39 buy {u8 buffType,u16
+    moraleCost}`→`0x2c3a {u8 status,1 时 u8 unused+u32 morale+u16 attackAdd+
+    u16 hpAdd}`（2..6 文案）、`0x2c43 fight {u8 slot 1..3}`→`0x2c44 {u8 result,
+    1 时 u16 unused+TK_NetStructFight::sc_fight_request+sc_fight_reward}`（2..7
+    文案）、`0x2c57 rank {}`→`0x2c58 {u16 bestScore,u16 rank}`、`0x2c60
+    open_time {}`→`0x2c61 {u32 beginTime,u8 star,u8 isSelected}`、`0x2c6a
+    succ_reward {}`→`0x2c6b`（`protocol.yaml` 只记 u8，实际 status=0 后还读
+    完整 `TK_RewardData`）、`0x2c6d select {u8 difficulty}`→`0x2c6e {u8
+    status}`、`0x2c6f pass {}`→`0x2c70 {u8 vipNeed,u16 levelNeed}`、`0x2c71
+    reward_view {u8 star,u16 rounded}`→`0x2c72 {u8 status,1 时 u16 unused+
+    TK_RewardData}`（protocol.yaml 请求/应答形状均错）。另 `0x2c73` 由
+    `TK_NodeHuaRong::onSweepClick` 内联发出（无命名 cs 函数，未进
+    protocol.yaml/stub_report，服务端无 Register）→`0x2c74 {u8 status,1 时
+    u16 A+u16 morale+u16 count+count×TK_RewardData}`；无请求推送
+    `0x2c4d sc_hron_stop {u16 bestScore,u16 rank}` 与 `0x2c76
+    sc_hron_update_histroy {skip u8,u16 bestRank}`。
+  - 入口：`xml/functions:78` type 203「无尽深渊」level 20 vip 1、
+    `courtmoudle:21` unlocklv 20（`obj_entrance_huarong2.ccbi`）；
+    `PM_AbssyInterface::getFunctionType=0xcb`，`onEntryClicked` 发 `0x2c25`，
+    `createFunctionDialog` 建 `TK_LayerHuaRong`；`TK_SceneLoading`、
+    `PM_NodeEntranceIndexUnit`、`PM_RefreshManager::functionAbyss` 发
+    `0x2c25/0x2c60/0x2c6f`；`role_level_limit:16` 另有 `rolehuarong=25`
+    与入口 20 级不一致。
+  - 配表/数值：`function_rule:44`（type 705）只有规则文本（每天 8:00–24:00、
+    4 难度 × 简/普/难三关、每日 3 次、每 10 关闯关奖励、勇气 +10/+15/+20、
+    失败 +60、鼓舞加全体攻击/生命、最高 20 关解锁扫荡、每 10 关区间扫荡、
+    扫荡按困难标准）；`huarong_dungeon` 192 行 = 4 难度块 ×（16 大道 +16 小道
+    +16 险道），行内仅 Name/addMorale(10/15/20)/boss_postion 6 位掩码/
+    dungeon_icon 有效，`Number/activeneedpass/costenergy/maxtimes/coin/
+    exprole/expgeneral/dropitem1/dropitem2` 全 0，且 41 个 icon 虽都命中
+    `xml/general` gertypeid，却无敌人等级/技能/阵容；规则/`huarong_pass_reward`
+    （31 档 10..300，200 重复）/`titles` 6001..6025（`needtype=6` 困难最高
+    30..300 共 25 档）按 300 关设计，与每路径仅 16 行及 `Number=0` 矛盾；
+    `huarong_pass_reward` 只有阈值、`huarong_star_reward` 只有 4×前 10 名金币
+    （10..500），无闯关/扫荡/成就的 `TK_RewardData` 内容；`maxBuff` 服务端
+    下发但无表，客户端仅在 `PM_NodeHuaRongBuff::updateProgress` 硬编码
+    10/20/30 勇气档与 +10/+25/+45% 试算；`vipNeed/levelNeed` 无障碍表；
+    排名需跨玩家当前/上期榜与每日/赛季重置结算。
+  - 状态/冻结结论：schema v86 无 hron 表/角色字段；12 条已登记命令全部落在
+    `generated_handlers.cpp:14012-14146` / `15259-15305` / `15752-15762`
+    （注册 `18624-18634`/`18720-18723`/`18756`，18 条记录含双注册与 2 个 null
+    cmd 帮助桩），桩体形状错误（`cs_hron_info` 不回包、`cs_hron_select` 缺
+    `0x2c6e` 状态、`cs_hron_fight` result=0），`0x2c73` 无注册；vertical_slice/
+    persistence_check 零命中。缺关卡映射/敌人与奖励数据及跨玩家排行状态，
+    无法形成真实战斗→推进→领奖→排行闭环；13 个请求（含 0x2c73）保留现状，
+    不写空 handler，移入延期；无代码/schema 改动，基线 577/543/408-848 不变。
 
 - A3a 残留冻结（M46m，`M18_GROWTH.md` §4.48、`M46_BATTLE_SKILL_RESEARCH.md`
   §8.40）：

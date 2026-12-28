@@ -3796,6 +3796,140 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
 
 ---
 
+## 4.52 无尽深渊冻结（M54 A3 切片 41）
+
+- 结论：type 203「无尽深渊」（客户端内部类 `TK_LayerHuaRong` / `TK_NodeHuaRong`，
+  辅助 `TK_LayerHuarongReward`、`PM_NodeHuaRongBuff`、`TK_NodeHuarongCard`）的 12 个已登记请求命令
+  （18 条 generated stub 记录）与 1 个未登记的 `0x2c73` 扫荡请求全部未实现。
+  入口与协议线序基本可还原，但核心关卡表缺敌人阵容/等级与数值、关卡行到
+  「4 难度 × 最高 300 关」的映射缺失、通关奖励与扫荡物品奖励内容为空，且排行
+  依赖跨玩家榜单与每日/赛季结算；按 M54 口径取证冻结并移入 §6，不写空 handler。
+- 入口/客户端链路：`xml/functions:78` type 203「无尽深渊」level 20 vip 1；
+  `xml/courtmoudle:21` unlocklv 20、`obj_entrance_huarong2.ccbi`；
+  `PM_AbssyInterface::getFunctionType = 0xcb`、`allowShow = 1`，
+  `onEntryClicked` 先校验 functions needLevel 再注册应答 `0x2c26/0x2c29/0x2c27`
+  并发 `cs_hron_info 0x2c25`；`createEntryDialog` 建 `PM_NodeAbssyEntry`
+  （`onResetWnd` 按 `challengeTimes != 0 && beginTime == 0` 显示活动入口），
+  `createFunctionDialog` 建 `TK_LayerHuaRong`（`init` 另检查 `xml/functions`
+  type 203 的 20 级，`role_level_limit:16` 的 `rolehuarong=25` 与之不一致，
+  客户端入口实际走 functions 等级）。启动/主城刷新点
+  `TK_SceneLoading::initDataOnFrame:107-115`、`PM_NodeEntranceIndexUnit::onResetWnd:342-344`、
+  `PM_RefreshManager::functionAbyss` 发 `0x2c25/0x2c60/0x2c6f`。面板内选难度
+  `cs_hron_select 0x2c6d`、进关 `cs_hron_fight 0x2c43`、鼓舞面板
+  `cs_hron_buy 0x2c39`、结算/通关奖励 `0x2c6a/0x2c71/0x2c73`、排行
+  `0x2c2f/0x2c31/0x2c57`。`TK_NodeHuaRong::init` 打开即发
+  `cs_hron_reward_view 0x2c71 {u8 star,u16 rounded}`。
+- 序列/命令（12 个已登记请求号全部命中 generated stub；另 0x2c73 未登记）：
+  - `0x2c25 cs_hron_info {}`（`TK_EventManager`，`TK_LayerHuaRong` 另注册
+    `cs_huarong_info`）→ 开放时 `0x2c26 sc_hron_info_wait` =
+    `{u8 challengeTimes,u16 bestScore,u8 star,u8 isSelected,u32 maxBuff}`
+    （9 字节，读后 `beginTime=0`）；未开放时 `0x2c27 sc_hron_info_stop` =
+    `{u32 beginTime}`（客户端倒计时到下次开放）。
+  - `0x2c28 cs_hron_info_on {}`（`TK_EventManager` 与 `TK_LayerHuaRong` 双注册）
+    → `0x2c29 sc_hron_info_on` = `{u16 curDungeonNum,u16 attackAdd,u16 hpAdd,
+    u32 morale,u16 dungeonID1,u16 dungeonID2,u16 dungeonID3,u16 havePassReward,
+    u8 challengeTimes,u8 lastFightResult,u16 bestRank,u32 maxBuff}`（26 字节）；
+    失败分支 `0x2c2a sc_hron_info_on_fail {u8 reason 1..3}`（`TK_LayerHuaRong`
+    注册，弹通用错误文案；未出现在 `protocol.yaml` 与 stub 表）。
+  - `0x2c2f cs_hron_last_rank_list {u8 tab}` → `0x2c30` =
+    `{u8 lastStar,u16 count,count×{String name,u16 score,u32 roleID}}`；
+    `0x2c31 cs_hron_cur_rank_list {u8 tab}` → `0x2c32` 同形（首字节
+    `curStar`）。两应答均由 `TK_EventManager` 写入列表，`TK_NodeHuaRong`/
+    `TK_LayerHuaRong` 收到后打开 `gui_huarong_rank.ccbi` 排行层。
+  - `0x2c39 cs_hron_buy {u8 buffType 1..6,u16 moraleCost}`（`PM_NodeHuaRongBuff`
+    把拖动累计的勇气消耗值作为第二参数，`TK_NodeHuaRong` 的同名空 cmd 帮助桩
+    只弹提示不发送）→ `0x2c3a`：先 `u8 status`，仅 status=1 再跟
+    `{u8 unused,u32 morale,u16 attackAdd,u16 hpAdd}`；2..6 为错误文案。
+  - `0x2c43 cs_hron_fight {u8 slot 1..3}`（`TK_NodeHuaRong` 与 `TK_EventManager`
+    双注册；UI 三个关卡按钮/自动战斗选择对应 `dungeonID1/2/3`）→ `0x2c44` 先
+    `u8 result`；result=1 时 `u16（未用） + TK_NetStructFight::sc_fight_request
+    + sc_fight_reward`，由 `FUN_01ec6ab8` 读取并把 `sc_fight_reward` 首字段
+    覆盖为当前 `huarong_dungeon.addMorale`、设 `sc_fight+0x1c=6` 后决定
+    `TK_SceneGame::scene` 或自动战斗弹窗；result=2..7 仅弹错误文案；无
+    `sc_fight_sore`。
+  - `0x2c57 cs_hron_rank {}` → `0x2c58 {u16 bestScore,u16 rank}`；另有无请求
+    推送 `0x2c4d sc_hron_stop {u16 bestScore,u16 rank}`，`TK_NodeHuaRong`
+    按同形刷新并置标志。
+  - `0x2c60 cs_hron_open_time {}` → `0x2c61 {u32 beginTime,u8 star,u8 isSelected}`
+    （6 字节）；`0x2c6f cs_hron_pass {}` → `0x2c70 {u8 vipNeed,u16 levelNeed}`
+    （自动战斗 VIP/等级门槛，客户端两者满足其一即可解锁）。
+  - `0x2c6a cs_hron_succ_reward {}` → `0x2c6b`：`protocol.yaml` 只登记 `u8`，
+    实际 `TK_EventManager::sc_hron_succ_reward` 读 `u8 status`（0 清待领标记）；
+    `TK_LayerHuarongReward::onServerMsgRecv` 在 status=0 后还继续读完整
+    `TK_RewardData` 并弹奖励图标。请求本身无领取档位/索引参数（
+    `setHRClickIndex` 仅在本地保存，未发送）。
+  - `0x2c6d cs_hron_select {u8 difficulty 1..4}` → `0x2c6e {u8 status}`；
+    status=1 置 `isSelected`，其余无文案。`protocol.yaml` 记 `0x2c6e`
+    无字段而实际消费 u8，且 `TK_LayerHuaRong` 也注册该应答。
+  - `0x2c71 cs_hron_reward_view {u8 star,u16 roundedLevel}`（`protocol.yaml`
+    误记无请求参数、应答 `u8,u16,u16`）→ `0x2c72`：先 `u8 status`，仅
+    status=1 时再 `u16（未用） + TK_RewardData`；`TK_NodeHuaRong::init` 与
+    `TK_LayerHuarongReward::cs_hron_reward_view` 发 `u8 star` 和
+    `(curDungeonNum/10+1)*10`，`TK_LayerHuarongReward::init` 发 `(curDungeonNum/10)*10`。
+  - `0x2c73 cs_hron_sweep {}`：由 `TK_NodeHuaRong::onSweepClick` 内联写包
+    （无命名 `cs_` 函数，未进 `protocol.yaml`/stub_report，服务端当前无注册）
+    → `0x2c74`：先 `u8 status`；status=1 时
+    `{u16 A,u16 morale,u16 count,count×TK_RewardData}`，客户端置
+    `curDungeonNum=A-1`、置 `morale`、合并礼物并打开 `TK_LayerSweep`，随后
+    再发 `0x2c71`；status=2/4 与 3/5 分别为两组错误文案；`protocol.jsonl`
+    把 0x2c74 误判为 `<EXTERNAL>::sprintf` 空载荷。
+  - 推送 `0x2c76 sc_hron_update_histroy {skip u8,u16 bestRank}`（无发送请求，
+    `TK_EventManager` 更新 bestRank）；`0x2c4d` 同上无请求。stub_report 统计
+    18 条记录中 `TK_EventManager` 11 条、`TK_LayerHuaRong` 3 条、
+    `TK_LayerHuarongReward` 1 条、`TK_NodeHuaRong` 2 条、
+    `PM_NodeHuaRongBuff` 1 条（两个 null cmd 帮助桩），去重后 12 个命令号；
+    `0x2c73`、`0x2c2a`、`0x2c6e`、`0x2c74` 均未在 stub_report 中登记。
+- 配表/数值缺口：
+  - `xml/function_rule:44`（type 705）只有规则文本：每天 8:00–24:00 开放、4 个
+    难度各含简单/普通/困难三关、每日 3 次挑战、每天自选难度后不可改、每 10 关
+    发闯关奖励、勇气值 +10/+15/+20（失败 +60）、消耗勇气获得全体精灵生命/攻击
+    鼓舞、最高通关 20 关解锁扫荡、每 10 关一区间且扫荡至前一区间第一关、
+    扫荡勇气与物品按困难标准。无结构化开放时间、每日重置时刻、赛季/榜单结算。
+  - `xml/huarong_dungeon` 共 192 行（ID 1..192）：`Name` 只有大道 64 行
+    （`addMorale=10`）、小道 64 行（15）、险道 64 行（20），每 48 行为一个
+    难度块（16 大道 + 16 小道 + 16 险道）×4 块；`dungeon_icon` 41 种取值
+    全部能命中 `xml/general` 的 `gertypeid`，`boss_postion` 为 6 位占位掩码；
+    **其余全部字段 `Number/activeneedpass/costenergy/maxtimes/coin/exprole/
+    expgeneral/dropitem1/dropitem2` 在 192 行全为 0**。表只有图标、占位掩码、
+    勇气值，没有敌人 ID/等级/技能/星级/阵容，也没有每关金币/经验/掉落。
+  - 规模矛盾：规则、`huarong_pass_reward`（31 个阈值，10..300 每 10 一档，
+    200 重复）、以及 `xml/titles` 6001..6025「深渊冒险家」（`needtype=6`，
+    困难历史最高 30/50/.../290/300 共 25 档）都按最高 300 关设计，但
+    `huarong_dungeon` 的 4×3×16 只提供 16 行/路径；缺 `(难度,curDungeonNum)
+    → dungeonID1/2/3` 的映射或循环规则，且行内 `Number=0` 无任何关卡序号。
+  - `huarong_pass_reward` 只有 `levelreward` 阈值，无奖励物品/数量/货币字段；
+    `huarong_star_reward` 只有 4 个 `star`（1..4）各 rank 1..10 的 `gold`
+    （10..500），只够做排行榜金币奖励，不含闯关/扫荡/成就物品奖励。
+    `cs_hron_reward_view`、`cs_hron_succ_reward`、`0x2c74` 都要回完整
+    `TK_RewardData`（coin/roleExp/gerExp/gold/reputation + item/ger 列表），
+    服务端无任何表可推出这些字段；`TK_LayerHuarongReward::init` 还依赖
+    `huarong_pass_reward` 的下一档提示，但具体领奖档位不由请求携带。
+  - 勇气/鼓舞：`maxBuff` 由服务端在 `0x2c26/0x2c29` 下发但无配表；
+    客户端 `PM_NodeHuaRongBuff::updateProgress` 仅硬编码 UI 试算（type 1/4 每
+    10 勇气 +10% 攻击/生命，2/5 每 20 +25%，3/6 每 30 +45%），`cs_hron_buy`
+    传 `{u8 type,u16 cost}` 由服务端校验；无鼓舞上限、初始值、次数/重置与
+    服务端公式表。每日 3 次挑战来自规则文本，`challengeTimes` 扣减/恢复时刻
+    无配置；`vipNeed/levelNeed`（自动战斗门槛）无表可查。
+  - 跨玩家排行：`0x2c30/0x2c32` 需 10 名玩家 name/score/roleID，`0x2c58` 需
+    bestScore+rank，`huarong_star_reward` 按 `star` 1..4 × rank 1..10 发金币；
+    需按难度分开的当前榜/上期榜、同分排序、每日/赛季重置与结算发奖，单服
+    单玩家无真实数据源；称号 25 档 `needtype=6` 也需困难最高关进度驱动。
+- 服务端状态/schema 缺口：schema v86 无任何无尽深渊表/角色字段（每日难度与
+  isSelected、curDungeonNum、各难度 bestScore/bestRank、morale/attackAdd/hpAdd/
+  maxBuff、challengeTimes、lastFightResult、待领闯关奖励与已领档位、扫荡记录、
+  当前/上期排行快照、战斗记录均未建模）；`include/pkq/world.hpp` /
+  `src/repository.cpp` / `src/world.cpp` 无 hron 处理器，`stub_report` 的 12 条
+  命令全部落在 generated stub（`src/generated_handlers.cpp:14012-14146、
+  15259-15305、15752-15762`，注册 `18624-18634、18720-18723、18756`），且
+  `0x2c73` 无 Register；`cs_hron_info` 桩不回包、`cs_hron_select` 桩不回
+  `0x2c6e` 状态、`cs_hron_fight` 桩回 result=0 被客户端忽略。`vertical_slice`
+  与 `persistence_check` 对 `hron/huarong` 零命中。13 个请求（含未登记 0x2c73）
+  保留现状不写空 handler，登记入 §6 延期；无代码/schema 改动，基线维持
+  `vertical_slice` 577 / `persistence_check` 543 /
+  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。
