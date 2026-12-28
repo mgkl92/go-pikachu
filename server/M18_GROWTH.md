@@ -1611,6 +1611,111 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   改动（仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
   `stub_report --no-log` 407/849 不变。
 
+## 4.27 冒险/战役冻结（M54 A3 切片 24）
+
+- 范围：`PM_CampaignManager` 14 条（`0x3fad info → 0x3fae`、
+  `0x3faf challenge → 0x3fb0`、`0x3fb1 raid → 0x3fb2`、`0x3fb3
+  offline_reward → 0x3fb4`、`0x3fb6 use_elixir → 0x3fb7`、`0x3fb8
+  buy_quick → 0x3fb9`、`0x3fba get_pass_reward → 0x3fbb`、`0x3fbc
+  chapter_info → 0x3fbd`、`0x3fbe set_reward_chapter → 0x3fbf`、`0x3fc1
+  start_reward → 0x3fc2`、`0x3fc4 challenge_boss → 0x3fc5`、`0x3fc6
+  rank → 0x3fc8`、`0x400e package_full`、`0x400f package_ok`，另推
+  `0x3fb5 sc_xbattle_tri`）。入口 `xml/functions` type 303“冒险”1 级，
+  `PM_CampaignInterface::getFunctionType=0x12f`、`allowShow=1`、
+  `onLoadingScene` 发 `0x3fad` 与 `0x3fb3`；`PM_FunctionManager::init` 注册
+  `0x12f`。同一 `PM_LayerCampaign` 也被 `TK_LayerFirstLogin`/
+  `TK_SceneRoleCreate` 用 `createSlectGer` 进入新手选宠（chapter 10000，
+  4 个固定 starter id `0x140a/0x1400/0x139c/0x13ec`，走既有
+  `cs_role_select_ger 0x27c6` 与服务端 starter 逻辑）。
+- 客户端可达/不可达：
+  - `info` 调用点 `PM_CampaignInterface::onLoadingScene`、
+    `PM_LayerCampaign::toRequireFresh`；`offline_reward` 由
+    `onLoadingScene` 发出；`chapter_info` 只由 manager 内部在收到 `info`/
+    `get_pass_reward`/`set_reward_chapter` 后自动发；`challenge_boss`/
+    `start_reward` 由 `PM_LayerCampaign::onChangellengeBoss`（能量>0 时）；
+    `rank` 由 `PM_LayerCampaign::onCampaignRankClicked` 与
+    `PM_LayerAbsolvedIland::onCampaignRankClicked`；`use_elixir` 仅
+    `PM_CampaignManager` 自身定义。
+  - 普通战斗链 `cs_xbattle_challenge/raid/use_elixir/buy_quick/
+    get_pass_reward/set_reward_chapter/package_full/package_ok` 在 readable
+    里均无外部调用点；`PM_LayerCampaign` 的 `onFastClick`、`onGetTaskReward`、
+    `toFight`、`toGetReward`、`bettack`、`resetMap`、`initTask`、`onMapClick`
+    等是 4 字节空实现/直接 return。`start_reward` 的应答 `0x3fc2` 未在
+    `PM_CampaignManager::onServerMsgRecv` 注册；`package_full`/`package_ok`
+    把应答 cmd 设为与请求相同（`0x400e`/`0x400f`）且同样无 handler。
+- 线序（客户端实际读法）：
+  - `sc_info`=`{u16 chapterID, u32 buyQuickCount, u32 quickFightSec,
+    u8 buyQuickToday, u32 coin, u32 exp, u16 raidTimes}`，随后客户端自动发
+    `cs_chapter_info(chapterID)`。
+  - `sc_challenge`=`{u8 status}`，status∈{1,3} 算成功，其中 status=1 再读
+    `{u16 rewardCount, rewardCount×PM_RewardInfo, u16 dungeonID}`；status=4
+    显示错误消息。客户端按 `dungeonID` 把对应 `<ger type=1>` 标记已过并
+    passTimes+1（≤times）。
+  - `sc_raid`=`{u8 status}`，status=1 再读 `u16 count + count×
+    PM_CampaignRaidData {u8 result, u16 rewardCount+PM_RewardInfo×n,
+    u16 dungeonID}`，并把请求第二个 short 累加到 raidTimes；status 3/5/其它
+    显示消息。请求 `cs_raid(u16,u16)` 第一参数用途无调用点可证。
+  - `sc_offline_reward`=`{u32 offlineSec, u16 rewardCount+rewardCount×
+    PM_RewardInfo, u16 triCount}`；客户端把每个 RewardInfo 的 roleExp 通过
+    `TK_RoleData::onOffLineExp` 更新，保存 offlineSec/triCount。
+  - `sc_tri`（push `0x3fb5`）=`{u16 eventID, u16 rewardCount+
+    rewardCount×PM_RewardInfo}`，时间戳由客户端取服务器当前时间；事件队列
+    最多保留 20 条（满 20 删除队首）。
+  - `sc_use_elixir` 仅 `{u8 status}`；请求 `{u64 itemUID, i8 hours/count}`，
+    客户端读物品模板 `Desc`（`ItemTemplete+0x68`）里第一段连续数字，乘
+    `60` 再乘 signed char 参数作为本地 offlineSec 显示，收包后强制
+    offlineSec=0。
+  - `sc_buy_quick`=`{u8 status[, u32 ignored, u32 triCountLow16, u16
+    rewardCount+PM_RewardInfo×n]}`；status∈{2,3,4} 为错误，其它成功。
+    客户端用接收前 `buyQuickCount` 计算 `offlineSec = min(buyQuickCount,
+    120)*60 + 10800`，然后 `buyQuickCount++`、`quickFightToday++`、
+    `quickFightSec = max(serverNow, quickFightSec)+300`；请求本身无参数，
+    无价格/货币字段。
+  - `sc_get_pass_reward` success status=1 读 `{u16 rewardCount+
+    PM_RewardInfo×n, u16 nextChapterID}`；客户端把 isGetReword 置 3、把
+    chapterID/prossChapterID 改为 nextChapter 并重发 chapter_info。
+  - `sc_chapter_info`=`{u8 status, u16 gerCount, gerCount×{u16
+    dungeonID,u8 passTimes}, u32 coin, u32 exp}`；status=3 表示查看的是旧/
+    非当前章节（client 在 current != progress 时强制 3），status 值还用于结束
+    判定。
+  - `sc_set_reward_chapter` 仅 `{u8 status}`，收包后立即重发 chapter_info；
+    请求 short 由客户端先写入本地 chapterID。
+  - `sc_challenge_boss` 仅 `{u8 status}`（1 表示把 isGetReword 0/1→2；2/3/4/6
+    各自弹消息），请求无参也没有 Boss ID 或奖励数据；`sc_start_reward`
+    应答为空且客户端未注册。
+  - `sc_rank`=`PM_CampaignRankData self + u16 count + count×
+    PM_CampaignRankData + u32 firstSkinID`。`PM_CampaignRankData::Read`
+    线序为 `{u32 rank, string name, u32, u8, u8, u128, u32, u16, u8, u8,
+    u16, u8, u8, u16}`（对应 +0x18/string+0x48/+0x1c/+0x38/+0x39/
+    +0x28/+0x3c/+0x42/+0x21/+0x20/+0x40/+0x44/+0x45/+0x46）。
+- 配表/证据缺口：
+  - `campaign_area`：5 area，共 346 chapter 引用（60/66/69/71/80）；
+    `campaign_chapter`：347 chapter（10000 + 10001..10346）、347 task、
+    3934 `<ger>`、1812 `<reward>`。除 10000 的 starter 奖励
+    `{rewardtype 2, 5130×1}` 外全部为 rewardtype 1（钻石/金币/道具）；
+    `campaign_event` 16 条（4 条 type1→20001×1、8 条 type2→24×1、4 条
+    type3→5130×1）；`campaign_reward_icon` 仅 4 个 icon；`campaign_conversation`
+    为剧情文本。`initTemp` 解析器虽有 `bossid/bossrank/bossreward/coin/exp`
+    分支，但 `campaign_chapter` 0 条出现（全部为 0/缺省），因此 Boss/章节
+    `coin/exp` 数据不存在。
+  - 战斗门槛/怪物属性只能映射 `gertype` 到 `xml/general`（如 5130 皮卡丘
+    5★、22025 皮宝宝 2★）和 `gerrank` 0/10/30，但无关卡强度/等级/技能配置，
+    也没有 `cs_xbattle_challenge` 的奖励来源（task reward 是章节级
+    `get_pass_reward` 用，非单个 ger 奖励）。
+  - 挂机系统整块数值缺失：offline coin/exp 速率与上限、离线累计起点、
+    `triCount` 上限与事件间隔/概率/权重、`sc_tri` 触发条件、挂机奖励领取
+    额度；`quick` 无购买成本/货币/每日上限/价格，客户端只硬编码 300s 冷却和
+    `min(count,120)*60+10800` 展示时长；elixir 仅 20080..20084 五件物品
+    Desc 文本含 30/60/120/180/360 分钟收益，无服务端时长/收益配表；`raid`
+    无次数/成本/扫荡规则；`rank` 无赛季/榜单/首名皮肤奖励/发奖状态。
+  - 服务端 Role/repository/catalog 无 campaign 状态（chapterID/pross、
+    isGetReword/isAllEnd、ger passTimes/isGet、buyQuick 计数/冷却、offlineSec/
+    triCount/raidTimes、coin/exp、boss 状态、rank 数据），且关键写命令在
+    当前客户端无调用点；不写空 handler，14 条全部保留 generated stub。
+- 冻结结论：登记本切片延期（`M54_CLOSURE_SCOPE.md` §6）。无代码/schema
+  改动（仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
+  `stub_report --no-log` 407/849 不变。
+
 ---
 
 ## 5. 缺口（下一刀）

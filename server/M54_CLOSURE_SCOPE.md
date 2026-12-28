@@ -133,7 +133,14 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 23 已完成 `PM_AdvBossMananger` 挑战 Boss 7 条取证冻结
+- **A3b 进展**：切片 24 已完成 `PM_CampaignManager` 冒险/战役 14 条取证冻结
+  （`0x3fad/0x3faf/0x3fb1/0x3fb3/0x3fb6/0x3fb8/0x3fba/0x3fbc/0x3fbe/0x3fc1/
+  0x3fc4/0x3fc6/0x400e/0x400f`，另推 `0x3fb5`；入口 type 303 1 级可达，但
+  普通战斗/扫荡/快速/章节领奖/查看章节/背包满 8 条无客户端调用点且战斗 UI
+  空实现，`campaign_chapter` 无 boss/coin/exp 行，缺失挂机速率/上限/tri 事件/
+  quick 价格/elixir 公式/raid 规则/rank 赛季奖励且 Role 无战役状态，14 条保留
+  generated stub，移入 `M54_CLOSURE_SCOPE.md` §6，无代码/schema 改动，基线
+  575/538/407-849 不变，见 `M18_GROWTH.md` §4.27）。切片 23 已完成 `PM_AdvBossMananger` 挑战 Boss 7 条取证冻结
   （`0x3f49/0x3f4e/0x3f50/0x3f52/0x3f55/0x3f57/0x3f59`，另推 `0x3f54`；入口
   type 304/15 级可达，协议与 function_rule 304 规则可读，但无任何 Boss 轮换/
   血量/伤害片段/碎片奖励/VIP 购买配置表，客户端 `21000112` 本地化 JSON 缺失，
@@ -188,8 +195,8 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `M18_GROWTH.md` §4.19）。切片 15 已完成 `PM_SpecialTrainingManager` 精灵特训 5 条
   （`0x5bcd/0x5bcf/0x5bd1/0x5bd3/0x5bd5`，schema v83 四表 + v82→v83 迁移，
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
-  `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如 `PM_CampaignManager`、
-  `Proto_campDefense`、`Proto_maze`、`PM_TwinsManager`、`PM_FarmerBattleManager` 等）
+  `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如 `Proto_campDefense`、
+  `Proto_maze`、`PM_TwinsManager`、`PM_FarmerBattleManager` 等）
   按入口/结算证据重新排序；3v3 其余刷新/战斗/调序/自己战报/回放写接口仍留在
   A3b-core 待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
@@ -588,3 +595,41 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     扣费/发奖闭环。7 条全部保留 generated stub，不写空 handler；无代码/schema
     改动（仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
     `stub_report --no-log` 407/849 不变。
+- `PM_CampaignManager` 冒险/战役 14 条（`0x3fad/0x3faf/0x3fb1/0x3fb3/0x3fb6/
+  0x3fb8/0x3fba/0x3fbc/0x3fbe/0x3fc1/0x3fc4/0x3fc6/0x400e/0x400f`，另推
+  `0x3fb5`，切片 24 冻结）：
+  - 入口 type 303“冒险”1 级可达，`onLoadingScene` 发 info/offline，
+    chapter_info 由 manager 内部追发；但普通战斗/扫荡/快速/章节领奖/查看章节/
+    背包满等 8 条 `cs_*` 在 readable 无外部调用点，`PM_LayerCampaign` 战斗
+    相关方法（onFastClick/toFight/toGetReward/bettack/resetMap/initTask/
+    onMapClick 等）为 4 字节空实现；`start_reward`、`package_full/ok` 的应答
+    不在 manager 分发中。
+  - 已恢复线序：sc_info `{u16 chapterID,u32 buyQuickCount,u32 quickFightSec,
+    u8 buyQuickToday,u32 coin,u32 exp,u16 raidTimes}`；sc_challenge
+    `{u8 status[,u16 rewardCount,PM_RewardInfo×n,u16 dungeonID]}`；sc_raid
+    `{u8 status[,u16 count,count×{u8 result,u16 rewardCount+PM_RewardInfo×n,
+    u16 dungeonID}]}`；sc_offline_reward `{u32 offlineSec,u16 rewardCount+
+    PM_RewardInfo×n,u16 triCount}`；sc_tri `{u16 eventID,u16 rewardCount+
+    PM_RewardInfo×n}`；sc_use_elixir `{u8 status}`；sc_buy_quick `{u8 status[,
+    u32,u32 triCountLow16,u16 rewardCount+PM_RewardInfo×n]}`；
+    sc_get_pass_reward `{u8 status[,u16 rewardCount+PM_RewardInfo×n,
+    u16 nextChapterID]}`；sc_chapter_info `{u8 status,u16 gerCount,
+    gerCount×{u16 dungeonID,u8 passTimes},u32 coin,u32 exp}`；
+    sc_set_reward_chapter `{u8 status}`；sc_challenge_boss `{u8 status}`；
+    sc_rank `PM_CampaignRankData self + u16 count + count×PM_CampaignRankData +
+    u32 firstSkinID`（单行 14 字段 `{u32 rank,string name,u32,u8,u8,u128,u32,
+    u16,u8,u8,u16,u8,u8,u16}`）。
+  - 配表缺口：`campaign_area` 5 区 346 章、`campaign_chapter` 347 章
+    （10000 新手 + 10001..10346）347 task/3934 ger/1812 reward、
+    `campaign_event` 16 条；`initTemp` 解析器支持 bossid/bossrank/bossreward/
+    coin/exp 但 XML 0 条出现，无 Boss/章节 coin exp 数据；无普通关卡强度/
+    等级/技能与单 ger 奖励来源；挂机 coin/exp 速率、离线上限、triCount 上限
+    与事件间隔/权重、quick 价格/每日上限（客户端硬编码 300s 冷却与
+    min(buyQuickCount,120)*60+10800 展示时长）、elixir 服务端时长/收益
+    （仅 20080..20084 Desc 文本含分钟数）、raid 次数/成本、rank 赛季/榜单/
+    首名皮肤奖励全部缺失。
+  - 状态缺口：Role/repository/catalog 无 chapter/progress、pass 状态、
+    buyQuick 计数/冷却、offlineSec/triCount/raidTimes/coin/exp、boss 与 rank
+    状态；关键写命令无客户端调用点，不编造挂机经济与跨玩家排行，14 条全部
+    保留 generated stub；无代码/schema 改动（仍 v85），575/538/407-849
+    不变。
