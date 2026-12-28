@@ -143,7 +143,15 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 39 已完成 `PM_WorldRankMatchManager` 冠军排位赛 18 条
+- **A3b 进展**：切片 40 已完成符文争夺战（StoneWar）剩余 8 条请求取证冻结
+  （`PM_StoneWarData` / `PM_LayerStoneWarFight` / `TK_RoleData`：请求
+  `0x2ab6 compose/0x2ab8 get_target/0x2abb fight/0x2abd use_protect/
+  0x2abf buy_attacktime/0x2ac2 fight_ten/0x2ac7 multi_compose/0x2ac5
+  plunder_protecttime`，应答 `0x2ab7/0x2ab9/0x2abc/0x2abe/0x2ac0/0x2ac3/
+  0x2ac8/0x2ac6` 及推送 `0x2ac1`；入口 type 205「符文争夺战」60 级；依赖
+  跨玩家碎片/掠夺战斗/免战与次数恢复，服务端 schema v86 无 StoneWar 状态，
+  8 条保留 generated stub，移入 §6；无代码/schema 改动，基线 577/543/408-848
+  不变，见 `M18_GROWTH.md` §4.51），叠加此前切片 39 已完成 `PM_WorldRankMatchManager` 冠军排位赛 18 条
   请求取证冻结（17 个命令号，解析入口 type 832 `PM_WorldRankMatchInterface`
   120 级 VIP1，`onEntryClicked`/`TK_SceneLoading` 发 `0x4651/0x465a/0x4665`；
   仅加载 `worldrankmatch_reward` 30 行排名奖励表，缺赛季/匹配/三队布阵/
@@ -393,8 +401,8 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
   `PM_ZoomMapManager` 等）
-  按入口/结算证据重新排序（下一候选 `PM_LayerStoneWarFight`、`TK_NodeHuLao`、
-  `TK_NodeHuaRong`，`PM_BountyManager` 已在切片 21 实现赏金 5 条）；3v3 其余
+  按入口/结算证据重新排序（下一候选 `TK_NodeHuLao`、`TK_NodeHuaRong`、
+  `PM_ShadowPvpManager`，`PM_BountyManager` 已在切片 21 实现赏金 5 条）；3v3 其余
   刷新/战斗/调序/自己战报/回放写接口仍留在 A3b-core 待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
   largefight、WorldKing、公会战、xbattle/mbattle、爬塔、极限战等可进入玩法，
@@ -1824,6 +1832,44 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     字段恒 0。18 条全为 generated stub，单服单玩家无法形成跨服匹配/排行/
     结算闭环，保留 stub 并移入延期；无代码/schema 改动，基线 577/543/408-848
     不变。
+
+- 符文争夺战（StoneWar）剩余 8 条（切片 40 冻结）：
+  - 请求/应答：`0x2ab6 cs_plunder_compose {u32 composeID}→0x2ab7`、
+    `0x2ab8 cs_plunder_get_target {u32 targetItemID,u32 chipSlot}→0x2ab9`、
+    `0x2abb cs_plunder_fight {u32 roleID,u16 targetItemID,u8 chipSlot}→0x2abc`、
+    `0x2abd cs_use_protect {}→0x2abe`、`0x2abf cs_buy_attacktime {}→0x2ac0`、
+    `0x2ac2 cs_plunder_fight_ten {u32 roleID,u16 targetItemID,u8 chipSlot}→0x2ac3`、
+    `0x2ac7 cs_plunder_multi_compose {u32 composeID,u8 times}→0x2ac8`，以及
+    `TK_RoleData::cs_plunder_protecttime 0x2ac5→0x2ac6`；`0x2a95 cs_stone_info→
+    0x2a96` 已于 M40 实现为 19 字节默认帧。`PM_StoneWarData` 另注册推送
+    `0x2ac1 {u16 restAttackTimes,u32 nextRestTime}`。
+  - 响应字段：`0x2ab7/0x2ac8` = `{u8 status,1 时 u16 count+count×StoneChips
+    {u32 targetID,4×u16}}`；`0x2ab9` = `{u8 status,1 时 u16 count+count×
+    FightTarget {u32 roleID,u8 isMale,u16 level,String roleName,u8 title,
+    u32 head,u128 fightPower,u16 probabilityType,u8 robot}}`；`0x2abc` =
+    `{u32 seq,u8 result}`，1 时携带完整 `TK_NetStructFight::sc_fight_request`
+    +`u16 composeID`+3×u16+`u8 materialSlot` 进入 `TK_SceneGame`，2 时读
+    `u16 count+count×sc_fight_request`+4×u16+u8 并弹购买次数；`0x2ac3` =
+    `{u32 seq,u8 result}`，1 时读 `u16 count+count×u8`+`u16 composeID`+u32+u16+
+    `u8 materialSlot` 打开 `PM_LayerStoneWarFightSweep`，2 时为购买次数提示；
+    `0x2abe/0x2ac0` 均为 `{u8 status}`，status=1 后重发 `cs_stone_info`；
+    `sc_plunder_projecttime` 读 `{u8 startHour,u8 endHour}`。
+  - 入口：`xml/functions` type 205「符文争夺战」60 级 VIP1、`courtmoudle` type 205
+    unlocklv 60；`PM_StoneWarInterface::getFunctionType=0xcd`，`onEntryClicked`
+    与 `TK_SceneLoading` 发 `0x2a95/0x2ac5`；主面板选目标与槽位（0..4）后打开
+    `PM_LayerStoneWarFight`，列表刷新/战斗/十连/合成/免战/购买次数分别触发上述
+    请求。
+  - 配表/状态：`PM_StoneWarData` 构造只注册应答回调，不加载专用配表；仅复用
+    `functions/courtmoudle`、`item/item`（GenerateItemId 5001..5098：Type 39 碎片、Type 41/80–88
+    符文、20030 免战契约；`onConfirmClicked` 只允许 Type 80–88）、
+    `item/compose` 82 行、`role_vip_config`（`plunderrecovery=4` /
+    各 VIP `plunderbuymax`）与 `role_level_limit`（`roleplunder=255`，与 60 级
+    入口不一致）。缺初始/防守方碎片分布与掠夺掉率、目标池筛选刷新、攻击/保护
+    次数上限与恢复周期、购买次数成本/上限、十连解锁与扫荡奖励、免战道具消耗与
+    保护到期、开放时段及跨玩家战报状态；schema v86 无任何 StoneWar 表/字段，
+    `world.cpp:17462` 仍固定输出全零 info 默认帧。8 条全为 generated stub 且
+    依赖多于一名玩家的碎片/战斗闭环，保留 stub 并移入延期；无代码/schema 改动，
+    基线 577/543/408-848 不变。
 
 - A3a 残留冻结（M46m，`M18_GROWTH.md` §4.48、`M46_BATTLE_SKILL_RESEARCH.md`
   §8.40）：

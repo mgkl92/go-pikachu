@@ -3731,6 +3731,71 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   基线维持 `vertical_slice` 577 / `persistence_check` 543 /
   `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。
 
+## 4.51 符文争夺战冻结（M54 A3 切片 40）
+
+- 结论：`PM_StoneWarData` / `PM_LayerStoneWarFight` / `TK_RoleData` 的符文争夺战
+  （符石争夺）剩余 8 条请求全为 generated stub（`cs_stone_info 0x2a95` 已由 M40
+  返回 19 字节默认帧），当前只覆盖入口空态；完整玩法依赖跨玩家碎片（符石）持有
+  状态、踩点/掠夺战斗、免战保护与次数恢复，单服单玩家无真实闭环。按 M54 口径
+  取证冻结并移入 §6，不写空 handler。
+- 入口/客户端链路：`xml/functions` type 205「符文争夺战」level 60 VIP1、
+  `xml/courtmoudle` type 205「符文争夺」unlocklv 60；
+  `PM_StoneWarInterface::getFunctionType = 0xcd`（205），`onEntryClicked` 发
+  `cs_stone_info 0x2a95`，`TK_SceneLoading::initDataOnFrame` 同时发
+  `cs_stone_info 0x2a95` 与 `TK_RoleData::cs_plunder_protecttime 0x2ac5`；
+  主面板 `PM_LayerStoneWarMain` 通过 `PM_ComposeManager` 读取 82 条
+  `xml/item/compose`（Type 41 符文/Type 39 碎片）并展示 `StoneChips`；
+  选择目标/槽位后 `PM_LayerStoneWarMain::sc_plunder_get_target` 创建
+  `PM_LayerStoneWarFight`（`init(int targetItemID, int chipSlot, CCArray*)`，
+  chipSlot 0..4 来自 `OnChip1..4Clicked`），面板刷新/单次战斗/十连战斗/
+  合成/免战/购买次数分别触发下条命令。
+- 线序/命令（除已实现的 `0x2a95` 外）：
+  - `0x2ab6 cs_plunder_compose {u32 composeID}` → `0x2ab7` `{u8 status, 1 时
+    u16 count + count×StoneChips}`；`0x2ac7 cs_plunder_multi_compose {u32
+    composeID,u8 times}` → `0x2ac8` 同 `0x2ab7` 形状，客户端按 `replaceObjectByID`
+    合并碎片。
+  - `0x2ab8 cs_plunder_get_target {u32 targetItemID,u32 chipSlot}` → `0x2ab9`
+    `{u8 status, 1 时 u16 count + count×FightTarget}`；`FightTarget::read` 为
+    `u32 roleID,u8 isMale,u16 level,String roleName,u8 title,u32 head,
+    u128 fightPower,u16 probabilityType,u8 robot`。
+  - `0x2abb cs_plunder_fight {u32 roleID,u16 targetItemID,u8 chipSlot}` →
+    `0x2abc` `{u32 seq,u8 result}`；result=1 时读完整
+    `TK_NetStructFight::sc_fight_request` + `u16 composeID` + 3×`u16` +
+    `u8 materialSlot` 并 `pushScene(TK_SceneGame)`；result=2 时读
+    `u16 count + count×sc_fight_request` + 4×`u16` + `u8` 并弹购买次数提示；
+    3..9 为错误文案 50000018..50000023/50000031。
+  - `0x2ac2 cs_plunder_fight_ten {u32 roleID,u16 targetItemID,u8 chipSlot}` →
+    `0x2ac3` `{u32 seq,u8 result}`；result=1 时读 `u16 count + count×u8` +
+    `u16 composeID` + `u32` + `u16` + `u8 materialSlot` 并打开
+    `PM_LayerStoneWarFightSweep`；result=2 时为购买次数提示。
+  - `0x2abd cs_use_protect {}` → `0x2abe {u8 status}`（status=1 后客户端重发
+    `cs_stone_info`）；`0x2abf cs_buy_attacktime {}` → `0x2ac0 {u8 status}`
+    （status=1 后重发 `cs_stone_info`）。
+  - `0x2ac5 cs_plunder_protecttime {}`（`TK_RoleData`，加载场景必发）→
+    `0x2ac6`；`sc_plunder_projecttime` 读 `{u8 startHour,u8 endHour}`，供
+    `PM_LayerStoneWarFight::timeTick` 计算开放倒计时。`PM_StoneWarData` 另注册
+    `0x2ac1 {u16 restAttackTimes,u32 nextRestTime}` 推送（未找到发送请求）。
+- 配表/数值缺口：`PM_StoneWarData` 构造只注册 7 个应答回调，不加载
+  StoneWar 专用配表；可复用资源仅 `xml/functions`/`courtmoudle` 入口、
+  `xml/item/item`（GenerateItemId 5001..5098：Type 39 碎片、Type 41/80–88
+  符文、20030 免战契约，描述 3 小时休战）、`xml/item/compose` 82 行
+  （材料 1..4 与产物；`PM_LayerStoneInformation::onConfirmClicked` 只允许
+  Type 80–88 符文发起掠夺）、`role_vip_config`
+  `plunderrecovery=4` 与各 VIP `plunderbuymax`、`role_level_limit`
+  `roleplunder=255`（与 functions 60 级不一致，疑似旧限制）。缺初始/防守方
+  碎片分布与掠夺掉落概率、目标池筛选与列表刷新规则、攻击/被攻击次数上限与
+  恢复周期、购买次数金币/钻石成本与上限、十连解锁等级与扫荡概率/奖励、
+  免战次数/道具消耗与保护到期计算、开放时段配置、跨玩家碎片转移与战报状态。
+- 服务端状态缺口：schema v86 无 StoneWar 表/角色字段（chips、攻击/保护次数、
+  下次恢复时间、保护到期、十连解锁、目标池/对手碎片、掠夺战报与奖励均未建模）；
+  `src/world.cpp:17462` 的 `OnStoneInfo` 仍固定输出全零 19 字节默认帧；
+  `vertical_slice`/`persistence_check` 仅 M40/M70 的默认 info 断言，其余零命中。
+  8 条保留 generated stub 并移入延期；无代码/schema 改动，基线维持
+  `vertical_slice` 577 / `persistence_check` 543 /
+  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。
