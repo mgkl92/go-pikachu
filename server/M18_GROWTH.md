@@ -2597,6 +2597,100 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 
 ---
 
+## 4.36 神兽突破/放生冻结（M54 A3 切片 33）
+
+- 结论：`PM_GodSpBreakUpManager` 7 条（`0x48b7 cs_alphaGer_breakInfo → 0x48b8`、
+  `0x48b9 cs_alphaGer_break → 0x48ba`、`0x48bb cs_alphaGer_breakRankTop → 0x48bc`、
+  `0x48bd cs_alphaGer_breakRank → 0x48be`、`0x48bf cs_alphaGer_breakRank_rewardPreview → 0x48c1`、
+  `0x48c2 cs_alphaGer_breakRank_reward → 0x48c3`、
+  `0x48c4 cs_alphaGer_breakRank_dailyRewardPreview → 0x48c6`）取证完成，判定冻结：
+  入口可达（主城放生榜 + 精灵装备突破按钮），但缺突破等级/消耗/属性/技能解锁/
+  排行奖励/每日奖励的机读数值配表，且排行榜/领奖依赖全服其他玩家数据与发奖状态，
+  无法形成单玩家闭环；7 条保留 generated stub，登记 `M54_CLOSURE_SCOPE.md` §6。
+- 响应路由与线序：`PM_GodSpBreakUpManager::onServerMsgRecv @0x13d9248` 在
+  `TK_Message::removeALLMessage()` 后按 cmd 分派 7 个 `sc_*`；`RegisterProto`
+  仅注册这 7 个应答，无推送。`frame.hpp::ResponseCommandFor` 缺 2 组非连续映射
+  （`0x48bf→0x48c1` +2、`0x48c4→0x48c6` +2），其余 5 组为 request+1。
+  `protocol.yaml` 仅记标量读序，漏掉全部嵌套循环与条件负载：
+  - `breakInfo` 请求 `{u64 gerUID}` 回 `{u64 gerUID,u16 breakLevel,
+    u16 attrCount,attrCount×{u16 serverAttr,u64 value},
+    u32 consumeItemTypeID,u16 consumeItemNum,u8 consumeGerNum,
+    u32 breakSkillID}`（`sc_alphaGer_breakInfo @0x13d8880`；`breakLevel` 经
+    `GerData::setBreakLevel` 写 `GerData+0x186`，`serverAttr` 走
+    `serverAlphaAttrToClientAttr` 转客户端属性，属性表存 `+0x30`，`+0x38` 为
+    与上次快照 `+0x40` 的差值，末尾复制新值到 `+0x40`；`consumeGerTypeID`
+    不在协议中，按目标精灵 `getGerTypeID` 填 `+0x24`）。
+  - `break` 请求 `{u64 gerUID,u16 materialCount,materialCount×u64 materialUID}`
+    回 `{u8 status}`（`cs_alphaGer_break @0x13d6bd8` 写数组；
+    `sc_alphaGer_break @0x13d6d4c` 只读 status，1 时 `TK_Message::showMessage`，
+    `PM_LayerGodSpBreakUp::onServerMsgRecv` 清空选材、显示关闭并播 `break`
+    动画）。`protocol.yaml` 漏材料数组。
+  - `breakRankTop` 请求 `{u16 gerTypeID}` 回 `{u16 selectGerTypeID,u16 count,
+    count×rankRow}`；`breakRank` 请求 `{u16 gerTypeID}` 回
+    `{u16 selectGerTypeID,u16 myCount,myCount×rankRow,u16 rankCount,
+    rankCount×rankRow}`（`sc_alphaGer_breakRank @0x13d8e5c` 分别填首个/第二个
+    列表为 `+0x70`/`+0x68`，Top 为 `+0x60`）；`rankRow` 由
+    `p_alphaGer_breakRank::creat @0x13d5fa8` 读 `{u16 rank,u16 gerTypeID,
+    u16 value,string playerName,u32 serverID}`，客户端按 `rank` 升序排序；
+    节点显示 `rank` 图标、`gerTypeID` 精灵卡、`value` 数值、`playerName`、
+    `S.<serverID>` 与全榜 `S.<serverID>-<serverName>`。
+  - `breakRank_rewardPreview` 请求 `{u16 gerTypeID}` 回 `{u16 selectGerTypeID,
+    u16 count,count×{u16 startRank,PM_RewardInfo reward,u8 taskStatus}}`
+    （`sc_alphaGer_breakRank_rewardPreview`；`taskStatus` 1 优先排序）；
+    `PM_RewardInfo::Read` = `{u32 coin,u32 roleExp,u32 gerExp,u32 gold,
+    u32 reputation,u16 itemCount,itemCount×{u16 itemTypeID,u16 itemLevel,
+    u8 itemRank,u16 itemNum},u16 gerCount,gerCount×{u16 gerQuality,
+    u16 gerLevel,u16 gerTypeID}}`。
+  - `breakRank_reward` 请求 `{u16 gerTypeID,u16 startRank}` 回
+    `{u8 status[,u16 gerTypeID,u16 startRank,PM_RewardInfo reward]}`（仅
+    status=1 读后续；客户端按 `startRank` 将奖励行 `taskStatus` 置 2，并把
+    `PM_RewardInfo` 各非零字段拼成 `TK_MessageTitleWithDetail` 弹窗）。
+  - `breakRank_dailyRewardPreview` 请求 `{u16 gerTypeID}` 回
+    `{u16 selectGerTypeID,u16 count,count×{u32 startRank,u32 endRank,
+    PM_RewardInfo reward}}`（`sc_alphaGer_breakRank_dailyRewardPreview`）。
+- 入口/可达性：`TK_SceneLoading::initDataOnFrame` 创建 `PM_GodSpBreakUpManager`
+  并 `RegisterProto`；主城 CCB 选择器 `PM_LayerHome::onBreakUpRankListClick`
+  发 `cs_alphaGer_breakRankTop(0)`，`PM_LayerHome` 注册 `0x48bc`，回包后创建
+  `PM_LayerBreakUpRank` 并替换主场景子层；`PM_LayerFormationGerEquip::
+  onBreakUpClick` 发 `cs_alphaGer_breakInfo(gerUID)` 并置 `+0x611=1`，收到
+  `0x48b8` 即创建 `PM_LayerGodSpBreakUp`；`PM_LayerBreakUpRank` 页签数据来自
+  `alphager_breakMenuConfig` 10 行（默认 `gerTypeID=0`），页签/行点击发
+  `breakRankTop/breakRank`，奖励页发 `rewardPreview`，每日奖励页发
+  `dailyRewardPreview`，`PM_BreakUpRankReward::onGetClick` 发
+  `breakRank_reward(gerTypeID,startRank)`。
+- 客户端状态机：`PM_LayerGodSpBreakUp::onResetWnd` 用 `breakInfo` 的
+  `breakLevel/属性/消耗/技能` 渲染，`findConsumeGerArray` 过滤所选同类型、
+  `breakLevel==0`、`getGerStar()>7`、非目标自身、`checkInBothTeam` 为假、
+  非经验卡、非家园、`level<601`、`PM_ComposeMgr::isInMirror` 为假并按品质
+  等级排序；`onBreakUpClick` 校验 `consumeGerNum` 与背包
+  `consumeItemTypeID/Num`，确认回调 `FUN_016b2ae8` 发
+  `cs_alphaGer_break(gerUID, selectedArray)`；`PM_LayerBreakUpRank::onResetWnd`
+  用 Top/My/Rank 三个数组渲染，奖励/每日奖励面板分别按 `startRank`/区间和
+  `taskStatus` 渲染 `PM_RewardInfo`。
+- 本地配表：只找到 `xml/alpha_ger_equip/alphager_breakMenuConfig` 10 行
+  （gerTypeID 0、38010..38090 → 页签图，3 行表头+尾坏字节）与
+  `xml/alphager_breakskill` 1 行（id=1, skillID=1001 神威，仅图标与中文描述
+  “攻击突破等级更低的宠物时造成额外伤害，被突破等级较低的宠物攻击时将会
+  减免伤害”，3 行表头+尾坏字节）；`xml/email_system` tid 1225/1226 仅有
+  主榜/分榜「突破排行榜奖励」`@(0)@` 名次文案；`xml/item/item` 20004..20008
+  为奖励弹窗展示的宠物经验/训练师经验/徽章/金币/钻石图标。没有任何机读表
+  定义突破等级上限、每级 `extraAttrs` 与 `breakLevel` 增长、消耗道具类型与
+  数量、同类型材料数量、技能解锁映射、主榜/分榜排名区间奖励、每日奖励区间
+  与 `PM_RewardInfo`、活动/每日/赛季结算时钟、领奖与邮件发奖去重。
+- 服务端现状与冻结原因：`generated_handlers.cpp` 5772–5869 全为 generated
+  stub（注册 18021–18027），`breakInfo` 写 9 个标量 0（缺真实属性循环与
+  消耗/技能）、`break` 回 status=0 伪成功、`breakRankTop/breakRank` 回空表、
+  三个 reward 接口回全 0/无奖励；`Catalog`/`Role`/`repository`/`world.cpp`
+  无突破等级/额外属性/消耗/排行/领奖状态（schema v85 的 `ger` 无
+  `break_level`/突破属性列，`WriteGerAlphaData` 将 `breakLevel`/extra attrs
+  硬编码 0）。玩法核心是跨玩家全服排行榜（按精灵类型主榜/分榜）+ 排行与每日
+  奖励发放，而突破自身也缺全部数值配表；单玩家无法构造真实排行、奖励档位、
+  发奖扣费闭环，故 7 条全部保留 generated stub，无代码/schema 改动（仍 v85），
+  `vertical_slice` 575 / `persistence_check` 538 / `stub_report` 407/849
+  不变。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。

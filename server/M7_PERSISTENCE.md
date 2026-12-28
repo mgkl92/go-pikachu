@@ -352,6 +352,11 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > 邮件 1193/1194/1195/1219/1220 仅文字，缺活动时钟、10 人团/CD、每日任务奖励、
 > Boss 数值、两列里程碑奖励档位与发奖状态且营地 17 条也全是 stub），无代码/
 > schema 改动、无新增持久化 phase，仍 **schema v85 / 538 条断言**。
+> M54 A3 切片 33 完成 `PM_GodSpBreakUpManager` 神兽突破/放生 7 条取证冻结
+> （仅 `alphager_breakMenuConfig` 10 行页签图、`alphager_breakskill` 1 行技能
+> 描述与邮件 1225/1226 文案，缺突破等级/属性/消耗/技能解锁/主分榜与每日
+> 奖励档位配表，排行领奖依赖跨玩家全服数据且 `ger` 无 breakLevel/突破属性列），
+> 无代码/schema 改动、无新增持久化 phase，仍 **schema v85 / 538 条断言**。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |
