@@ -300,6 +300,10 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > unit 状态）与 `user_version=85`；SIGKILL 重载保留金币/背包/次数/通关/领奖并
 > 拒绝重复领奖，买 1 次第 2 层扣 10 金；回拨 v84 删三表启动迁移重建空表并重置
 > 周期/解锁/未开启 boss、保留角色与金币；断言共 **538 条**；schema v85。
+> M54 A3 切片 22 完成 `PM_DimensionSpaceManager` 次元空间 10 条取证冻结（入口
+> type 851/20 级但 `createEntryDialog` 返回 0，无任何本地 XML 配表、仅中文规则，
+> 缺难度/怪物/能量强化/奖励池/扫荡/刷新/排行榜数据且 Role 无次元空间状态），
+> 无代码/schema 改动、无新增持久化 phase，仍 **schema v85 / 538 条断言**。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

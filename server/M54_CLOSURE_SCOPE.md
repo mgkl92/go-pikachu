@@ -133,7 +133,13 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 | 活动/事件战斗 | PM_AdvBossMananger, PM_BountyManager, PM_CrossFogManager, PM_EatKingManager, PM_FarmerBattleManager, PM_FishingMatchManager, PM_FriendshipCompetitionManager, PM_GodSpBreakUpManager, PM_GoldenMinerManager, PM_LayerStoneWarFight, PM_PracticelandManager, PM_PuzzleManager, PM_ThemeBossManager, PM_ZoomMapManager, TK_NodeHuLao, TK_NodeHuaRong | 144 | 需按入口/结算证据拆分核心与延期 |
 | 跨服/不可达/登记项 | PM_ConquestManager, PM_GalacticaManager | 37 | 跨服/卡拉狄加，A 口径延期 |
 
-- **A3b 进展**：切片 21 已完成赏金/史诗副本 `PM_BountyManager` 5 条真实实现
+- **A3b 进展**：切片 22 已完成 `PM_DimensionSpaceManager` 次元空间 10 条取证冻结
+  （`0x5d5d/0x5d5f/0x5d61/0x5d63/0x5d65/0x5d68/0x5d6a/0x5d6d/0x5d6f/0x5d71`，
+  入口 type 851 20 级但 `createEntryDialog` 返回 0；全部配表只有
+  `xml/function_rule` 851 中文规则，无难度/怪物/强化/奖励池/刷新/扫荡/
+  排行榜数据，Role 无次元空间状态与跨玩家排行；10 条保留 generated stub，
+  无代码/schema 改动，基线 575/538/407-849 不变，见 `M18_GROWTH.md` §4.25）。
+  切片 21 已完成赏金/史诗副本 `PM_BountyManager` 5 条真实实现
   （`0x3bc7 cs_bounty_self_info → 0x3bc8`、`0x3bca cs_bounty_changllenge →
   0x3bcb`、`0x3bcc cs_bounty_buy_times → 0x3bcd`、`0x3bce
   cs_bounty_buy_get_reward → 0x3bcf`、`0x3bd3 cs_bounty_get_unlock →
@@ -178,7 +184,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   （`0x5bcd/0x5bcf/0x5bd1/0x5bd3/0x5bd5`，schema v83 四表 + v82→v83 迁移，
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如 `PM_CampaignManager`、
-  `PM_DimensionSpaceManager`、`PM_GuideFightManager`、`PM_TwinsManager` 等）
+  `PM_AdvBossMananger`、`Proto_campDefense`、`Proto_maze`、`PM_TwinsManager` 等）
   按入口/结算证据重新排序；3v3 其余刷新/战斗/调序/自己战报/回放写接口仍留在
   A3b-core 待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
@@ -490,3 +496,50 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     只能返回空表或编造跨服淘汰赛数据；不写空 handler，保留 stub 并登记延期。
   - 切片 20 无代码/schema 改动（仍 v84），`vertical_slice` 572 /
     `persistence_check` 535 / `stub_report --no-log` 402/854 不变。
+
+- `PM_DimensionSpaceManager` 次元空间 10 条（`0x5d5d cs_DimensionSpace_info →
+  0x5d5e`、`0x5d5f cs_DimensionSpace_select → 0x5d60`、`0x5d61
+  cs_DimensionSpace_maininfo → 0x5d62`、`0x5d63 cs_DimensionSpace_fight →
+  0x5d64`、`0x5d65 cs_DimensionSpace_attr_cfg → 0x5d67`、`0x5d68
+  cs_DimensionSpace_add_attr → 0x5d69`、`0x5d6a cs_DimensionSpace_reward →
+  0x5d6c`、`0x5d6d cs_DimensionSpace_refresh_reward → 0x5d6e`、`0x5d6f
+  cs_DimensionSpace_roll → 0x5d70`、`0x5d71 cs_DimensionSpace_rank → 0x5d73`，
+  切片 22 冻结）：
+  - 入口：`xml/functions` + `xml/courtmoudle` type 851“次元空间”20 级，
+    `allowShow=1`、`getFunctionType()=0x353`，但
+    `PM_DimensionSpaceInterface::createEntryDialog @0x135855c` 恒返回 0，原 UI
+    入口被阻塞；`PM_RefreshManager::functionDimensionSpace` 与
+    `TK_SceneLoading::initDataOnFrame` 仍可能发 `cs_DimensionSpace_info`。
+  - 线序：客户端 10 组 sc 全部可读：`sc_info` 为
+    `{u8 state,u32 start,u32 end,u8 selectStar,u8 firstEnter}`，`state==2` 且
+    `[start,end]` 内含当前时间时立即回发 `cs_DimensionSpace_maininfo`；
+    `sc_select` 仅 1 字节；`sc_mianinfo` 为
+    `u16 dungeonID,u32 monsterID,u16 monsterQuality,u16 rewardDungeonID,
+    PM_RewardInfo,u8 selectStar,u32 dimensionPower,u32 atkPercent,
+    u32 hpPercent,u8 fightCount,u16 powerGainCount+count×u8,u16 lastDungeonID`；
+    `sc_fight` 为 `u8 status`（1 提示 20000135），0 时再读
+    `u8 flag,TK_NetStructFight::sc_fight_request`（用户端设 `fight_type=0x1b`）、
+    `PM_RewardInfo,u16`；`sc_attr_cfg` 为 `u16 count + count×{u8,u8,u8}`；
+    `sc_add_attr` 为 `u8 status`，0 时再读
+    `u32 atkPercent,u32 hpPercent,u32 dimensionPower`；`sc_reward` 为
+    `u8 rewardPos,u8 rewardDrawCount,u16 count+count×PM_DimensionSpaceReward
+    {u8,PM_RewardInfo,u8,u8},u8 curProcess,u8 maxProcess`；`sc_refresh_reward`
+    仅 `u8 status`；`sc_roll` 为 `u8 status`，0 时再读
+    `PM_RewardInfo,u8 rewardPos,u8 rollNum`；`sc_rank` 为
+    `u8 + u16 count+count×PM_DimensionSpaceRankRoleInfo{u8,u16,string,u32,
+    u32,u8,u16,u16,PM_RewardInfo}`。
+  - 配表缺口：无任何实际 XML 加载或 dimension/space 命名配表；仅
+    `xml/function_rule` functionType=851 的中文规则写开放时段 10:00~22:00、
+    4 难度（各含简单/普通/困难、当日不可改）、每日 3 次免费探索（失败扣 1，
+    支援 60 能量）、层奖励 10/20/30 能量、能量强化自身、每胜 30 次一拨骰
+    奖励（抽完才刷新、可耗材刷新）、历史 20 层以上可扫荡（上限 90 层）、
+    骰子次数存上限 10。缺难度/关卡/怪物表、层奖励池与稀有度概率、能量强化
+    的属性和 ATK/HP 系数/代价、扫荡结果、刷新材料与成本、排行奖励分区/赛季
+    时间/重置时刻等可机读参数。
+  - 状态缺口：Role/repository/catalog 无 state/start/end/selectStar/firstEnter、
+    dungeonID/monsterID/monsterQuality/rewardDungeonID、探索/胜利计数、能量、
+    强化、历史层数、奖励池/次数、扫荡、跨玩家排行数据；18 个调用点依赖这些
+    服务端下发字段与排行，无法在不编造活动经济/怪物/排行数据的前提下实现真实
+    闭环，10 条全部保留 generated stub。无代码/schema 改动（仍 v85），
+    `vertical_slice` 575 / `persistence_check` 538 / `stub_report --no-log`
+    407/849 不变。

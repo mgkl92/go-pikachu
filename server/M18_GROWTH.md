@@ -1463,6 +1463,84 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 - 注意：本项与既有“悬赏任务”大厅逻辑（`onBountryStart` / `home
   bounty_info` / `post_bounty` / `0x4eec`）是两套不同系统，勿混淆。
 
+## 4.25 次元空间冻结（M54 A3 切片 22）
+
+- 范围：`PM_DimensionSpaceManager` 10 条（`0x5d5d/0x5d5f/0x5d61/0x5d63/0x5d65/
+  0x5d68/0x5d6a/0x5d6d/0x5d6f/0x5d71`，18 个静态调用点），入口
+  `xml/functions` + `courtmoudle` type 851“次元空间”20 级，`allowShow=1`、
+  `getFunctionType()=0x353`，但 `createEntryDialog @0x135855c` 恒返回 0
+  （与王者争霸相同的原 UI 入口阻塞）。
+- 客户端协议/状态取证：
+  - `0x5d5d cs_DimensionSpace_info → 0x5d5e`：无参；`sc_DimensionSpace_info`
+    读 `u8 state,u32 startTime,u32 endTime,u8 selectStar,u8 firstEnter`；
+    `state==2` 且 serverTime 在 `[start,end]` 内时客户端立即发
+    `0x5d61 cs_DimensionSpace_maininfo`。info 由
+    `PM_DimensionSpaceInterface::onEntryClicked`、
+    `TK_SceneLoading::initDataOnFrame`、`PM_RefreshManager::functionDimensionSpace`
+    发出。
+  - `0x5d5f cs_DimensionSpace_select(u8) → 0x5d60`：`sc_select` 仅读 1 字节
+    并丢弃，无客户端状态更新；由 `PM_LayerDimensionSpaceSelect::onButtonClick1`
+    选择难度/星级时发出，且是唯一不经 `checkTime` 限制的写请求。
+  - `0x5d61 cs_DimensionSpace_maininfo → 0x5d62`：`sc_mianinfo` 读
+    `u16 dungeonID, u32 monsterID, u16 monsterQuality, u16 rewardDungeonID,
+    PM_RewardInfo dungeonReward, u8 selectStar, u32 dimensionPower,
+    u32 atkPercent, u32 hpPercent, u8 fightCount, u16 powerGainCount +
+    powerGainCount×u8, u16 lastDungeonID`；客户端 `onResetWnd` 用这些字段渲染
+    怪物卡/层数/能量/攻血百分比/战斗次数/奖励。
+  - `0x5d63 cs_DimensionSpace_fight(u8,u8) → 0x5d64`：`sc_fight` 首字节
+    `status`（1 提示 20000135）；0 时再读 `u8 flag`、`TK_NetStructFight::
+    sc_fight_request`（客户端设 `fight_type=0x1b`）、`PM_RewardInfo`、
+    `u16`；`flag==2` 打开 `TK_SceneGame` 战斗，`fight_result` 写入
+    `+0x54`（1/2），否则只把奖励数组存入 `+0x70`；失败/胜利后按标志弹
+    21200177。由 `onControlButton1`（lastDungeonID）、`onControlButton2`
+    （fightCount/skipFight）与 `sendMsg` 发出。
+  - `0x5d65 cs_DimensionSpace_attr_cfg → 0x5d67`：无参；`sc_attr_cfg` 读
+    `u16 count + count×{u8,u8,u8}` 三元组列表（写入 `+0x78` 向量）；
+    `PM_LayerDimensionSpacePowerUp::ccTouchEnded` 以 `row[0]`（属性类型）、
+    `row[1]`（是否消耗/倍率标记）和计算出的能量值调用 add_attr。
+  - `0x5d68 cs_DimensionSpace_add_attr(u8,u8,u32) → 0x5d69`：
+    `sc_add_attr` 读 `u8 status`；status==0 再读
+    `u32 atkPercent,u32 hpPercent,u32 dimensionPower`（对应 +0x44/+0x48/
+    +0x40），status==1 弹 21000188。由 `PM_LayerDimensionSpacePowerUp::
+    ccTouchEnded` 发出，是能量强化属性入口。
+  - `0x5d6a cs_DimensionSpace_reward → 0x5d6c`：`sc_reward` 读
+    `u8 rewardPos, u8 rewardDrawCount, u16 count + count×PM_DimensionSpaceReward
+    {u8 entryId, PM_RewardInfo reward, u8,u8}, u8 curProcess, u8 maxProcess`，
+    随后按 `DimensionSpaceRewardCmp` 排序；`+0x58` 为客户端提示标志，
+    `checkNewRewardDrawTimes` 置 1 后下一次 reward 触发 21200180 提示。
+    由 `checkNewRewardDrawTimes`、`PM_LayerDimensionSpaceMain::onButtonClick3`、
+    `PM_LayerDimensionSpaceSelect::onButtonClick2` 发出。
+  - `0x5d6d cs_DimensionSpace_refresh_reward → 0x5d6e`：无参；`sc_refresh_reward`
+    仅读 `u8 status`（1 弹 50000061）；由 `PM_LayerDimensionSpaceReward::
+    sendMsg` 刷新奖励池时发出。
+  - `0x5d6f cs_DimensionSpace_roll → 0x5d70`：无参；`sc_roll` 读 `u8 status`
+    （1 弹 50000011）；status==0 再读 `PM_RewardInfo`（滚动的奖励）、
+    `u8 rewardPos`、`u8 rollNum`。由 `PM_LayerDimensionSpaceReward::goRoll`
+    拨骰子抽取时发出。
+  - `0x5d71 cs_DimensionSpace_rank(u8) → 0x5d73`：`sc_rank` 读 `u8` 请求分类
+    回显 + `u16 count + count×PM_DimensionSpaceRankRoleInfo
+    {u8 rank, u16 roleID, string name, u32,u32,u8,u16,u16, PM_RewardInfo}`；
+    由 `PM_LayerDimensionSpaceRank::init/onButtonClick1` 打开排行榜时发出。
+- 配表缺口：全目录没有次元空间 XML 加载（无 `initTemplete`/tinyxml 调用；
+  `find` 也无 dimension/space 命名配表），唯一配置是 `xml/function_rule`
+  functionType=851 的中文规则：开放时段 10:00~22:00、4 个难度（每个含简单/
+  普通/困难，当日选定不可改）、每日 3 次免费探索（失败扣 1 次）、失败支援
+  60 点次元能量、每层奖励 10/20/30 能量、消耗能量强化自身、每胜 30 次获得
+  一次拨骰奖励（奖励保留至全部获得才刷新、可消耗材料刷新）、历史 20 层以上
+  可扫荡（上限 90 层）、骰子次数最多存 10 次。缺少可机读的难度/关卡/怪物
+  配置、每层奖励池与概率/星级稀有度、能量强化列表（属性类型/代价/ATK/HP
+  系数）、扫荡条件与结果、刷新材料与费用、排行榜分区/奖励、每日重置时刻与
+  赛季时间。
+- 状态缺口：Role/repository/catalog 无 state/start/end/selectStar/firstEnter、
+  dungeonID/monsterID/monsterQuality/rewardDungeonID、explore/win 计数、
+  次元能量、强化等级、历史最高层、扫荡、骰子奖励池/次数、rewardDrawCount、
+  排行榜或跨玩家排行数据；客户端 18 个调用点依赖这些字段。单账号无法在不
+  编造整张活动经济表/怪物表/跨服排行的前提下形成真实闭环，不写空 handler，
+  10 条全部保留 generated stub。
+- 冻结结论：登记本切片延期（`M54_CLOSURE_SCOPE.md` §6）。无代码/schema
+  改动（仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
+  `stub_report --no-log` 407/849 不变。
+
 ---
 
 ## 5. 缺口（下一刀）
