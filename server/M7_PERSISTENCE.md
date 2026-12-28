@@ -384,6 +384,13 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > 阻断主界面，13 条保留 generated stub、`discount_ticket_info` 沿用 M44 空券
 > 列表），无代码/schema 改动、无新增持久化 phase，仍 **schema v85 /
 > 538 条断言**。
+> M54 A3 切片 38 完成 `PM_ZoomMapManager` 世界地图/异兽入侵 9 条请求取证
+> 冻结（仅 `guandu_map` 38 路点/104 条边与 `evilorg_bossType` 7 行 Boss 立绘，
+> 缺活动时钟/Boss 刷新点与数值/战斗与奖励/雷达/排行与奖励/地图位置持久化，
+> 5 组 +2 非连续应答 `0x5e27→0x5e29` 等未登记，入口 `PM_NodeBigZoomMapEntrance`
+> 与 `taskFunctionJump(0x356)` 可达但 `time` 全 0、`role_big_map_key` 恒 0、
+> `info` 空列表阻断异兽玩法，9 条保留 generated stub），无代码/schema 改动、
+> 无新增持久化 phase，仍 **schema v85 / 538 条断言**。
 
 Type-105 背包拆行口径（v43，无 schema 变更）：`WriteItemBag` 对 Type-105 按份输出
 `count=1` 行（0 号保留 legacy uid `== item_id`，其余 `PlaneCopyUid = 0x100000000 |

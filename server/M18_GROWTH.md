@@ -3336,6 +3336,148 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   schema 改动（仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
   `stub_report` 407-849 不变。
 
+## 4.41 世界地图/异兽入侵冻结（M54 A3 切片 38）
+
+- 结论：`PM_ZoomMapManager` 9 条请求（`0x5e25 cs_evilIrrupt_time→0x5e26`、
+  `0x5e27 cs_evilIrrupt_info→0x5e29`、`0x5e2a cs_evilIrrupt_boss_info→0x5e2c`、
+  `0x5e2d cs_evilIrrupt_refresh_info→0x5e2f`、`0x5e30 cs_evilIrrupt_fight→0x5e31`、
+  `0x5e32 cs_evilIrrupt_evilEye→0x5e33`、`0x5e34 cs_evilIrrupt_rank→0x5e36`、
+  `0x5e37 cs_evilIrrupt_rankReward→0x5e39`、
+  `0x27a3 cs_role_big_map_key→0x27a4`）取证完成，判定冻结。其中 5 组应答为
+  非连续 `+2`（`info`、`boss_info`、`refresh_info`、`rank`、`rankReward`），
+  `frame.hpp::ResponseCommandFor` 未登记；玩法依赖活动时钟、全服/多人共享
+  Boss（HP/击杀数/伤害/最后一击/参与玩家）、Boss 刷新点与数值、雷达扫描、
+  排行与奖励、地图当前位置持久化，而本地配表只有静态路网与 7 行 Boss 立绘；
+  服务端 9 条全为 generated stub 且多条不成帧，无法在不编造 Boss/活动/排行
+  数据的前提下形成单玩家真实闭环，移入 `M54_CLOSURE_SCOPE.md` §6。
+- 入口与客户端状态机：
+  - `PM_LayerHome::onResetWnd:1311` 无条件创建 `PM_NodeBigZoomMapEntrance`
+    放入主界面抽屉（`init` 按 `PM_CitySelectManager::getCityL()` 拼
+    `ccbfiles/obj_entrance_map_guandu%s.ccbi`），无等级/VIP 门控；点击后置
+    `isEnteringBigMap=1`，连发 `cs_evilIrrupt_time`、`cs_evilIrrupt_info`、
+    `halls_job`、`halls_badge`、`spriteShop_shop`、`cs_role_big_map_key(0,true)`
+    与 `leagueContest_season_rank`。`0x27a4` 回包时若 `isCreateMapLayer` 为真则
+    `removeALLMessage` 并 `PM_LayerZoomBigMap::create()`。
+  - `PM_LayerHome::onResetWnd:922` 还控制主界面 `+0x458` 活动入口：若
+    `endTime < serverTime` 则发 `cs_evilIrrupt_time`；若
+    `startTime <= serverTime` 则创建 `PM_NodeBigZoomMapEntranceIntroduction`
+    （`ccbfiles/obj_activity_evilorg.ccbi`），其点击发送同一组请求（不含
+    league rank）。`PM_FunctionManager::taskFunctionJump(0x356)` 硬编码分支也
+    走同一进入流程（`PM_LayerHallsMain::onCloseClick`、
+    `PM_LayerParkMain::onCloseClick` 会回到大地图）。`xml/functions` 与
+    `xml/activity` 均无 854/0x356 行；`function_rule` 879「保卫营地」属于
+    `Proto_campDefense`（切片 25），`PM_LayerZoomBigMap::onRuleClicked` 打开
+    `PM_LayerFunctionRule(0x2c2)`（706 觉醒规则文本），均不能作为本玩法规则。
+  - 地图层 `init` 载入 `gui_main_map_guandu.ccbi`、`obj_map_guandu_head.ccbi`、
+    `obj_map_evilorg_head.ccbi`，用 `PM_ZoomMapManager` 从 `guandu_map.xml`
+    建立的 38 路点/104 条边寻路；初始点取
+    `sc_role_big_map_key` 回包 u32，若路点不存在则回退 `350000`（真新港口）。
+    `onResetWnd`/`tickTime` 按 `[startTime,endTime]` 与 `serverTime` 切换活动
+    UI，并显示 `myHonorValue`、`myBossKillNum`、`evilEyeAbility`、
+    `lastActivityType` 与 `finalBossKillerArray` 首位玩家/区服。
+  - 地图行走至路点或建筑点（`actionStop_callFunc`/`checkEvent`）发
+    `cs_role_big_map_key(moveId,false)`；按 `guandu_map` 的 `buildingType`
+    （如 859 道馆、870 究极之洞、877 宝可梦塔、851 次元空间、860 精灵殿堂）
+    调用 `taskFunctionJump` 进入其它系统。事件类型 3 为 Boss：`dealDynamicEvent`
+    发 `cs_evilIrrupt_boss_info(eventId)`（`+0x301` 防重复）并打开
+    `PM_LayerBossDetail`（展示 `evilorg_bossType` 立绘/名称、战力、HP 百分比、
+    冷却时间与参战玩家列表）；`onFightClick` 发 `cs_evilIrrupt_fight(bossId)`。
+    `onBossDisplayClick` 发 `cs_evilIrrupt_refresh_info` 打开
+    `PM_LayerBossDisplay`；`onRaderClick` 发 `cs_evilIrrupt_evilEye`；
+    `onRankClick` 连发 `cs_evilIrrupt_rank(1)` + `cs_evilIrrupt_rankReward`；
+    `onCloseClick` 发 `cs_role_big_map_key(currentPoint,false)` 后
+    `goFunction(0x12d)` 回主城。`PM_LayerMapRanK` 三个页签分别显示最后一击
+    榜/自身排名、自身奖励、全成员奖励，翻页发 `cs_evilIrrupt_rank(page)`。
+- 响应路由与推送：`PM_ZoomMapManager` 构造时注册 12 个应答
+  （`0x5e26/0x5e29/0x5e2c/0x5e2f/0x5e31/0x5e33/0x5e36/0x5e39/0x5e3b/
+  0x27a4/0x5e3a/0x5e3c`），`onServerMsgRecv` 跳 3 字节后按 u16 分派；其中
+  `0x5e2c/0x5e2f/0x5e33/0x5e39/0x5e3b` 另在 `PM_LayerZoomBigMap` 注册，
+  `0x5e31` 另在 `PM_LayerBossDetail` 注册，`0x5e36` 另在
+  `PM_LayerMapRanK` 注册。9 条请求应答中仅 `time`（+1）、`fight`（+1）、
+  `evilEye`（+1）、`role_big_map_key`（+1）连续；`info 0x5e27→0x5e29`、
+  `boss_info 0x5e2a→0x5e2c`、`refresh_info 0x5e2d→0x5e2f`、
+  `rank 0x5e34→0x5e36`、`rankReward 0x5e37→0x5e39` 均缺
+  `ResponseCommandFor` 映射，当前会错误回落为 `+1`。`protocol.yaml`
+  8998–9074 仅列 9 条请求的扁平字段，漏掉多段行循环、`u128` 真实宽度
+  （生成器只写 u32）、`PM_RewardInfo` 与 `sc_fight_request`。另有 3 个推送/
+  刷新命令：`0x5e3a`、`0x5e3c` 无 body，两层收到后仅重发
+  `cs_evilIrrupt_time`+`cs_evilIrrupt_info`（客户端另有未注册的
+  `sc_evilIrrupt_start/sc_evilIrrupt_end` 死代码，无法确认对应关系）；
+  `0x5e3b` `sc_evilIrrupt_boss_update` 由 manager 与 layer 同时消费。
+- 线序（反编译 `sc_*`；`p_evilIrrupt_fight_player` 行统一为
+  `{String roleName,u32 serverId,u16 level,u32 headId,u8 isMale,u8 vip,
+  u8 svip,u8 title,u128 fightPower,u32 skinId}`）：
+  - `time 0x5e26`：`{u32 startTime,u32 endTime}`。
+  - `role_big_map_key 0x27a4`：`{u32 currentMoveId}`（客户端存入
+    `getCurrentMoveID`，地图层据此定位；服务端需按角色持久化）。
+  - `info 0x5e29`：`{u32 myHonorValue,u16 myBossKillNum,u16 bossCount,
+    bossCount×{u32 bossId,u32 bossTypeId,u32 pointId,u16 hpPercent},
+    u8 evilEyeAbility,u8 lastActivityType,u16 killerCount,
+    killerCount×p_evilIrrupt_fight_player}`；Boss 行同时生成动态事件
+    type=3/eventID=bossId/moveID=pointId，`killerCount` 为最后一击玩家列表。
+  - `boss_info 0x5e2c`：`{u8 status[,u32 bossId,u32 bossTypeId,u64 bossPower,
+    u16 hpPercent,u32 fightCDTime,u16 fighterCount,
+    fighterCount×p_evilIrrupt_fight_player]}`；非 0 status 弹提示。
+  - `refresh_info 0x5e2f`：`{u16 count,count×{u32 bossTypeId,u16 killNum,
+    u16 fighterCount,fighterCount×p_evilIrrupt_fight_player}}`；供
+    `PM_LayerBossDisplay` 显示最多 6 个 Boss 的击杀数与首位参与玩家。
+  - `fight 0x5e31`：`{u8 status}`；status=0 时追加完整 `TK_NetStructFight::
+    sc_fight_request`（`TK_NetStructFight::sc_fight_request`）、
+    `PM_RewardInfo`、`u32` 与（当 `evilEyeAbility==0` 时）`u8`，客户端直接
+    以该战斗结构和奖励数组 push `TK_SceneGame`；status=1/2/3 仅弹对应提示。
+  - `evilEye 0x5e33`：`{u8 status[,u32 pointId]}`；status=0 时若
+    `pointId % 100 == 0` 打开 `PM_LayerRader`，否则弹
+    `efc_evilorg_radar_warning.ccbi` 3 秒并提示；status=1/2 弹提示。
+  - `rank 0x5e36`：`{u8 totalPage,u16 killerCount,killerCount×
+    p_evilIrrupt_fight_player,p_evilIrrupt_rank self,u16 rankCount,
+    rankCount×p_evilIrrupt_rank}`，其中 `p_evilIrrupt_rank={u16 rank,
+    String roleName,u32 serverId,u16 level,u64 honorValue,u32 headId,
+    u8 isMale,u8 vip,u8 svip,u8 title}`；`self` 存 `+0x58`，列表存 `+0x60`，
+    `totalPage` 存 `+0x90` 供翻页。
+  - `rankReward 0x5e39`：`{u16 tierCount,tierCount×{u16 startRank,
+    u16 endRank,PM_RewardInfo reward},PM_RewardInfo allMemberReward,
+    u16 myStartRank,u16 myEndRank,PM_RewardInfo myReward}`；档位列表存
+    `+0x70`，全成员奖励存 `+0x78`，自身档位/奖励存 `+0x68`。
+  - `boss_update 0x5e3b`（推送）：`{u16 deleteCount,deleteCount×{u32 bossId,
+    u32 bossTypeId,u32 pointId,u16 hpPercent},u16 updateCount,
+    updateCount×同结构,u16 myBossKillNum,u32 myHonorValue}`；manager 按
+    bossId 增删总览/动态事件，layer 增删地图节点并刷新数值。
+  - `PM_RewardInfo`：`{u32 coin,u32 roleExp,u32 gerExp,u32 gold,
+    u32 reputation,u16 itemCount,itemCount×{u16 itemTypeID,u16 itemLevel,
+    u8 itemRank,u16 itemNum},u16 gerCount,gerCount×{u16 gerQuality,
+    u16 gerLevel,u16 gerTypeID}}`。
+- 本地配表（`reverse/work/decoded_xb/xml`，均带 3 行表头/尾部 `\ufffd`
+  垃圾字节）：`guandu_map` 38 个 `<keyPoint>`、104 条 `<Move>` 边，只含
+  `moveId/moveName/moveType/buildingType` 与目标 `moveId/moveName/
+  startPoint/endPoint/moveType/moveValue` 寻路信息；`buildingType` 分布为
+  普通 1（25 点）、道馆 859（8 点）、岔路口 90000、究极之洞 870、宝可梦塔
+  877、次元空间 851、精灵殿堂 860 各 1 点。`evilorg/evilorg_bossType` 7 行
+  （type 1..7，仅 `name/flag/img` 贴图名与根 `Resource="pic_evilorg_boss.plist"`）。
+  `commonconfig`/`functions`/`courtmoudle`/`activity` 无本玩法数值项；
+  `function_rule` 879 属保卫营地。缺口：活动开放时间与周期、Boss 刷新
+  时间/路线点/类型与同时存在数量、Boss 战力/最大血量/血量百分比/战斗 CD 与
+  技能、`cs_evilIrrupt_fight` 的战斗生成与伤害/冷却/体力/胜负判定、荣誉值
+  与击杀数计算、最后一击与 BOSS 展示记录、雷达扫描次数/消耗/命中规则与
+  `evilEyeAbility` 获取、排行分页大小与全服/跨服玩家数据、`rankReward` 三套
+  `PM_RewardInfo` 内容、海量地图点/建筑跳转与角色地图位置持久化。
+- 服务端现状与冻结原因：`generated_handlers.cpp` 12970–13143 共 9 条均为
+  generated stub（dispatcher 18555–18563 注册），`world.cpp` 零命中：
+  `time` 写 `{u32 0,u32 0}`（活动时间恒 0，`onResetWnd`/`tickTime` 判定已
+  结束，阻止入口/主界面）；`role_big_map_key` 写 `{u32 0}`（无持久化，
+  客户端回退 350000）；`info` 写 19 个标量（缺 Boss/最后一击行，honor=0、
+  killNum=0）；`boss_info` 写 `u8 status=0` + 16 个标量（缺玩家行且把
+  `u128` 写为 u32）；`refresh_info` 写 u16 count=0 + 12 个标量（无展示行）；
+  `fight` 写 `{u8 0,u32 0,u8 0}`（status=0 还缺整个 `sc_fight_request` +
+  `PM_RewardInfo` + u32/u8，客户端会按成功战斗解析截断帧）；`evilEye` 写
+  `{u8 0,u32 0}`（point 0 会被当作有效路点）；`rank` 写 33 个扁平标量
+  （缺两段玩家/排名行与 u128）；`rankReward` 只写 5 个 u16（缺三套
+  `PM_RewardInfo` 与两段档位行）。`Role`/`Catalog`/`repository` 与 schema
+  v85 无地图位置、Boss、活动、击杀、荣誉、雷达、排行或奖励状态/表；
+  `world.hpp`/`frame.hpp`/`main.cpp`/`vertical_slice`/`persistence_check`
+  零命中本玩法；9 条保留 generated stub，不写空 handler，无代码/schema 改动
+  （仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
+  `stub_report` 407-849 不变。
+
 ---
 
 ## 5. 缺口（下一刀）
