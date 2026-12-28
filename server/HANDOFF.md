@@ -672,6 +672,9 @@ SQLite 持久化、arm64 真机联调）。**B 档路线已完成，B7 可验项
   赛季/报名/竞猜/对阵/发奖状态；按 M54 A3 切片 20 取证冻结并登记于
   `M54_CLOSURE_SCOPE.md` §6，不写空 handler。
 
+- M46l 神之领域/全神贯注（§8.39，`M18_GROWTH.md` §4.47）：38017/38026/
+  38036/38047/38057/38066/38076/38086/38096 全部置 `divine_domain`；
+  5008/5016/6008/6015 Aura Dodge 在 StatBuff 落地（神宠跳过）。
 - `cs_home_up_stage 0x5145`：唯一调用点 `PM_LayerHomeLandBook::onLevelUpClick`，面板只由
   `PM_LayerHomeMainStruct::onWorkBookClick` 打开，struct 只在
   `PM_LayerHomeLandBook::onCloseClick` / `toGoHome` 创建；`PM_LayerHome::initFunctions`

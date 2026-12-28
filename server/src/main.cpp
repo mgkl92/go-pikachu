@@ -8246,6 +8246,127 @@ int SelfTest() {
   const auto decoded_xb = pkq::DecodeXb(std::vector<uint8_t>{0x62, 0x52, 0x26, 0x77});
   expect(decoded_xb.size() == 4 && decoded_xb[0] == '<', "xb decode nibble swap + xor");
 
+  // M46l: 神之领域 variants and 全神贯注 dodge auras.
+  {
+    pkq::SkillCatalog skill_catalog;
+    const uint16_t domain_ids[] = {38017, 38026, 38036, 38047, 38057,
+                                   38066, 38076, 38086, 38096};
+    bool all_domain_meta = true;
+    for (uint16_t id : domain_ids) {
+      const pkq::SkillDef* def = skill_catalog.Find(id);
+      if (def == nullptr || !def->HasTag(pkq::kSkillTagMask_Passive)) {
+        all_domain_meta = false;
+      }
+    }
+    expect(all_domain_meta, "all nine 神之领域 ids carry passive metadata");
+
+    bool all_domain_block = true;
+    for (uint16_t id : domain_ids) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero;
+      hero.max_hp = 1000000000;
+      hero.hp = hero.max_hp;
+      hero.attack = 1;
+      hero.speed = 100;
+      hero.slot = 1;
+      hero.camp = 0;
+      hero.is_divine = true;
+      hero.skill_slots[6] = id;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor caster;
+      caster.max_hp = 1000000000;
+      caster.hp = caster.max_hp;
+      caster.attack = 1;
+      caster.speed = 50;
+      caster.slot = -1;
+      caster.camp = 1;
+      caster.skill_slots[0] = 17203;
+      enemy.Add(caster);
+      const pkq::BattleResult result = pkq::ResolveTeamBattle(
+          player, enemy, 3622, 0, 0, &skill_catalog);
+      int hero_actions = 0;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor == 0 && e.damage > 0) ++hero_actions;
+      }
+      if (hero_actions != 30) all_domain_block = false;
+    }
+    expect(all_domain_block,
+           "each 神之领域 variant blocks non-divine control across the seeded baseline");
+
+    auto make_dodge_team = [](uint8_t dodge_holder, uint16_t skill_id) {
+      pkq::BattleTeam team;
+      team.camp = 0;
+      pkq::BattleActor holder;
+      holder.max_hp = 1000;
+      holder.hp = 1000;
+      holder.attack = 10;
+      holder.speed = 10;
+      holder.slot = 1;
+      holder.camp = 0;
+      holder.skill_slots[6] = skill_id;
+      team.Add(holder);
+      pkq::BattleActor ally;
+      ally.max_hp = 1000;
+      ally.hp = 1000;
+      ally.attack = 10;
+      ally.speed = 10;
+      ally.slot = 2;
+      ally.camp = 0;
+      ally.dodge_bp = dodge_holder;
+      team.Add(ally);
+      pkq::BattleActor divine;
+      divine.max_hp = 1000;
+      divine.hp = 1000;
+      divine.attack = 10;
+      divine.speed = 10;
+      divine.slot = 3;
+      divine.camp = 0;
+      divine.is_divine = true;
+      divine.dodge_bp = 50;
+      team.Add(divine);
+      return team;
+    };
+    const uint16_t dodge_ids[] = {5008, 5016, 6008, 6015};
+    const int dodge_values[] = {200, 100, 300, 200};
+    bool all_dodge_meta = true;
+    bool all_dodge_applied = true;
+    for (size_t i = 0; i < 4; ++i) {
+      const pkq::SkillDef* def = skill_catalog.Find(dodge_ids[i]);
+      if (def == nullptr ||
+          (def->stat_mask & pkq::kSkillStatMask_Dodge) == 0 ||
+          def->flat_value != dodge_values[i] ||
+          def->primary_family != pkq::SkillFamily::kAura) {
+        all_dodge_meta = false;
+        continue;
+      }
+      pkq::SkillDef aura = *def;
+      aura.family_mask = pkq::kSkillFamilyMask_StatBuff;
+      pkq::BattleTeam team = make_dodge_team(100, dodge_ids[i]);
+      pkq::BattleTeam dummy;
+      dummy.camp = 1;
+      pkq::BattleActor foe;
+      foe.max_hp = 1000;
+      foe.hp = 1000;
+      foe.attack = 10;
+      foe.speed = 10;
+      foe.slot = -1;
+      foe.camp = 1;
+      dummy.Add(foe);
+      std::mt19937_64 rng(3630 + i);
+      pkq::CastSkill(aura, team.members[0], team, dummy, rng, 0, nullptr);
+      if (team.members[0].dodge_bp != dodge_values[i] ||
+          team.members[1].dodge_bp != 100 + dodge_values[i] ||
+          team.members[2].dodge_bp != 50) {
+        all_dodge_applied = false;
+      }
+    }
+    expect(all_dodge_meta && all_dodge_applied,
+           "5008/5016/6008/6015 grant team flat dodge but skip 神宠 targets");
+  }
+
   // M46k: armor/magic resist flat mitigation (typed damage only).
   {
     pkq::StatsResolver resolver;

@@ -3611,6 +3611,29 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   type 3，1000 伤害）对 200 法抗目标输出 800；组合 3 打 2500 物理伤害
   扣 1000 护甲剩 1500。无协议/schema 改动（仍 v86）。
 
+
+## 4.47 M46l：神之领域 9 变体与全神贯注闪避光环
+
+`xml/skill/skill` 中名称为「神之领域」的被动共 9 条：
+38017/38026/38036/38047/38057/38066/38076/38086/38096（分别属于究极奈克洛兹玛、
+阿尔宙斯、合众酋雷姆、魔神胡帕、多巴龙兽、浴火凤凰、炼炎.德赛德、威装.索罗亚克、
+无极汰那），描述一致为“不会受到神宠以外其他宠物造成的大部分技能效果”。此前服务端
+只在开场调度识别 `38017`，其余 8 个变体没有置 `divine_domain`，跨系战斗会被非神宠
+控制/减益/标记命中。
+
+- `battle.cpp` 开场被动调度把 9 个 id 全部置 `actor.divine_domain = true`；
+  既有 `DivineDomainBlocksSkillEffect(target, source)` 判定不变
+  （`target.divine_domain && !source.is_divine`），覆盖控制、属性减益、太阳/月亮
+  标记、诅咒、吸能等已接入路径。
+- 5008/5016/6008/6015「全神贯注」为 `SkillFamily::kAura`、时机 `OnEnter`、
+  `stat_mask=Dodge`、`flat_value=200/100/300/200`，描述“进入战斗，全体精灵增加
+  N 闪避（神宠无效）”。此前 StatBuff 原语只处理攻击/生命/伤害，Dodge 字段被
+  忽略。`skill_engine.cpp` 在永久 StatBuff 分支补 `kSkillStatMask_Dodge`：
+  对非 `is_divine` 目标累加 `dodge_bp`（上限 10000），神宠目标保持不变。
+- 自测新增：9 个神之领域 id 元数据/20 回合种子基线均不被非神宠控制命中
+  （英雄行动 30 次）；4 条闪避光环元数据（家族/数值/Dodge mask）与 CastSkill
+  团队加成（含 `is_divine` 跳过、已有 dodge 累加）。无协议/schema 改动。
+
 ---
 
 ## 5. 缺口（下一刀）

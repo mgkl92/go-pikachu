@@ -1521,7 +1521,13 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           if (def->id == 38015) {
             actor.necrozma_day = true;
           }
-          if (def->id == 38017) {
+          // 神之领域: every divine pet carries one of these nine passive ids
+          // (究极奈克洛兹玛/阿尔宙斯/合众酋雷姆/魔神胡帕/多巴龙兽/浴火凤凰/
+          // 炼炎.德赛德/威装.索罗亚克/无极汰那) and the client description is
+          // identical; install the same divine_domain flag for all of them.
+          if (def->id == 38017 || def->id == 38026 || def->id == 38036 ||
+              def->id == 38047 || def->id == 38057 || def->id == 38066 ||
+              def->id == 38076 || def->id == 38086 || def->id == 38096) {
             actor.divine_domain = true;
           }
           if (def->id == 37141 && actor.rest_recovery_mode == 0) {

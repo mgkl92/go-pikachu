@@ -3021,3 +3021,15 @@ damage_type)` 的 flat 减伤：伤害类型 5..8 物理扣 `stats.armor`，1..4
 护甲 +1000 由无效改为实际生效（自测 2500 物理伤害减到 1500）。
 `vertical_slice.py` 577 PASS、`persistence_check.py` 539 PASS、`--self-test`、
 ctest 全绿，schema 仍 v86。
+
+
+### 8.39 M46l：神之领域 9 变体与全神贯注闪避光环
+
+- 开场被动调度把全部 9 个「神之领域」id（38017/38026/38036/38047/38057/
+  38066/38076/38086/38096）置 `divine_domain`，不再仅识别 38017；既有
+  `DivineDomainBlocksSkillEffect` 语义不变（仅非神宠来源被挡）。
+- 5008/5016/6008/6015「全神贯注」`kAura + OnEnter + kSkillStatMask_Dodge`
+  在永久 StatBuff 分支落地：非神宠目标 `dodge_bp += flat_value`（上限 10000），
+  神宠无效；数值 200/100/300/200 与 xml 一致。
+- 自测覆盖 9 变体控制免疫种子基线与 4 条光环的元数据/团队叠加/神宠跳过；
+  无协议/schema 改动，`vertical_slice` 577 / `persistence_check` 539 不变。

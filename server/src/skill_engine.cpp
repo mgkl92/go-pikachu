@@ -1505,6 +1505,16 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
                  (primitive.stat_mask & kSkillStatMask_AllStats) != 0)) {
               buff.attack_flat += flat;
             }
+            // 全神贯注 auras (5008/5016/6008/6015) grant flat dodge to the
+            // whole team; the client description explicitly says 神宠无效, so
+            // divine targets are skipped.
+            if (flat > 0 && buff.is_permanent &&
+                (primitive.stat_mask & kSkillStatMask_Dodge) != 0 &&
+                !target->is_divine) {
+              target->dodge_bp = static_cast<uint16_t>(std::min<int32_t>(
+                  10000,
+                  static_cast<int32_t>(target->dodge_bp) + flat));
+            }
             if (buff.is_permanent &&
                 ((primitive.stat_mask & kSkillStatMask_Hp) != 0 ||
                  (primitive.stat_mask & kSkillStatMask_AllStats) != 0)) {
