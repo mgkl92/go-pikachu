@@ -145,7 +145,20 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 
 > 注：`TK_NodeHuLao` 是客户端历史内部类名，`PM_LLTowerInterface`（type 202「铃铃塔」）仅是受 `getIsHulaoOnLine` 控制的旧限时活动入口，`function_rule` 无对应规则、当前服务端也无活动状态，属于当前《去吧皮卡丘》不可进入的残留，直接忽略。另一组内部类 `TK_LayerHuaRong` / `TK_NodeHuaRong` 对应 type 203 当前玩法「无尽深渊」（`function_rule` 705 与 `huarong_*` 配表），不按旧名「华容道」处理。
 
-- **A3b 进展**：切片 41 已完成无尽深渊（type 203，客户端内部类
+- **A3b 进展**：切片 42 已完成暗影竞技场（`xml/function_rule` 规则 10001；
+  当前 `xml/functions`/`courtmoudle` 无入口，客户端内部类
+  `PM_ShadowPvpManager` / `PM_ShadowPvpMain`）取证冻结（12 个已登记
+  `cs_mirageRank_*` 请求命令 = 12 条 generated stub 记录；请求
+  `0x4dcb info/0x4dcd topRank/0x4dd0 buyTimes/0x4dd2 refresh/0x4dd4 fight/
+  0x4dd6 task/0x4dd9 drawTask/0x4ddb reddot/0x4ddd shop/0x4de0 buy/
+  0x4de2 record/0x4de5 showRank`，应答为对应 +1 的
+  `0x4dcc/0x4dce/0x4dd1/0x4dd3/0x4dd5/0x4dd7/0x4dda/0x4ddc/0x4dde/0x4de1/
+  0x4de3/0x4de6`；客户端默认 `state=2` 关闭、`initConfig` 空实现、无外部
+  create 调用点；配表仅 `mirage_expend` 4 行（属幻影转化）与 `item 30020`
+  暗影水晶，规则 10001 仅文本（前 1000 名每日 20:00 结算、14 天赛季清空数据
+  与水晶、排行榜 5000），缺排名/任务奖励、商店、次数与积分规则及跨玩家防守
+  状态；schema v86 无任何相关状态，12 条保留 generated stub，移入 §6；无代码/
+  schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.53），叠加此前切片 41 已完成无尽深渊（type 203，客户端内部类
   `TK_LayerHuaRong` / `TK_NodeHuaRong`）取证冻结（12 个已登记请求命令 =
   18 条 generated stub 记录，另有 `TK_NodeHuaRong::onSweepClick` 内联发出的
   `0x2c73` 未进 protocol.yaml/stub_report；请求
@@ -421,10 +434,10 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
   `PM_ZoomMapManager` 等）
-  按入口/结算证据重新排序（下一候选 `PM_ShadowPvpManager`、
-  `TK_UnionChapterData`/`TK_UnionWarDataManager`；无尽深渊 type 203 已在
-  切片 41 冻结；`PM_BountyManager` 已在切片 21 实现赏金 5 条；`TK_NodeHuLao`
-  旧活动直接忽略）；3v3 其余
+  按入口/结算证据重新排序（下一候选
+  `TK_UnionChapterData`/`TK_UnionWarDataManager`；暗影竞技场（规则 10001）已在
+  切片 42 冻结，无尽深渊 type 203 已在切片 41 冻结；`PM_BountyManager` 已在
+  切片 21 实现赏金 5 条；`TK_NodeHuLao` 旧活动直接忽略）；3v3 其余
   刷新/战斗/调序/自己战报/回放写接口仍留在 A3b-core 待整体设计。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
   largefight、WorldKing、公会战、xbattle/mbattle、爬塔、极限战等可进入玩法，
@@ -1948,6 +1961,39 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     persistence_check 零命中。缺关卡映射/敌人与奖励数据及跨玩家排行状态，
     无法形成真实战斗→推进→领奖→排行闭环；13 个请求（含 0x2c73）保留现状，
     不写空 handler，移入延期；无代码/schema 改动，基线 577/543/408-848 不变。
+
+- 暗影竞技场（`xml/function_rule` 规则 10001；无 `xml/functions`/`courtmoudle` 入口，
+  客户端内部类 `PM_ShadowPvpManager` / `PM_ShadowPvpMain`；切片 42 冻结）：
+  - 请求/应答：12 个已登记请求——`0x4dcb cs_mirageRank_info`→`0x4dcc`
+    `{u8 state,u8,u32,u16,u32,u16 count+count×p_mirageRank item,u16,u16}`、
+    `0x4dcd cs_mirageRank_topRank`→`0x4dce` `{u16 count+count×item}`、
+    `0x4dd0 cs_mirageRank_buyTimes {u8}`→`0x4dd1` `{u8 status,0 时 u8}`、
+    `0x4dd2 cs_mirageRank_refresh`→`0x4dd3` `{u8 status,0 时 u16 count+
+    count×item}`、`0x4dd4 cs_mirageRank_fight {u32}`→`0x4dd5` `{u8 status,0 时
+    sc_fight_request+u32+u32+sc_fight_reward}`（protocol.yaml 只记 u8,u32,u32）、
+    `0x4dd6 cs_mirageRank_task`→`0x4dd7` `{u16 count+count×{u16 id,u8 textType,
+    u8 timeType,u32 args,u32 needNum,u32 alreadyNum,u8 state,PM_RewardInfo}}`
+    （protocol.yaml 漏奖励负载）、`0x4dd9 cs_mirageRank_drawTask`（客户端实际
+    请求无参数，protocol.yaml 记 u16 有误）→`0x4dda` `{u8 status}`、
+    `0x4ddb cs_mirageRank_reddot`→`0x4ddc` 空、`0x4ddd cs_mirageRank_shop`→
+    `0x4dde` 空、`0x4de0 cs_mirageRank_buy {u16,u16}`→`0x4de1` 空、
+    `0x4de2 cs_mirageRank_record`→`0x4de3` `{u16 count+count×{u32,String,
+    u8 isattack,u8 iswin,u16 score}}`、`0x4de5 cs_mirageRank_showRank`→
+    `0x4de6` 空；item 形状 `{u32 roleID,u8,u16 level,u32,u8,String,u128,u16,
+    u32,u32,u8}`。
+  - 入口/状态：`xml/functions` 与 `courtmoudle` 无暗影竞技场条目；
+    `PM_ShadowPvpManager` 构造 `state(+0x18)=2`、`getIsFunctionOpen` 为
+    `state != 2`、`initConfig` 空实现，`PM_ShadowPvpMain::create` 关闭时只发
+    `cs_mirageRank_info` 且无外部调用点；规则 10001 仅文本（幻影精灵上阵、
+    积分排名、暗影水晶、前 1000 名每日 20:00 发奖、发奖前 10 分钟停战、14 天
+    赛季 22:00 关闭 24:00 清空数据与水晶、排行榜 5000、奖章组合加成）。
+  - 配表/冻结结论：`xml/mirage/` 仅 `mirage_expend` 4 行（幻影转化消耗
+    22057/22058），`item/item:13453` 仅 30020 暗影水晶文本；缺排名奖励、任务与
+    奖励内容、商店商品/价格、挑战/刷新次数与购买成本、积分增减公式、匹配池与
+    跨玩家防守阵容、每日/赛季结算状态；schema v86 无 shadow/mirageRank 状态，
+    12 条全为 generated stub（`generated_handlers.cpp:10879-11046`，注册
+    `18399-18410`），vertical_slice/persistence_check 零命中；12 条保留 stub
+    并移入延期，无代码/schema 改动，基线 577/543/408-848 不变。
 
 - A3a 残留冻结（M46m，`M18_GROWTH.md` §4.48、`M46_BATTLE_SKILL_RESEARCH.md`
   §8.40）：

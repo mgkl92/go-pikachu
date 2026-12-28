@@ -3930,6 +3930,80 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
 
 ---
 
+## 4.53 暗影竞技场冻结（M54 A3 切片 42）
+
+- 结论：功能名取 `xml/function_rule:788-795` 规则 10001 文本「暗影竞技场」；
+  当前 `xml/functions` 与 `xml/courtmoudle` **没有任何入口配置**，客户端内部类
+  `PM_ShadowPvpManager` / `PM_ShadowPvpMain` 与协议前缀 `cs_mirageRank_*` 仅
+  内部命名，不作为公开名依据。12 个已登记请求命令全部未实现，按 M54 口径
+  取证冻结并移入 §6，不写空 handler；无代码/schema 改动。
+- 入口/客户端链路：`PM_ShadowPvpManager` 构造把 `state(this+0x18)` 置 2，
+  `getIsFunctionOpen()` 返回 `state != 2`，即默认关闭；`initConfig` 直接 `return 1`
+  不加载任何配表；`RegisterProto` 一次注册 12 个应答号
+  `0x4dcc/0x4dce/0x4dd1/0x4dd3/0x4dd5/0x4dd7/0x4dda/0x4ddc/0x4dde/0x4de1/0x4de3/0x4de6`
+  （`PM_ShadowPvpMain` 构造亦注册 `0x4dcc`），由 `TK_SceneLoading::initDataOnFrame`
+  与单例构造触发；`PM_ShadowPvpMain::create` 在功能关闭时销毁自己并仅发
+  `cs_mirageRank_info`，`tick` 用 `this+0x24` 的到期时间在
+  `nextTime + 2 <= serverTime` 时重发 `cs_mirageRank_info`；主界面
+  `gui_shadow_main_pvprp.ccbi` 按钮触发 `refresh/topRank/record/shop/task`
+  等请求，规则按钮打开 `PM_LayerFunctionRule::create(0x2711)`（10001）。
+  全仓未找到 `PM_ShadowPvpMain::create` 的外部调用点，`xml/functions` 819 新世界
+  /204 竞技场/724 赛场/815 道馆竞技/817 跨服竞技/832 冠军排位赛均无暗影入口，
+  `courtmoudle` type 724 赛场列表亦无暗影；`taskFunctionJump(0x385)` 打开的是
+  `PM_LayerShadowTransMain`（幻影转化，规则 899/901/902），不是本玩法。
+- 请求/应答（`protocol.yaml:7502-7601`，12 条均 1:1 请求+应答，应答号为
+  请求号+1 但并非严格连续）：`0x4dcb cs_mirageRank_info`（请求空；应答
+  `0x4dcc` 读 `{u8 state,u8,u32,u16,u32}`，再 `u16 count` 与
+  `count×{u32 roleID,u8,u16 level,u32,u8,String roleName,u128,u16,u32,u32,u8}`，
+  尾部 `u16,u16`）；`0x4dcd cs_mirageRank_topRank`（空请求；`0x4dce` 读
+  `u16 count + count×同上 item`，无状态字节）；`0x4dd0 cs_mirageRank_buyTimes`
+  （请求 `u8`；`0x4dd1` 读 `u8 status`，status=0 再读 `u8` 写 `this+0x19`
+  并弹文案）；`0x4dd2 cs_mirageRank_refresh`（空请求；`0x4dd3` 读 `u8 status`，
+  status=0 时读 `u16 count + count×item` 后弹文案，status=1 仅弹文案）；
+  `0x4dd4 cs_mirageRank_fight`（请求 `u32`；`0x4dd5` 读 `u8 status`，
+  status=0 时依次读完整 `TK_NetStructFight::sc_fight_request` + `u32`（写
+  `this+0x1c`）+ `u32`（低 16 位写 `this+0x20`）+ `TK_NetStructFight::sc_fight_reward`，
+  构造 `p_result_ranking` 并进入 `TK_SceneGame::setResult/setReward`，
+  status 1..4 仅弹文案；`protocol.yaml` 只记 `u8,u32,u32`，与真实帧不符）；
+  `0x4dd6 cs_mirageRank_task`（空请求；`0x4dd7` 读 `u16 count +
+  count×{u16 id,u8 textType,u8 timeType,u32 args,u32 needNum,u32 alreadyNum,
+  u8 state,PM_RewardInfo::Read}`，`protocol.yaml` 漏掉 `PM_RewardInfo` 负载）；
+  `0x4dd9 cs_mirageRank_drawTask`（客户端 `cs_mirageRank_drawTask(ushort)` 实际
+  只写命令号不写参数，`protocol.yaml` 记 `u16` 请求有误；`0x4dda` 读
+  `u8 status`，0/1 弹文案）；`0x4ddb cs_mirageRank_reddot`（空请求；`0x4ddc`
+  `sc_mirageRank_reddot` 空实现，无字段）；`0x4ddd cs_mirageRank_shop`
+  （空请求；`0x4dde` 空实现，无字段）；`0x4de0 cs_mirageRank_buy`
+  （请求 `u16,u16`；`0x4de1` 空实现，无字段）；`0x4de2 cs_mirageRank_record`
+  （空请求；`0x4de3` 读 `u16 count + count×{u32 roleID/String roleName,
+  u8 isattack,u8 iswin,u16 score}`）；`0x4de5 cs_mirageRank_showRank`
+  （空请求；`0x4de6` 空实现，无字段）。客户端 `p_mirageRank` 模型字段为
+  roleID/roleName/serverID/level/vip/fightPower/head/title/male/rank/score，
+  `p_mirageRank_record` 为 roleName/isattack/iswin/score/time，`p_mirageRank_task`
+  为 id/textType/timeType/args/needNum/alreadyNum/state/rewardList。
+- 配表/数值缺口：规则 10001（`function_rule:788-795`）仅文本：新世界竞技场只能
+  上阵幻影精灵；按积分排名，胜加积分、败扣积分、被挑战也会得失积分，分差越大
+  积分变化越大；每次挑战得暗影水晶（胜更多），用于竞技商店兑换；前 1000 名有
+  每日 20:00 排名奖励，发奖前 10 分钟停止挑战并进入结算；排行榜上限 5000；
+  14 天一个周期，最后一天 20 点结算后停止挑战，22 点关闭重置，24 点开新一期并
+  清空所有玩家数据及暗影水晶；奖章组合提供技能加成。当前 `xml/mirage/` 只有
+  `mirage_expend` 4 行（gGerRank 1..4 → 22057/22058，needCount 2/2/10/10），
+  由 `PM_GerChangeManager` 作为幻影转化消耗加载，与本玩法无关；`item/item:13453`
+  有 30020「暗影水晶」Type 19 文本。缺排名奖励表、任务列表与 `PM_RewardInfo`
+  内容、竞技商店商品/价格/货币、挑战与刷新次数/恢复/购买成本、积分增减公式、
+  初始分与匹配刷新池、每日 20 点与 14 天赛季时钟、奖励领取状态及跨玩家防守阵容。
+- 服务端/冻结结论：schema v86 无任何 shadow/mirageRank 表或角色字段，
+  `src/repository.cpp` 仅已有与本玩法无关的 `role_mirage_team` 幻影队伍表；
+  12 条命令全部落在 `src/generated_handlers.cpp:10879-11046`（注册
+  `18399-18410`）为 generated stub，`cs_mirageRank_info` 固定全零、`record/
+  topRank/task` 固定空列表、`fight` 桩形状错误，`vertical_slice`/
+  `persistence_check` 对 `mirageRank/ShadowPvp` 零命中。缺入口配置、核心数值配表
+  与跨玩家排名/防守/赛季状态，单服单玩家无法形成“进入→刷新对手→战斗→积分→
+  领奖/商店”的真实闭环；12 条保留现状并移入 §6，不写空 handler。基线维持
+  `vertical_slice` 577 / `persistence_check` 543 /
+  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。
