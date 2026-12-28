@@ -1230,6 +1230,13 @@ SkillCastResult CastSkill(const SkillDef& skill, BattleActor& caster,
               }
               continue;
             }
+            if (modifiers != nullptr && modifiers->is_ultimate &&
+                target->rest_recovery_mode != 0 &&
+                !(target->rest_recovery_mode == 2 && caster.is_divine) &&
+                RollBasisPoints(5000, &rng)) {
+              any = true;
+              continue;
+            }
             if (modifiers != nullptr && modifiers->anti_revive) {
               target->revive_blocked = true;
             }

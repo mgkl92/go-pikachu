@@ -6841,6 +6841,392 @@ int SelfTest() {
            "37142 immediately chain-duels another enemy without a damage buff");
   }
 
+  // M46c-17: 修养生息 (37141/47139) and K.O upgrades (37139/47138).
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+
+    auto basic_hits_taken = [&](uint16_t passive, bool enemy_divine,
+                                uint32_t seed) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(20000, 1, 1, 1, 0);
+      if (passive != 0) hero.skill_slots[6] = passive;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor foe = actor_of(20000, 1000, 1000, -1, 1);
+      foe.is_divine = enemy_divine;
+      enemy.Add(foe);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+      uint32_t hits = 0;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor == 1 && e.action_id == 21 && e.damage > 0) ++hits;
+      }
+      return hits;
+    };
+    const uint32_t rest_baseline_hits = basic_hits_taken(0, false, 4101);
+    bool rest_baseline_full = rest_baseline_hits > 0;
+    bool rest_37141_reduced = false;
+    bool rest_47139_reduced = false;
+    bool rest_37141_vs_divine_reduced = false;
+    bool rest_divine_source_blocks = true;
+    for (uint32_t seed = 4101; seed < 4121; ++seed) {
+      if (basic_hits_taken(0, false, seed) != rest_baseline_hits) {
+        rest_baseline_full = false;
+      }
+      if (basic_hits_taken(37141, false, seed) < rest_baseline_hits) {
+        rest_37141_reduced = true;
+      }
+      if (basic_hits_taken(47139, false, seed) < rest_baseline_hits) {
+        rest_47139_reduced = true;
+      }
+      if (basic_hits_taken(37141, true, seed) < rest_baseline_hits) {
+        rest_37141_vs_divine_reduced = true;
+      }
+      if (basic_hits_taken(47139, true, seed) != rest_baseline_hits) {
+        rest_divine_source_blocks = false;
+      }
+    }
+    expect(rest_baseline_full && rest_37141_reduced && rest_47139_reduced &&
+               rest_divine_source_blocks && rest_37141_vs_divine_reduced,
+           "37141/47139 negate half of basic attacks outside duel; "
+           "47139 cannot negate a divine source while 37141 can");
+
+    auto ultimate_total = [&](uint16_t passive, bool caster_divine,
+                              bool is_ultimate, uint32_t seed) {
+      pkq::BattleTeam caster_team;
+      caster_team.camp = 1;
+      pkq::BattleActor caster = actor_of(10000, 1000, 500, -1, 1);
+      caster.is_divine = caster_divine;
+      caster_team.Add(caster);
+      pkq::BattleTeam target_team;
+      target_team.camp = 0;
+      pkq::BattleActor target = actor_of(100000, 1, 1, 1, 0);
+      target.skill_slots[6] = passive;
+      target.rest_recovery_mode = passive == 47139 ? 2 : 1;
+      target_team.Add(target);
+      pkq::SkillCastModifiers mods;
+      mods.is_ultimate = is_ultimate;
+      std::mt19937_64 rng(seed);
+      const pkq::SkillCastResult cast = pkq::CastSkill(
+          *skill_catalog.Find(12011), caster, caster_team, target_team, rng, 1,
+          &mods);
+      return cast.total_damage;
+    };
+    bool ult_some_blocked = false;
+    bool ult_some_hit = false;
+    bool normal_never_blocked = true;
+    bool divine_source_always_hits = true;
+    for (uint32_t seed = 4201; seed < 4221; ++seed) {
+      if (ultimate_total(37141, false, true, seed) == 0) ult_some_blocked = true;
+      else ult_some_hit = true;
+      if (ultimate_total(37141, false, false, seed) == 0) {
+        normal_never_blocked = false;
+      }
+      if (ultimate_total(47139, true, true, seed) == 0) {
+        divine_source_always_hits = false;
+      }
+    }
+    expect(ult_some_blocked && ult_some_hit && normal_never_blocked &&
+               divine_source_always_hits,
+           "rest recovery negates 50% of ultimate damage but not normal "
+           "skills, and 47139 never negates a divine source");
+
+    // In a duel the passive must not block the opponent's duel exchanges.
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 100, 100, 1, 0);
+      hero.skill_slots[6] = 37132;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor rival = actor_of(1000000000, 100, 1, -1, 1);
+      rival.skill_slots[6] = 37141;
+      enemy.Add(rival);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 4301, 0, 0, &skill_catalog);
+      uint32_t rival_duel_hits = 0;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round == 1 && e.actor == 1 && e.action_id == 21 &&
+            e.skill_id == 37132) {
+          ++rival_duel_hits;
+        }
+      }
+      expect(rival_duel_hits == 15,
+             "37141 does not activate inside a duel's direct exchanges");
+    }
+
+    // 37139: 1% instant kill on each duel attack.
+    bool ko_37139_seen = false;
+    for (uint32_t seed = 4401; seed < 4701 && !ko_37139_seen; ++seed) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 100, 100, 1, 0);
+      hero.skill_slots[6] = 37132;
+      hero.skill_slots[7] = 37139;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor == 0 && e.action_id == 21 && e.skill_id == 37132 &&
+            e.damage >= 1000000 && e.lethal) {
+          ko_37139_seen = true;
+        }
+      }
+    }
+    expect(ko_37139_seen,
+           "37139 K.O executes on a duel attack with its 1% roll");
+
+    // 47138: 5% ignore invulnerability works on non-divine targets only.
+    auto ko_47138_probe = [&](bool target_divine, uint32_t seed) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 100, 100, 1, 0);
+      hero.skill_slots[6] = 37132;
+      hero.skill_slots[7] = 47138;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor target = actor_of(1000000000, 1, 1, -1, 1);
+      target.is_divine = target_divine;
+      pkq::BattleBuff invulnerable;
+      invulnerable.buff_id = 999999;
+      invulnerable.is_permanent = true;
+      invulnerable.damage_taken_percent = -100;
+      target.buffs.push_back(invulnerable);
+      enemy.Add(target);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+      bool normal_break = false;
+      bool divine_normal_break = false;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor != 0 || e.action_id != 21 || e.skill_id != 37132) continue;
+        if (e.damage > 0 && e.damage < 1000000) {
+          if (target_divine) divine_normal_break = true;
+          else normal_break = true;
+        }
+      }
+      return target_divine ? divine_normal_break : normal_break;
+    };
+    bool ko_ignore_non_divine = false;
+    bool ko_ignore_divine_blocked = true;
+    for (uint32_t seed = 4801; seed < 4821; ++seed) {
+      if (ko_47138_probe(false, seed)) ko_ignore_non_divine = true;
+      if (ko_47138_probe(true, seed)) ko_ignore_divine_blocked = false;
+    }
+    expect(ko_ignore_non_divine && ko_ignore_divine_blocked,
+           "47138 5% ignore-invulnerability breaks non-divine invulnerability "
+           "but is disabled against divine targets");
+
+    // 47138: attack counter executes after 10 hits and resets after trigger.
+    bool ko_reset_ok = false;
+    for (uint32_t seed = 4901; seed < 5101 && !ko_reset_ok; ++seed) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(5000, 100, 100, 1, 0);
+      hero.skill_slots[6] = 37132;
+      hero.skill_slots[7] = 47138;
+      hero.ko_hits = 990;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      pkq::BattleActor first = actor_of(100000, 1, 1, -1, 1);
+      pkq::BattleActor second = actor_of(1000000000, 1, 0, -2, 1);
+      enemy.Add(first);
+      enemy.Add(second);
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, seed, 0, 0, &skill_catalog);
+      const pkq::BattleLogEntry* r1_first = nullptr;
+      const pkq::BattleLogEntry* r2_first = nullptr;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor != 0 || e.action_id != 21 || e.skill_id != 37132) continue;
+        if (e.round == 1 && r1_first == nullptr) r1_first = &e;
+        if (e.round == 2 && r2_first == nullptr) r2_first = &e;
+      }
+      if (r1_first != nullptr && r1_first->target_slot == -1 &&
+          r1_first->lethal && r2_first != nullptr &&
+          r2_first->target_slot == -2 && r2_first->damage < 1000000) {
+        ko_reset_ok = true;
+      }
+    }
+    expect(ko_reset_ok,
+           "47138 K.O counter triggers a guaranteed execute at 991 attacks "
+           "and resets to 1% for the next round");
+  }
+
+  // M46c-18: skill5 residuals 1001/1002/1007/1009/1010/17348/27348.
+  {
+    const pkq::SkillCatalog skill_catalog;
+    auto actor_of = [](uint32_t max_hp, uint32_t attack, uint32_t speed,
+                       int8_t slot, uint8_t camp) {
+      pkq::BattleActor actor;
+      actor.max_hp = max_hp;
+      actor.hp = max_hp;
+      actor.attack = attack;
+      actor.speed = speed;
+      actor.slot = slot;
+      actor.camp = camp;
+      return actor;
+    };
+    auto run_no_skill_battle = [&](uint16_t passive, uint32_t hero_hp,
+                                   uint32_t hero_attack, uint32_t enemy_hp,
+                                   uint32_t seed) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(hero_hp, hero_attack, 1000, 1, 0);
+      if (passive != 0) hero.skill_slots[6] = passive;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(enemy_hp, 1, 1, -1, 1));
+      return pkq::ResolveTeamBattle(player, enemy, seed, 0, 0,
+                                    &skill_catalog);
+    };
+
+    // 1001 愈战愈勇: +10% per round from round 2, capped at 4 stacks.
+    const pkq::BattleResult fury_base =
+        run_no_skill_battle(0, 100000, 2000000, 20000000, 5201);
+    const pkq::BattleResult fury_1001 =
+        run_no_skill_battle(1001, 100000, 2000000, 20000000, 5201);
+    auto first_hero_damage_by_round = [](const pkq::BattleResult& result) {
+      std::array<uint32_t, 8> out{};
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor != 0 || e.action_id != 21 || e.damage == 0) continue;
+        if (e.round >= out.size()) continue;
+        if (out[e.round] == 0) out[e.round] = e.damage;
+      }
+      return out;
+    };
+    const auto fury_base_dmg = first_hero_damage_by_round(fury_base);
+    const auto fury_1001_dmg = first_hero_damage_by_round(fury_1001);
+    bool fury_ok = fury_base_dmg[1] > 0;
+    const std::array<int, 8> fury_pct = {0, 100, 110, 120, 130, 140, 140, 140};
+    for (size_t round = 1; round < 8; ++round) {
+      if (fury_base_dmg[round] == 0) {
+        fury_ok = false;
+        break;
+      }
+      const int64_t expected =
+          static_cast<int64_t>(fury_base_dmg[round]) * fury_pct[round] / 100;
+      if (fury_1001_dmg[round] < static_cast<uint32_t>(expected - 2) ||
+          fury_1001_dmg[round] > static_cast<uint32_t>(expected + 2)) {
+        fury_ok = false;
+      }
+    }
+    expect(fury_ok,
+           "1001 愈战愈勇 adds +10% damage per round up to four stacks");
+
+    // 1002 涅槃重生: one full-HP revive.
+    bool revive_1002_ok = false;
+    {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000, 1, 1, 1, 0);
+      hero.skill_slots[6] = 1002;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(1000000, 1000000, 1000, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 5301, 0, 0, &skill_catalog);
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.revived && e.skill_id == 1002 && e.actor == 0 && e.heal == 1000) {
+          revive_1002_ok = true;
+        }
+      }
+    }
+    expect(revive_1002_ok,
+           "1002 涅槃重生 revives once at 100% HP");
+
+    // 1007/1009 attack auras and 1010 HP aura.
+    auto round1_hero_damage = [](const pkq::BattleResult& result) {
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor == 0 && e.action_id == 21 && e.damage > 0) {
+          return e.damage;
+        }
+      }
+      return uint32_t{0};
+    };
+    auto mean_round1_damage = [&](uint16_t passive) {
+      uint64_t total = 0;
+      uint32_t samples = 0;
+      for (uint32_t seed = 6400; seed < 6528; ++seed) {
+        total += round1_hero_damage(run_no_skill_battle(
+            passive, 10000, 100000, 1000000, seed));
+        ++samples;
+      }
+      return total / samples;
+    };
+    const uint64_t aura_base = mean_round1_damage(0);
+    const uint64_t aura_1007 = mean_round1_damage(1007);
+    const uint64_t aura_1009 = mean_round1_damage(1009);
+    const pkq::BattleResult hp_base =
+        run_no_skill_battle(0, 10000, 1, 20000, 5402);
+    const pkq::BattleResult hp_1010 =
+        run_no_skill_battle(1010, 10000, 1, 20000, 5402);
+    expect(aura_base > 0 && aura_1007 > aura_base + 4500 &&
+               aura_1007 < aura_base + 8000 &&
+               aura_1009 > aura_base + 15000 &&
+               aura_1009 < aura_base + 22000 &&
+               hp_1010.player_max_hp == hp_base.player_max_hp * 110 / 100,
+           "1007/1009 raise team attack by 10/30% and 1010 raises HP by 10%");
+
+    // 17348/27348 凛冬: +100 starting energy and a stacking self damage buff
+    // after each ultimate (max 3; +30% or +50% per stack).
+    auto winter_damages = [&](uint16_t winter_id) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero = actor_of(1000000, 1000000, 1000, 1, 0);
+      hero.anger = 100;
+      hero.skill_slots[0] = 12011;
+      hero.skill_slots[1] = 12012;
+      hero.skill_slots[6] = winter_id;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(actor_of(20000000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, 5501, 0, 0, &skill_catalog);
+      std::vector<std::pair<uint8_t, uint32_t>> ults;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.actor == 0 && e.skill_id == 12012 && e.damage > 0) {
+          if (ults.empty() || ults.back().first != e.round) {
+            ults.emplace_back(e.round, e.damage);
+          }
+        }
+      }
+      return ults;
+    };
+    const auto winter_17348 = winter_damages(17348);
+    const auto winter_27348 = winter_damages(27348);
+    auto winter_ok = [](const std::vector<std::pair<uint8_t, uint32_t>>& ults,
+                        uint32_t pct) {
+      if (ults.size() < 2 || ults[0].second == 0) return false;
+      const int64_t expected =
+          static_cast<int64_t>(ults[0].second) * (100 + pct) / 100;
+      return ults[1].second >= static_cast<uint32_t>(expected - 2) &&
+             ults[1].second <= static_cast<uint32_t>(expected + 2);
+    };
+    expect(winter_ok(winter_17348, 30) && winter_ok(winter_27348, 50),
+           "17348/27348 凛冬 stack +30%/+50% damage after each ultimate");
+  }
+
   // M46c-10: 37259 lunar stance (full-moon skip/protect, new-moon AOE).
   {
     const pkq::SkillCatalog skill_catalog;

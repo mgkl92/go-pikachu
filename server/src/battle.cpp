@@ -1507,6 +1507,11 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           if (def->id == 38017) {
             actor.divine_domain = true;
           }
+          if (def->id == 37141 && actor.rest_recovery_mode == 0) {
+            actor.rest_recovery_mode = 1;
+          } else if (def->id == 47139) {
+            actor.rest_recovery_mode = 2;
+          }
           if (def->HasTag(kSkillTagMask_ControlImmune)) {
             actor.control_immune = true;
             actor.moon_guard = true;
@@ -1923,6 +1928,11 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       }
       return;
     }
+    if (defender.rest_recovery_mode != 0 &&
+        !(defender.rest_recovery_mode == 2 && attacker.is_divine)) {
+      std::uniform_int_distribution<int> rest_dist(0, 9999);
+      if (rest_dist(rng) < 5000) return;
+    }
     const uint64_t roll = RollSpread(&rng, attacker_stats.attack);
     uint64_t raw_damage = DamageFromRoll(
         attacker_stats.attack, defender_stats.max_hp, roll, 0,
@@ -2328,6 +2338,28 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           basic_attack(actor, *target, def->id, false, round, &foe, false);
         }
         if (foe.AllDead() || actor.hp == 0) break;
+      } else if (was_ultimate && (def->id == 17348 || def->id == 27348)) {
+        // 凛冬: every ultimate adds one self damage stack (max 3), +30% for
+        // 17348 and +50% for 27348 per stack.
+        BattleBuff* winter = nullptr;
+        for (BattleBuff& buff : actor.buffs) {
+          if (buff.buff_id == def->id && !buff.is_debuff) {
+            winter = &buff;
+            break;
+          }
+        }
+        if (winter == nullptr) {
+          BattleBuff created;
+          created.buff_id = def->id;
+          created.is_debuff = false;
+          created.is_permanent = true;
+          created.stacks = 0;
+          actor.buffs.push_back(created);
+          winter = &actor.buffs.back();
+        }
+        if (winter->stacks < 3) ++winter->stacks;
+        winter->max_stacks = 3;
+        winter->damage_dealt_percent = def->percent_bp / 100;
       } else if (was_ultimate &&
                  def->primary_family == SkillFamily::kEnergy &&
                  def->HasTiming(kSkillTimingMask_AfterUltimate |
@@ -2794,6 +2826,7 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
   };
   auto build_cast_modifiers = [&](const BattleActor& actor, bool is_ultimate) {
     SkillCastModifiers modifiers;
+    modifiers.is_ultimate = is_ultimate;
     if (skills == nullptr) return modifiers;
     for (uint32_t id : collect_passive_ids(actor)) {
       if (id == 0 || id > 0xFFFF) continue;
@@ -3656,10 +3689,29 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
           atk.flame_hits = 0;
         }
       }
+      if (has_passive_id(atk, 47138) && def.hp > 0) {
+        ++atk.ko_hits;
+        const int32_t chance_bp = FlameExecuteChanceBp(atk.ko_hits);
+        std::uniform_int_distribution<int> dist(0, 9999);
+        if (dist(rng) < chance_bp) {
+          execute = true;
+          atk.ko_hits = 0;
+        }
+      }
+      if (has_passive_id(atk, 37139) && def.hp > 0 && !execute) {
+        std::uniform_int_distribution<int> dist(0, 9999);
+        if (dist(rng) < 100) execute = true;
+      }
+      bool hit_ignore_invulnerability = false;
+      if (has_passive_id(atk, 47138) && !def.is_divine) {
+        std::uniform_int_distribution<int> dist(0, 9999);
+        hit_ignore_invulnerability = dist(rng) < 500;
+      }
       const uint64_t hit_raw =
           execute ? (static_cast<uint64_t>(def.hp) + 1000000ULL) : raw;
       const bool ignore_invulnerability =
-          execute || (atk.action_ignore_invulnerability && def.is_divine);
+          execute || hit_ignore_invulnerability ||
+          (atk.action_ignore_invulnerability && def.is_divine);
       const StatsResolver::DamageResult applied =
           ignore_invulnerability
               ? resolver.ApplyDamage(def, hit_raw, true)
@@ -4598,6 +4650,42 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
   constexpr uint8_t kMaxRounds = 30;
   for (uint8_t round = 1; round <= kMaxRounds; ++round) {
     result.rounds = round;
+    // 1001 愈战愈勇: after the first round, gain one +10% damage stack per
+    // round (max 4) so each round hits 10% harder than the previous one.
+    if (skills != nullptr && round > 1) {
+      const SkillDef* fury = skills->Find(1001);
+      const int32_t per_stack = fury == nullptr ? 10 : fury->percent_bp / 100;
+      const uint8_t max_stacks = fury == nullptr
+                                     ? 4
+                                     : static_cast<uint8_t>(
+                                           std::max<int>(1, std::min<int>(99, fury->times)));
+      if (per_stack > 0) {
+        for (size_t camp = 0; camp < 2; ++camp) {
+          for (size_t i = 0; i < teams[camp].count; ++i) {
+            BattleActor& actor = teams[camp].members[i];
+            if (actor.hp == 0 || !has_passive_id_any(actor, 1001)) continue;
+            BattleBuff* fury_buff = nullptr;
+            for (BattleBuff& buff : actor.buffs) {
+              if (buff.buff_id == 1001 && !buff.is_debuff) {
+                fury_buff = &buff;
+                break;
+              }
+            }
+            if (fury_buff == nullptr) {
+              BattleBuff created;
+              created.buff_id = 1001;
+              created.is_debuff = false;
+              created.is_permanent = true;
+              created.stacks = 0;
+              actor.buffs.push_back(created);
+              fury_buff = &actor.buffs.back();
+            }
+            if (fury_buff->stacks < max_stacks) ++fury_buff->stacks;
+            fury_buff->damage_dealt_percent = per_stack;
+          }
+        }
+      }
+    }
     // 37259 月之誓约: round 1 starts in full moon, then toggles every round.
     for (size_t camp = 0; camp < 2; ++camp) {
       for (size_t i = 0; i < teams[camp].count; ++i) {

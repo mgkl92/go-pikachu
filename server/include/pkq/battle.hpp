@@ -156,6 +156,11 @@ struct BattleActor {
   bool divine_domain = false;         // 38017 神之领域: hostile skill effects immune
   bool action_ignore_invulnerability = false;  // 38074 per-action 5% vs 神宠
   uint32_t flame_hits = 0;            // 38074 attack count for execute chance
+  uint32_t ko_hits = 0;               // 47138 K.O attack count for execute chance
+  // 37141/47139 修养生息: outside duel, 50% chance to negate an enemy basic
+  // attack or ultimate direct damage. 1 = 37141, 2 = 47139 (cannot negate
+  // damage from a 神宠 source).
+  uint8_t rest_recovery_mode = 0;
   uint8_t ghost_servants = 0;         // 38075 servants created from duel kills
   std::vector<BattleBuff> buffs;
 };

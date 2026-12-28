@@ -237,6 +237,7 @@ struct SkillCastModifiers {
   // outgoing damage multiplier (e.g. 38064 凤炎 -> 380%).
   uint32_t marked_target_buff_id = 0;
   int32_t marked_target_damage_bp = 10000;
+  bool is_ultimate = false;         // this cast is an ultimate skill
   bool ignore_mitigation = false;  // ignores invulnerability / damage-reduction buffs
   // 38074 炼炎加持: this action's 5% ignore-invulnerability only applies when
   // the target is a 神宠 (`BattleActor::is_divine`).

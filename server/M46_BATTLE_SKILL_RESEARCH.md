@@ -2947,3 +2947,31 @@ M46g 当时验证基线（临时高端口 + `/tmp` 新库）：`vertical_slice.p
 恢复；`--self-test`、ctest、`vertical_slice.py`（432 PASS）、
 `persistence_check.py`（294 PASS）均通过。未改 schema/协议/RNG 顺序，空被动槽
 行为不变。
+
+### 8.34 M46c-17：修养生息与 K.O 决斗强化
+
+`xml/skill/skill` 取证：
+
+- `37141`（超级巨钳螳螂 rank14）/ `47139`（暗金.究极螳螂）：非决斗时 50%
+  免疫普攻及必杀伤害；47139 明确“无法免疫神伤害”，并以决斗胜利后伤害 ×2.5
+  可叠加、胜利后立刻连斗（后两条既有 M46c-9 已覆盖）。
+- `37139`：决斗中 1% 概率 K.O 目标（归属 `gertypeid=37130`，属 supergeneral
+  神宠单位）。
+- `47138`：1% 秒杀含追加攻击，每出手 10 次 +1%，触发后重置；每次出手 5%
+  无视无敌（仅对非神宠生效）。
+
+实现落点：`BattleActor::rest_recovery_mode`、`SkillCastModifiers::is_ultimate`、
+`basic_attack` 与 `skill_engine.cpp` damage primitive 形成普攻/必杀双入口；
+47139 按 `caster.is_divine` 区分神伤害。`ko_hits` 与
+`FlameExecuteChanceBp` 复用 47138 既有计数器。自测见 `src/main.cpp` M46c-17。
+
+### 8.35 M46c-18：skill5 残留 7 条
+
+- 1001 愈战愈勇：第 2 回合起回合开始叠永久 `buff_id=1001`（单层 +10% 增伤，
+  上限 4 层，实测 `{100,110,120,130,140,140,140,140}`）。
+- 17348/27348 凛冬：必杀后叠层增伤 30%/50%，上限 3 层。
+- 1002 满血复活、1007/1009 aura 固定攻击加成、1010 光环生命沿用既有实现，
+  补 128-seed 均值与一次性复活断言。
+
+均无协议/schema 改动；`--self-test`、ctest 全部通过；`vertical_slice` 575、
+`persistence_check` 538、`stub_report` 407-849 不变。
