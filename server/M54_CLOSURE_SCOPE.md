@@ -2,7 +2,7 @@
 
 > 目标：在进入服务器/客户端代码整理前，把“主流程可进入的养成 + 核心战斗 + 经济闭环”
 > 全部做成真实协议、真实状态与持久化断言；其它活动/跨服/排行长尾只登记，不阻塞冻结。
-> 基线（当前）：schema **v86**，`vertical_slice` **576 PASS**，`persistence_check` **539 PASS**,
+> 基线（当前）：schema **v86**，`vertical_slice` **577 PASS**，`persistence_check` **541 PASS**,
 > `stub_report --no-log` **408 implemented / 848 stubs**。
 >
 > 说明：`callers` 来自 `reverse/code/readable/<owner>/<name>.c` 的静态调用数量，
@@ -404,6 +404,26 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 - 新号闭环：登录 → 获取精灵/装备 → 养成 → 编队 → 战斗 → 结算/掉落 → 再养成；
 - SIGKILL/重启/旧库迁移；
 - arm64 原客户端回归，服务端日志确认无 A 口径 stub 命中。
+
+当前状态（2026-12-28）：
+- **新号闭环 + SIGKILL 已落地**：`persistence_check.py` phase 139（`2ad3514`）覆盖
+  login → 免费抽精灵/装备 → `cs_ger_standup` 上阵 → 经验果 → 副本 30001/30002 →
+  `cs_battle_star_reward` 星箱 → 商店购买（扣 500 金币）→ 训练师/精灵装备 →
+  强化（扣 13 金币）→ 再战；SIGKILL 后断言 currencies、精灵等级/经验、编队、
+  `item_equip`、`item_level`、`dungeon` 剩余次数 28、星箱 bitmask、`user_version=86`
+  与数据库行数全部保留（`persistence_check` 541 PASS）。
+- **arm64 原客户端回归已跑通新号闭环**：在 schema v86 fresh DB + 临时服务
+  （12462）上，用原客户端 `build/libgame_fix28.so` 与 `m5_launch.sh` 进入主城
+  （`M5 PASS (error get=0)`），跳过引导后完成免费扭蛋 5 连（`0x2ef1` id=1，
+  `reward_type=7 reward=3023`）与第 1 章副本 30001 战斗（2 回合 3 星，exp=12、
+  gold=12），结算回详情后星数 3/6、金币 12、能量 119/120；服务端日志 548 请求 /
+  226 个不同命令 / 100 个命中已实现 handler / 113 个命中既有桩（活动、排行、
+  展示等，新号闭环链路请求全部为真实 handler，无 stub 命中）。
+- **注意**：`m5_launch.sh` 的强制 loading 路径不发 `cs_account_login`，fresh DB
+  需先经协议登录创建角色，`EnsureRoleBound` 才能把客户端会话绑定到角色；这属于
+  测试工具强制路径约束，不是生产登录流程缺陷。
+- **待完成**：既有断言覆盖审计（拆分「回归覆盖」与「新增」）、更近日版本旧库
+  迁移 fixture 复核、以及完整 A4 退出证据归档。
 
 估算：**3–5 个切片 / 5–8 人日**。
 

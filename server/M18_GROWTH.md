@@ -3655,6 +3655,32 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   抓包验证项，不写新猜测分支。
 - 无协议/schema 改动，`vertical_slice` 577 / `persistence_check` 539 不变。
 
+
+## 4.49 M54 A4：新号闭环与 arm64 原客户端回归
+
+- **协议+持久化闭环（phase 139）**：`persistence_check.py` 在 fresh DB 上用新账号
+  跑通 login → `cs_box_free_open` 免费精灵/装备 → `cs_ger_standup` 上阵 → 经验果 →
+  `cs_challenge` 副本 30001/30002 → `cs_battle_star_reward` 星箱 → `cs_shop_buy`
+  （金币 10032→9532）→ 精灵装备 `item_up_equip` → 训练师装备 121 →
+  `cs_item_reinforce`（金币 9532→9519，level 2）→ 再战 30001。SIGKILL 重启后断言
+  currencies、2 只精灵的 level/exp、编队行、`item_equip` 行、`item_level`、副本
+  restTimes=28、星箱 bitmask、`PRAGMA user_version=86`、`ger`/`item_equip` 表行数
+  全部一致；全套 `persistence_check` 541 PASS。
+- **arm64 原客户端回归**：fresh DB 先用协议登录建角色（`armfresh`，role 1），
+  再用 `build/libgame_fix28.so` + `tools/m5_launch.sh` 冷启动，日志确认
+  `M5 PASS (error get=0)` 且进入 `PM_LayerHome`。跳过首启引导后：
+  免费扭蛋 5 连触发 `0x2ef1`（`world box free role=1 id=1 layer=0 diamond=0
+  used=1 reward_type=7 reward=3023`），打开第 1 章副本详情并挑战 30001，
+  服务端结算 `win=1 stars=3 exp=12 gold=12 rounds=2 hp=985/986`，客户端
+  `PM_LayerAllResult` 显示「胜利 / 3星 / 妙蛙种子 288 (100%) / 训练师经验 12 /
+  金币 12」，确认后副本页星数 3/6、金币 12、能量 119/120。
+- 日志统计：548 requests、226 distinct cmds、113 个 stub 命中（活动/排行/
+  展示等既有桩，新号闭环链路无 stub 命中），100 个 implemented handler 命中；
+  schema 保持 v86，未改代码。
+- 工具约束：`m5_launch.sh` 强制 loading 跳过 `cs_account_login`，fresh DB 需先
+  通过协议登录建立首个角色，否则 `EnsureRoleBound` 无角色可绑（测试路径限制，
+  非生产登录问题）。证据截图/日志存 `/tmp`，不提交。
+
 ---
 
 ## 5. 缺口（下一刀）
