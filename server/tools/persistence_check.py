@@ -218,6 +218,13 @@ What the check owns:
      {0, itemUID, upStar}, updates ItemData+0x64 in the bag, persists rows in
      item_up_star, refuses an exhausted dust stack and a seeded level-35 item
      without charging, survives SIGKILL, and a v63 fixture migrates.
+  48. A4 new-account E2E (phase 139, no schema change): a fresh role runs the
+     complete closed loop through wire commands -- login, free spirit/equipment
+     pulls (0x2EF1), slot-2 formation (0x28A7), 经验果 level-up (0x2979), two
+     dungeon wins (0x27DE), chapter star box (0x27E9), shop weapon (0x29D0),
+     equip/reinforce (0x2973/0x297C), and another win -- then SIGKILLs and
+     verifies the currencies, both spirits, formation, item_equip rows, item
+     level, dungeon attempts and star-box bitmask survive from SQLite.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -242,7 +249,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             CMD_NANM_GET_REWARD, CMD_NANM_LAST_INFO, CMD_NANM_LAST_INFO_WIN,
                             CMD_NANM_OPEN, CMD_ITEM_USE, CMD_VERSION, EXP_POTION, Reader,
                             read_fight_actions,
-                            bag_items, bag_levels, battle_progress,
+                            bag_items, bag_levels, battle_progress, challenge,
                             item_auto_max_reinforce_for_ger,
                             item_max_reinforce, item_reinforce,
                             bag_enchants, item_enchant,
@@ -282,6 +289,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             CHAPTER_ID, CHAPTER_2_ID, DUNGEON_1,
                             DUNGEON_2, DUNGEON_3, HARD_DUNGEON_1, ISLAND_DUNGEON_1,
                             SHOP_GOODS_WEAPON, SHOP_WEAPON_ID,
+                            SHOP_GOODS_WEAPON_REWARD,
                             SHOP_ARENA_ID, SHOP_ARENA_GOODS,
                             MAIL_BOX, MAIL_ITEM, MAIL_ITEM_COUNT, MAIL_TEXT, MAIL_TID,
                             mail_delete, mail_draw, mail_grant, mail_info,
@@ -22156,6 +22164,242 @@ def main() -> int:
             f"counts={ae138_mig_counts} info={ae138_mig_info} "
             f"unlock={ae138_mig_unlock} uid={ae138_mig_role}/{ae138_role} "
             f"coin={ae138_mig_coin}/{ae138_re_coin}")
+
+
+        print("phase 139: A4 new-account E2E closed loop and SIGKILL recovery")
+        e2e_acct = account + "a4"
+        e2e = login(args.port, e2e_acct)
+        e2e_snap0 = role_snapshot(e2e)
+        e2e_gers0 = ger_records(e2e)
+        e2e_bag0 = dict(bag_items(e2e))
+        e2e_starter_uid = e2e_gers0[0]["ger_id"] if e2e_gers0 else 0
+        e2e_starter_before = e2e_gers0[0] if e2e_gers0 else {}
+
+        # Free pulls are the natural first progression step for a fresh role:
+        # one spirit for formation slot 2 and one equipment for the trainer.
+        e2e_sp_status, e2e_sp_rewards = box_free_open(e2e, 1)
+        e2e_sp_adds = ger_adds(e2e)
+        e2e_eq_status, e2e_eq_rewards = box_free_open(e2e, 2)
+        e2e_eq_item = e2e_eq_rewards[0][1] if e2e_eq_rewards else 0
+        e2e_gers1 = ger_records(e2e)
+        e2e_bag1 = dict(bag_items(e2e))
+        e2e_new_uid = e2e_sp_adds[0]["ger_id"] if e2e_sp_adds else 0
+        e2e_new_type = e2e_sp_adds[0]["type_id"] if e2e_sp_adds else 0
+
+        # Field the new spirit in slot 2 via the protocol (level 1 unlocks 1/2).
+        e2e_stand_reply = e2e.call(CMD_GER_STANDUP,
+                                   struct.pack(">BQ", 2, e2e_new_uid))
+        e2e_stand = Reader(e2e_stand_reply.payload)
+        e2e_stand_status, e2e_stand_pos = e2e_stand.u8(), e2e_stand.u8()
+        e2e_stand_uid = e2e_stand.u64()
+        e2e_rows0, e2e_rows0_ok = ger_pos_entries(e2e)
+
+        # Level the starter with one starter 经验果, then fight chapter 1001's
+        # two dungeons with the two-spirit formation.
+        e2e_eat_before = {rec["ger_id"]: rec for rec in ger_records(e2e)}
+        e2e_use_reply = Reader(e2e.call(
+            CMD_ITEM_USE, struct.pack(">IIQ", EXP_POTION, 1, 0)).payload)
+        e2e_use_code = e2e_use_reply.u8()
+        e2e_use_slot = e2e_use_reply.u64()
+        e2e_use_gain = e2e_use_reply.u32()
+        e2e_eat_after = {rec["ger_id"]: rec for rec in ger_records(e2e)}
+        e2e_bag_eat = dict(bag_items(e2e))
+        e2e_coin0 = role_snapshot(e2e)["coin"]
+        e2e_energy0 = role_snapshot(e2e)["energy"]
+        e2e_fight1 = challenge(e2e, 1, DUNGEON_1)
+        e2e_coin1 = role_snapshot(e2e)["coin"]
+        e2e_energy1 = role_snapshot(e2e)["energy"]
+        e2e_fight2 = challenge(e2e, 1, DUNGEON_2)
+        e2e_coin2 = role_snapshot(e2e)["coin"]
+        e2e_energy2 = role_snapshot(e2e)["energy"]
+
+        # Six stars open chapter 1001's star box (10000 金币, 100 徽章,
+        # 100 钻石, 3 装备神石); spend the金币 on shop weapon 10613 and equip it.
+        e2e_box_reply = Reader(e2e.call(
+            CMD_BATTLE_STAR_REWARD, struct.pack(">HH", CHAPTER_ID, 1)).payload)
+        e2e_box_status = e2e_box_reply.u8()
+        e2e_box_state = e2e_box_reply.u16() if e2e_box_status == 1 else 0
+        e2e_box_rows = e2e_box_reply.u16() if e2e_box_status == 1 else 0
+        e2e_box_fields = None
+        e2e_box_items = []
+        e2e_box_gers = 0
+        if e2e_box_status == 1:
+            for row_index in range(e2e_box_rows):
+                fields = tuple(e2e_box_reply.u32() for _ in range(5))
+                items = [(e2e_box_reply.u16(), e2e_box_reply.u16(),
+                          e2e_box_reply.u8(), e2e_box_reply.u16())
+                         for _ in range(e2e_box_reply.u16())]
+                gers = e2e_box_reply.u16()
+                if row_index == 0:
+                    e2e_box_fields, e2e_box_items, e2e_box_gers = fields, items, gers
+        e2e_snap_box = role_snapshot(e2e)
+        e2e_bag_box = dict(bag_items(e2e))
+        e2e_weapon_buy = shop_buy(e2e, SHOP_WEAPON_ID, SHOP_GOODS_WEAPON)
+        e2e_snap_shop = role_snapshot(e2e)
+        e2e_bag_shop = dict(bag_items(e2e))
+        e2e_equip_reply = item_up_equip(e2e, e2e_starter_uid, 1,
+                                        SHOP_GOODS_WEAPON_REWARD)
+        e2e_trainer_meta = box_item_meta().get(e2e_eq_item)
+        e2e_trainer_pos = {50: 121, 51: 122, 52: 123, 53: 124,
+                           55: 125, 54: 126}.get(
+                               e2e_trainer_meta[0] if e2e_trainer_meta else 0, 121)
+        e2e_trainer_equip = item_up_equip(e2e, 1000, e2e_trainer_pos,
+                                          e2e_eq_item)
+        e2e_coin_reinf = role_snapshot(e2e)["coin"]
+        e2e_reinf_reply = item_reinforce(e2e, SHOP_GOODS_WEAPON_REWARD,
+                                         e2e_starter_uid)
+        e2e_coin_after_reinf = role_snapshot(e2e)["coin"]
+        e2e_levels = bag_levels(e2e)
+        e2e_fight3 = challenge(e2e, 1, DUNGEON_1)
+
+        e2e_pre_snap = role_snapshot(e2e)
+        e2e_pre_gers = {rec["ger_id"]: rec for rec in ger_records(e2e)}
+        e2e_pre_bag = dict(bag_items(e2e))
+        e2e_pre_equips = sorted(
+            (row["item_id"], row["ger_id"], row["pos"])
+            for row in item_equips(e2e))
+        e2e_pre_levels = bag_levels(e2e)
+        e2e_pre_rows, e2e_pre_rows_ok = ger_pos_entries(e2e)
+        e2e_pre_rest = battle_info_rest(e2e, CHAPTER_ID, DUNGEON_1)
+        e2e_pre_star_box = battle_info_star_rewarded(e2e, CHAPTER_ID)
+        e2e_pre_energy = e2e_pre_snap["energy"]
+        e2e.close()
+        failures += not step(
+            "A4 fresh role completes the closed loop: free spirit/equipment "
+            "pull, slot-2 formation, 经验果 level-up, two dungeon wins, star "
+            "box payout, shop weapon, equip/reinforce, and a stronger re-fight",
+            e2e_snap0["level"] == 1 and e2e_snap0["coin"] == 0
+            and e2e_snap0["gold"] == 0 and len(e2e_gers0) == 1
+            and e2e_sp_status == 1 and len(e2e_sp_rewards) == 1
+            and e2e_sp_rewards[0][0] == 7
+            and len(e2e_sp_adds) == 1 and e2e_new_type == e2e_sp_rewards[0][1]
+            and len(e2e_gers1) == 2
+            and e2e_eq_status == 1 and len(e2e_eq_rewards) == 1
+            and e2e_eq_rewards[0][0] == 6 and e2e_eq_item > 0
+            and e2e_eq_item not in e2e_bag0
+            and e2e_bag1.get(e2e_eq_item, 0) >= 1
+            and (e2e_stand_status, e2e_stand_pos, e2e_stand_uid)
+            == (1, 2, e2e_new_uid)
+            and e2e_rows0_ok and sorted(r["pos"] for r in e2e_rows0) == [1, 2]
+            and e2e_use_code == 0 and e2e_use_slot == 0 and e2e_use_gain > 0
+            and e2e_eat_after[e2e_starter_uid]["exp"]
+            != e2e_eat_before[e2e_starter_uid]["exp"]
+            and e2e_bag_eat.get(EXP_POTION, 0)
+            == e2e_bag0.get(EXP_POTION, 0) - 1
+            and e2e_fight1["status"] == 1 and e2e_fight1["win"] == 1
+            and len(e2e_fight1["fighters"]) >= 3
+            and sum(1 for f in e2e_fight1["fighters"] if f["camp"] == 0) >= 2
+            and e2e_coin1 == e2e_coin0 + e2e_fight1["gold"]
+            and e2e_energy1 == e2e_energy0 - 1
+            and e2e_fight2["status"] == 1 and e2e_fight2["win"] == 1
+            and e2e_coin2 == e2e_coin1 + e2e_fight2["gold"]
+            and e2e_energy2 == e2e_energy1 - 1
+            and e2e_box_status == 1 and e2e_box_state == 1
+            and e2e_box_rows == 1 and e2e_box_gers == 0
+            and e2e_box_fields == (10000, 0, 0, 100, 100)
+            and e2e_box_items == [(20002, 0, 0, 3)]
+            and e2e_snap_box["coin"] == e2e_coin2 + 10000
+            and e2e_snap_box["gold"] == 100
+            and e2e_snap_box["badge"] == 100
+            and e2e_bag_box.get(20002, 0) == e2e_bag1.get(20002, 0) + 3
+            and e2e_weapon_buy == 1
+            and e2e_snap_shop["coin"]
+            == e2e_snap_box["coin"] - 500
+            and e2e_bag_shop.get(SHOP_GOODS_WEAPON_REWARD, 0)
+            == e2e_bag_box.get(SHOP_GOODS_WEAPON_REWARD, 0) + 1
+            and e2e_equip_reply[0] == 1
+            and e2e_equip_reply[1] == e2e_starter_uid
+            and e2e_equip_reply[2] == 1
+            and e2e_equip_reply[3] == SHOP_GOODS_WEAPON_REWARD
+            and e2e_trainer_equip[0] == 1 and e2e_trainer_equip[1] == 1000
+            and e2e_reinf_reply[0] == 1
+            and e2e_reinf_reply[1] == SHOP_GOODS_WEAPON_REWARD
+            and e2e_reinf_reply[2] == 2
+            and e2e_levels.get(SHOP_GOODS_WEAPON_REWARD) == 2
+            and e2e_coin_after_reinf < e2e_coin_reinf
+            and e2e_fight3["status"] == 1 and e2e_fight3["win"] == 1
+            and e2e_pre_rest == 28 and e2e_pre_star_box == 1,
+            f"snap0={e2e_snap0} gers0={len(e2e_gers0)} "
+            f"sp={e2e_sp_status}/{e2e_sp_rewards}/{[(g['ger_id'], g['type_id']) for g in e2e_sp_adds]} "
+            f"eq={e2e_eq_status}/{e2e_eq_rewards} item={e2e_eq_item} "
+            f"stand={e2e_stand_status}/{e2e_stand_pos}/{e2e_stand_uid} rows={e2e_rows0} "
+            f"use={e2e_use_code}/{e2e_use_slot}/{e2e_use_gain} "
+            f"f1={e2e_fight1['status']}/{e2e_fight1['win']} "
+            f"fighters1={len(e2e_fight1['fighters'])} "
+            f"coin={e2e_coin0}->{e2e_coin1}->{e2e_coin2} "
+            f"energy={e2e_energy0}->{e2e_energy1}->{e2e_energy2} "
+            f"box={e2e_box_status}/{e2e_box_state}/{e2e_box_rows}/"
+            f"{e2e_box_fields}/{e2e_box_items} buy={e2e_weapon_buy} "
+            f"equip={e2e_equip_reply} trainer={e2e_trainer_equip} "
+            f"reinf={e2e_reinf_reply} level={e2e_levels.get(SHOP_GOODS_WEAPON_REWARD)} "
+            f"coin_reinf={e2e_coin_reinf}->{e2e_coin_after_reinf} "
+            f"f3={e2e_fight3['status']}/{e2e_fight3['win']} "
+            f"rest={e2e_pre_rest} star_box={e2e_pre_star_box}")
+
+        # SIGKILL and reopen: every piece of the loop must come back from SQLite.
+        server.kill()
+        server.start()
+        e2e_re = login(args.port, e2e_acct)
+        e2e_re_snap = role_snapshot(e2e_re)
+        e2e_re_gers = {rec["ger_id"]: rec for rec in ger_records(e2e_re)}
+        e2e_re_bag = dict(bag_items(e2e_re))
+        e2e_re_equips = sorted(
+            (row["item_id"], row["ger_id"], row["pos"])
+            for row in item_equips(e2e_re))
+        e2e_re_levels = bag_levels(e2e_re)
+        e2e_re_rows, e2e_re_rows_ok = ger_pos_entries(e2e_re)
+        e2e_re_rest = battle_info_rest(e2e_re, CHAPTER_ID, DUNGEON_1)
+        e2e_re_star_box = battle_info_star_rewarded(e2e_re, CHAPTER_ID)
+        e2e_re.close()
+        con = sqlite3.connect(args.db)
+        e2e_db_version = con.execute("PRAGMA user_version").fetchone()[0]
+        e2e_db_gers = con.execute(
+            "SELECT COUNT(*) FROM ger WHERE role_id=(SELECT id FROM role "
+            "WHERE account_id=(SELECT id FROM account WHERE name=?))",
+            (e2e_acct,)).fetchone()[0]
+        e2e_db_equips = con.execute(
+            "SELECT item_id, ger_id, pos FROM item_equip WHERE role_id=(SELECT id "
+            "FROM role WHERE account_id=(SELECT id FROM account WHERE name=?)) "
+            "ORDER BY item_id", (e2e_acct,)).fetchall()
+        con.close()
+        failures += not step(
+            "A4 SIGKILL recovery keeps the fresh role's currencies, both "
+            "spirits and their levels, formation, weapon level and trainer "
+            "equipment, dungeon attempts and claimed star box",
+            e2e_re_snap["coin"] == e2e_pre_snap["coin"]
+            and e2e_re_snap["gold"] == e2e_pre_snap["gold"]
+            and e2e_re_snap["badge"] == e2e_pre_snap["badge"]
+            and e2e_re_snap["level"] == e2e_pre_snap["level"]
+            and e2e_re_gers.keys() == e2e_pre_gers.keys()
+            and all(e2e_re_gers[uid]["level"] == e2e_pre_gers[uid]["level"]
+                    and e2e_re_gers[uid]["exp"] == e2e_pre_gers[uid]["exp"]
+                    and e2e_re_gers[uid]["type_id"] == e2e_pre_gers[uid]["type_id"]
+                    for uid in e2e_pre_gers)
+            and (e2e_re_bag.get(EXP_POTION, 0)
+                 == e2e_pre_bag.get(EXP_POTION, 0))
+            and e2e_re_bag.get(SHOP_GOODS_WEAPON_REWARD, 0)
+            == e2e_pre_bag.get(SHOP_GOODS_WEAPON_REWARD, 0)
+            and e2e_re_bag.get(20002, 0) == e2e_pre_bag.get(20002, 0)
+            and e2e_re_equips == e2e_pre_equips
+            and e2e_re_levels.get(SHOP_GOODS_WEAPON_REWARD) == 2
+            and e2e_re_levels == e2e_pre_levels
+            and e2e_re_rows_ok and e2e_re_rows == e2e_pre_rows
+            and e2e_re_rest == e2e_pre_rest
+            and e2e_re_star_box == e2e_pre_star_box == 1
+            and e2e_pre_energy >= 117
+            and e2e_db_version == SCHEMA_VERSION
+            and e2e_db_gers == 2
+            and sorted(tuple(row) for row in e2e_db_equips)
+            == [(item_id, ger_id, pos)
+                for item_id, ger_id, pos in e2e_pre_equips]
+            and any(item_id == SHOP_GOODS_WEAPON_REWARD
+                    for item_id, _, _ in e2e_pre_equips)
+            and any(ger_id == 1000 for _, ger_id, _ in e2e_pre_equips),
+            f"snap={e2e_re_snap} gers={e2e_re_gers} bag={e2e_re_bag} "
+            f"equips={e2e_re_equips} levels={e2e_re_levels} "
+            f"rows={e2e_re_rows}/{e2e_re_rows_ok} rest={e2e_re_rest} "
+            f"star_box={e2e_re_star_box} db_version={e2e_db_version} "
+            f"db_gers={e2e_db_gers} db_equips={e2e_db_equips}")
 
     finally:
         server.stop()
