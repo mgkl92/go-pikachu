@@ -3315,8 +3315,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   内容、历史记录生成/属性快照/首杀名单、全服排行数据、捐献日志模板/落库、
   代金券发放/钱包/状态流转与充值支付核销联动。
 - 服务端现状与冻结原因：`generated_handlers.cpp` 11642–11872 共 14 条，除
-  `cs_titleboss_discount_ticket_info 0x4895` 由 `world.cpp:25456
-  World::OnTitlebossDiscountTicketInfo`（M44）返回 `{u32 0,u16 0,u16 0}` 空券
+  `cs_titleboss_discount_ticket_info 0x4895` 由 `World::OnTitlebossDiscountTicketInfo`（M44）返回 `{u32 0,u16 0,u16 0}` 空券
   列表外，其余 13 条全为 generated stub（dispatcher 注册 18450–18463）：
   `info` 写 8×u32+u16+u8+u32+u32（12 个标量全 0，缺档位行且 endTime=0 使
   `getIsOpen` 失败阻断主界面）；`welcome` 写 2×u32 0（无活动入口/主城特效）；
@@ -3724,9 +3723,10 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   分组、对手生成与机器人/三队阵容、刷新与购买价格/上限、晋级赛扣分与
   降级初始分、每日结算/领奖/称号回收数据。
 - 状态缺口：服务端 `Role`/repository/schema v86 无冠军赛 3 队编成、独立
-  装备槽或赛季/次数/积分/排行/战报/回放/领奖表；`include/pkq/world.hpp:231/296`
-  与 `src/world.cpp:27413/27498` 已注明 largefight mode 2 独立装备槽未建模并
-  拒绝，`src/world.cpp:3379` 的队伍精灵字段恒 0；`vertical_slice` 与
+  装备槽或赛季/次数/积分/排行/战报/回放/领奖表；`include/pkq/world.hpp` 的 mode 2 注释与
+  `World::OnAlphaEquipUpEquip` / `World::OnAlphaEquipDownEquip` 已注明
+  largefight mode 2 独立装备槽未建模并拒绝，`World::WriteAlphaEquipData` 的
+  world-rank 队伍精灵/位置字段恒 0；`vertical_slice` 与
   `persistence_check` 零命中。18 条保留 generated stub，无代码/schema 改动，
   基线维持 `vertical_slice` 577 / `persistence_check` 543 /
   `stub_report --no-log` 401 implemented + 855 stubs（仍 v86）。
@@ -3788,7 +3788,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   免战次数/道具消耗与保护到期计算、开放时段配置、跨玩家碎片转移与战报状态。
 - 服务端状态缺口：schema v86 无 StoneWar 表/角色字段（chips、攻击/保护次数、
   下次恢复时间、保护到期、十连解锁、目标池/对手碎片、掠夺战报与奖励均未建模）；
-  `src/world.cpp:17462` 的 `OnStoneInfo` 仍固定输出全零 19 字节默认帧；
+  `World::OnStoneInfo` 仍固定输出全零 19 字节默认帧；
   `vertical_slice`/`persistence_check` 仅 M40/M70 的默认 info 断言，其余零命中。
   8 条保留 generated stub 并移入延期；无代码/schema 改动，基线维持
   `vertical_slice` 577 / `persistence_check` 543 /
@@ -4426,7 +4426,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
     切片 18 记为“仅文字描述”需以本处更正；
   - `xml/commonconfig` 与其余表无 3v3 赛季/匹配/排行/战报状态表。
 - 服务端现状缺口：schema v86 无 3v3 赛季、积分、排名、队伍、战报、回放、
-  刷新/购买次数或待发排名奖励表/列；`world.cpp:2809-2811` 的 `role_info`
+  刷新/购买次数或待发排名奖励表/列；`World::WriteRoleInfo` 的 `role_info`
   字段 48/49/50（setTeamPkTimes/setTeamPkBuyTimes/setNextTeamPkTime）恒 0；
   `0x27b1 cs_role_teampktimes_info` 仍是 generated stub，`0x27b0
   sc_role_update_teamPkTimes` 无推送源；`cs_role_buy_energy` 仅特判 type 7，
@@ -5214,8 +5214,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   `0x502A cs_generalteam_info → 0x502B`、`0x52D3 cs_doublematch_lineup →
   0x52D4`、`0x52D8 cs_doublematch_update_lineup → 0x52D9` 已在切片 16 由
   `World::OnGeneralTeamInfo` / `OnDoubleMatchLineup` /
-  `OnDoubleMatchUpdateLineup` 落地（`world.cpp:2292-2305`、`world.hpp:684-688`、
-  `frame.hpp:51`、`main.cpp:626-628`；`vertical_slice` 28z 与
+  `OnDoubleMatchUpdateLineup` 落地（`World::HandleCommand` 路由、`frame.hpp` 映射与 `main.cpp` self-test；`vertical_slice` 28z 与
   `persistence_check` phase 137 覆盖的是 solo 队）。因此 `generated_handlers.cpp`
   的 12 个 `Handle_TK_GroupData__*` 中，仍有 9 条落到 generated stub
   （`14862-15040`，dispatcher `18691-18702`）：
@@ -5324,7 +5323,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
     其他 status 直接结束。`TK_GroupMember::read` 行体仍为
     `{u32 roleID, String name, u8 sex, u32 head, u8 title, u16 level,
     u128 fightPower, u32 position}`（切片 16 已按此输出 solo 行）。
-- 服务端/冻结结论：schema v86 共 102 张表（末张 `medal_progress`），没有任何
+- 服务端/冻结结论：schema v86 共 93 张业务表（末张 `medal_progress`），没有任何
   组队/成员/邀请/权限/聊天表或角色列；`src/world.cpp` 只实现 0x502A/0x52D3/
   0x52D8，未实现 9 条请求中的任何一条；`vertical_slice.py` 与
   `persistence_check.py` 仅覆盖切片 16 的 solo `generalteam_info` / lineup，
@@ -5476,7 +5475,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   `cs_mbattle_do`，回包 status1 后由管理器按本地
   `PM_MMOEvent::nextChapterID` 请求下一章。事件奖励类型 1/2、`nextevents`/
   `closeevents`（winclose/lose）的真正结算与发奖都在服务端，客户端只表现。
-- 服务端/冻结结论：schema 仍为 v86，共 102 张 `CREATE TABLE IF NOT EXISTS`
+- 服务端/冻结结论：schema 仍为 v86，共 93 张业务表 `CREATE TABLE IF NOT EXISTS`
   （末张 `medal_progress`），没有 MMO 章节/位置/移动快照/事件状态/奖励/冷却
   表或角色列；`src/`、`include/`、`tools/` 检索 `rpgmap/rpgmaps/map_event/
   rpg_conversation/rpgicon/rpgtrainer/rpg_shield` 均无服务端解析代码；
@@ -5592,7 +5591,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   （规则文本有次数但无 703/704/707 的列表/扣除证据）、四模式具体战斗编成与
   结算（707 卡拉狄加、709 双子整体尚未实现）。这些缺失正是准备室无法在单服
   单账号下由服务器生成可信成员列表/状态转换的根因。
-- 服务端/schema 缺口：schema 仍为 v86，共 102 张 `CREATE TABLE IF NOT EXISTS`
+- 服务端/schema 缺口：schema 仍为 v86，共 93 张业务表 `CREATE TABLE IF NOT EXISTS`
   （末张 `medal_progress`）；已有 `dragon`（`repository.cpp:692`）、
   `dragon_island`（`:712`）、`karos`（`:764`）、`karos_plane`（`:897`）只保存
   Karos/Dragon 单机日常次数、飞机、岛屿/矿点等，`domain.hpp:919/952` 只有
@@ -5707,7 +5706,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   `param_1` 仅被保存到 `+0xa4`，其余字段不参与响应构造。服务端在登录前也
   没有账号角色可用于生成合法双方战斗者，任何 `sc_fight_request` 回放都只能
   凭空编造。
-- 服务端/schema 缺口：schema 仍为 v86，共 102 张
+- 服务端/schema 缺口：schema 仍为 v86，共 93 张业务表
   `CREATE TABLE IF NOT EXISTS`；现有 `role.guide_state`（u16）只服务
   `0x2798/0x27A9/0x27AB` 的新手引导进度透传，与 `cs_account_demo` 无关；
   没有演示战表、引导战斗状态或登录前会话数据。`world.cpp` 未路由
@@ -5773,7 +5772,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
     `PM_BattleInfo::getPerfect @0x01cc9684` 的 `callers=[]`、全库无读取者。
     同时 `PM_BattleInfo::updateInfo @0x01cca0f8` 已从 `0x27dc sc_battle_info`
     应答读取 `u8 perfect` 写入 `+0x20`；服务端 `World::OnBattleInfo`
-    （`src/world.cpp:9980`）也已经按 `ChapterPerfect` 下发该标志。该请求/应答
+    也已经按 `ChapterPerfect` 下发该标志。该请求/应答
     只是重复设置同一标志，既无奖励展示也无新状态。
 - 配表/数值缺口：`xml/chapter` 现有 `chapter_<id>` 副本参数
   （`ID/Number/Name/costenergy/maxtimes/coin/exprole/expgeneral/dropitem1/
@@ -5785,11 +5784,11 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   约束）、奖励物品与数量、发奖次数或状态 2/3 的触发配置；客户端 `showReward`
   本身为空，官方配表也不存在任何可结算数值，服务端即使按 `ChapterPerfect`
   回 `status=1` 也只是重复 `0x27dc` 已给出的字节。
-- 服务端/schema 缺口：schema 仍 v86（`src/repository.cpp:75`，共 102 张
+- 服务端/schema 缺口：schema 仍 v86（`src/repository.cpp:75`，共 93 张业务表
   `CREATE TABLE IF NOT EXISTS`）；既有 `dungeon_clear(role_id,dungeon_id,stars,
   best_rounds,updated_at)` 与 `dungeon_attempt(...)` 只记录副本通关星数/挑战次数，
-  `Role::dungeon_clears`/`dungeon_attempts` 与 `ChapterPerfect`
-  （`src/world.cpp:613`）仅用于 `0x27db` 的 perfect 标志，没有完美奖励领取状态。
+  `Role::dungeon_clears`/`dungeon_attempts` 与 `ChapterPerfect()`
+  仅用于 `0x27db` 的 perfect 标志，没有完美奖励领取状态。
   `src/world.cpp` 无 `0x27E0` 处理与 `0x27E1` 推送，`tools/vertical_slice.py`、
   `tools/persistence_check.py` 对两命令零断言；无可信单人单服奖励闭环，新增
   handler 只能伪造或回显状态，不能产生任何持久化/奖励效果。
@@ -5849,7 +5848,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   也直接读该状态；领取链路 `OnBattleObtainBossReward 0x27f1→0x27f2` 已从同一
   `boss_rewards` 发奖并写 `chapter_reward.boss_claimed`（schema v7）。因此
   `0x27f3` 查询的状态没有独立数据源，也没有新的奖励或状态可产生。
-- 服务端/schema 缺口：schema 仍 v86（`src/repository.cpp:75`，102 张
+- 服务端/schema 缺口：schema 仍 v86（`src/repository.cpp:75`，93 张业务表
   `CREATE TABLE IF NOT EXISTS`）；`src/world.cpp` 有 `0x27D9/0x27DB/0x27F1`
   等路由，但没有 `0x27F3` 路由、没有 `0x27F4` 推送；
   `tools/vertical_slice.py`/`tools/persistence_check.py` 对两命令零断言。
@@ -5958,7 +5957,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   进度来源；缺跨服匹配池/赛季/每日次数与购买价格/队列与开战时间/双方阵营与
   复活点/据点与 BOSS 数值/飞机平衡/战场回放与荣誉结算公式/荣誉商店清单等全部
   配表。
-- 服务端/schema 缺口：schema 仍 v86（`src/repository.cpp:75`，102 张
+- 服务端/schema 缺口：schema 仍 v86（`src/repository.cpp:75`，93 张业务表
   `CREATE TABLE IF NOT EXISTS`，末张 `medal_progress`）；没有 conquest 表、
   角色列或内存结构，`src/world.cpp` 无 `0x53FD..0x542E` 任何路由/推送，
   `include/pkq/world.hpp` 无相关常量；`tools/vertical_slice.py` 与
@@ -6095,7 +6094,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   明确 901/903/950 在 Galactica/Twins/DoubleBattle 命令族存在前保持 0，当前
   无 sign 实现，条件 901 无进度来源。除上述外无匹配池/赛季/每日次数与价格/
   资源舰血量与得分/停机坪容量/复活点/荣誉公式/荣誉商店清单等配表。
-- 服务端/schema 缺口：schema 仍 v86（`src/repository.cpp:75`，102 张
+- 服务端/schema 缺口：schema 仍 v86（`src/repository.cpp:75`，93 张业务表
   `CREATE TABLE IF NOT EXISTS`，末张 `medal_progress`）；没有 galactica 表、
   角色列或内存结构，`src/world.cpp` 无 `0x3C8D..0x3CC6` 任何路由/推送，
   `include/pkq/world.hpp` 仅注释提及；`tools/vertical_slice.py` 与

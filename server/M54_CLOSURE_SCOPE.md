@@ -52,9 +52,9 @@
 
 优先组：
 1. ~~**精灵阶位链**~~：`0x35fd cs_pinkger_branch_up_rank` 已落地（切片 8；见 `M18_GROWTH.md` §4.11）。
-2. **魂装**：`0x60ed soulEquip_extra_z_attr` 已落地（切片 7）；`Proto_soulEquip`
+2. ~~**魂装**~~：`0x60ed soulEquip_extra_z_attr` 已落地（切片 7）；`Proto_soulEquip`
    的融合/洗练/重铸/萃取等 `0x60e1/0x60e3/0x60e5/0x60e7/0x60e9/0x60eb/0x60ef`
-   仍待确认成本/词条书消耗规则后逐个取证。
+   已冻结（切片 9；缺词条数值/概率/产物/次数配表与成本服务端表，见 `M18_GROWTH.md` §4.12 与 §6）。
 3. ~~**培养 `petRaise` 15 条**~~：`0x571d..0x5747` 已落地（切片 12；`xml/pet/*`
    9 张配表、场景/精灵/冒险/排名/进化全部接入，schema v80；见
    `M18_GROWTH.md` §4.15）。
@@ -568,8 +568,8 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 客户端逆向资料整理，约 **16–28 人日（3–6 周）**。
 
 **退出 A 口径的硬条件**：上表 A1/A2/A3a/A3b-core/A4 全部有协议+持久化+入口证据；
-`stub_report` 剩余只能落在本文明确的“延期/不可达/死协议”清单内；
-所有 A 项通过后，才进入代码整理期。
+`stub_report` 在 A 口径范围内的剩余项只能落在本文明确的“延期/不可达/死协议”清单内
+（清单之外的非 A 长尾协议不在本条件内）；所有 A 项通过后，才进入代码整理期。
 
 ## 6. 延期 / 不可达 / 死协议清单（A 口径不实现）
 
@@ -636,7 +636,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     奖励 20038×10 + 20040×1000，但无 sign handler，`world.hpp:2589-2590` 注释
     条件 901 保持 0；缺匹配池/赛季/每日价格/荣誉公式/荣誉商店清单。
   - 服务端/schema：`src/world.cpp` 无 `0x3C8D..0x3CC6` 路由/推送，`world.hpp`
-    仅注释，schema v86（102 表）无 galactica 表/列，`vertical_slice.py` 与
+    仅注释，schema v86（93 张业务表）无 galactica 表/列，`vertical_slice.py` 与
     `persistence_check.py` 零命中；`generated_handlers.cpp:5255-5442` 18 条
     全为 printf/写零 stub（`info/dtl/get_rank` 不写 out），注册
     `:17984-18001`，总基线 1256/401/855；10V10 跨服匹配、双 10 人阵营、资源舰
@@ -699,7 +699,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     有 20040 荣誉（荣誉商店货币）；`xml/growtask:1624-1639` 4 个 funtype=708
     征服之岛 BOSS 伤害任务无服务端进度来源。缺跨服匹配池/赛季/次数与购买价格/
     阵营与复活点/据点与 BOSS 数值/飞机平衡/回放/荣誉结算公式/荣誉商店清单。
-  - 服务端/schema：schema 仍 v86（`repository.cpp:75`，102 表，末张
+  - 服务端/schema：schema 仍 v86（`repository.cpp:75`，93 张业务表，末张
     `medal_progress`）；无 conquest 表/角色列，`world.cpp` 无 0x53FD..0x542E
     路由与任何推送，`world.hpp` 无相关常量，`vertical_slice.py`/
     `persistence_check.py` 零命中；19 条全部 generated stub（总基线 1256 命令 /
@@ -743,7 +743,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     `PM_NodeAbsolvedIland::setObject` 直接消费；领取
     `0x27f1→0x27f2` 已发奖并持久化 `chapter_reward.boss_claimed`
     （schema v7）。该查询没有独立状态/奖励来源，且无任何发送点，属死协议。
-  - 服务端/schema：schema 仍 v86（`src/repository.cpp:75`，102 表）；
+  - 服务端/schema：schema 仍 v86（`src/repository.cpp:75`，93 张业务表）；
     `src/world.cpp` 无 `0x27F3` 路由、无 `0x27F4` 推送，
     `vertical_slice.py`/`persistence_check.py` 对两命令零断言；1 条保留
     generated stub，不写空 handler。
@@ -771,7 +771,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     `showReward @0x0159a904` 是 4 字节空函数；`PM_BattleInfo::getPerfect
     @0x01cc9684` 的 `callers=[]` 无读取者；且 `PM_BattleInfo::updateInfo
     @0x01cca0f8` 已从 `0x27dc sc_battle_info` 读取 `u8 perfect` 至 `+0x20`，
-    `World::OnBattleInfo`（`src/world.cpp:9980`）已下发 `ChapterPerfect`，
+    `World::OnBattleInfo` 已下发 `ChapterPerfect`，
     本命令只是重复设置同一标志且无可观察效果。
   - 配表/闭环缺口：`xml/chapter` 只有 `chapter_<id>` 副本参数
     （`ID/Number/Name/costenergy/maxtimes/coin/exprole/expgeneral/dropitem1/
@@ -782,10 +782,10 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     `courtmoudle` 中检索 `perfect` 零命中，无完美奖励条件（无死亡/回合/通关要求）、
     奖励物品/数量、发奖次数或状态 2/3 触发配置；客户端 `showReward` 为空且无奖励
     读取，服务端按 `ChapterPerfect` 回 `status=1` 也无奖励可发、无状态可改。
-  - 服务端/schema：schema 仍 v86（`repository.cpp:75`，102 张 `CREATE TABLE`）；
+  - 服务端/schema：schema 仍 v86（`repository.cpp:75`，93 张业务表）；
     既有 `dungeon_clear`/`dungeon_attempt` 只存副本通关星数/次数，
-    `Role::dungeon_clears`/`dungeon_attempts` 与 `ChapterPerfect`
-    （`src/world.cpp:613`）仅服务 `0x27db` 的 perfect 标志；`protocol.yaml:4827-4831`
+    `Role::dungeon_clears`/`dungeon_attempts` 与 `ChapterPerfect()`
+    仅服务 `0x27db` 的 perfect 标志；`protocol.yaml:4827-4831`
     把请求/应答都记成空（`request_params: []`、`response_fields: []`，真实为 u16 → u8），
     `generated_handlers.cpp:7013-7019` 读零字段并返回 `true`，注册在 `:18121`；
     `src/world.cpp` 无 `0x27E0` 路由、无 `0x27E1` 推送，`ShouldAnswer` 默认放行会让
@@ -828,7 +828,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     `PM_GuideFightManager` 其余调用只做引导剧情/视频
     （`TK_ActionManager::playKillTheAnimation` 0xc9/0xcb →
     `playPlot`/`playVideo`）和角色创建专精展示，不提供演示战数据。
-  - 服务端/schema：schema 仍 v86（102 表），既有 `role.guide_state`（u16）只服务
+  - 服务端/schema：schema 仍 v86（93 张业务表），既有 `role.guide_state`（u16）只服务
     `0x2798/0x27A9/0x27AB` 新手引导标记，与 `0x2722/0x2723` 无关；
     `world.cpp` 无 `0x2722` 路由和 `0x2723` 推送，`generated_handlers.cpp:6024`
     读三字段后返回 `true` 且不写 `out`，`vertical_slice.py`/`persistence_check.py`
@@ -867,7 +867,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   - 缺口：配表只有四模式级别/vip/规则文本，缺 roomID 打包、roomEndTime
     与超时、匹配服/跨服池/分组、阵营 campID 与成员 status 状态机、全员
     准备→开战、重连/重发、退出广播/房主转移、匹配失败重排、免费/购买次数
-    扣除与 707/709 本体战斗结算；schema v86 共 102 表仅有 `dragon`/
+    扣除与 707/709 本体战斗结算；schema v86 共 93 张业务表仅有 `dragon`/
     `dragon_island`/`karos`/`karos_plane` 与 `DragonState`/`KarosState`
     单机状态，无房间/成员/队列/准备状态表，Galactica/Twins 无状态结构；
     `world.cpp` 无 0x5211/0x5213 路由与 0x520a/b/e/5214 推送，`vertical_slice.py`/
@@ -911,7 +911,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     `0x433e` 空载荷（重发 `cs_mbattle_info`+loading/禁触摸），`0x433f
     {u32 nextRefSec}`（同步服务器时间基准并自动发
     `cs_mbattle_chapter(current)`，`getNextRefSec` 无其它客户端调用点）。
-  - 缺口：schema v86 共 102 表无 MMO 章节/位置/移动/事件/奖励/冷却表；
+  - 缺口：schema v86 共 93 张业务表无 MMO 章节/位置/移动/事件/奖励/冷却表；
     服务端无 `rpgmap` XML 解析；`map_event` 无 chapter 字段，缺初始章节/
     出生点/激活事件/传送落点/回城目标（含 `0x2715` 默认值不在 rpgmaps）、
     事件刷新与 `nextRefSec` 语义、type5 战斗 type30 编成/胜负结算、奖励
@@ -950,7 +950,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     `0x5019` 为 `TK_GroupMember+u8 teamType+u8 teamStatus+u64 teamID+
     u64 endTime`，`0x501D` 为 status 后接 teamType/teamID/leaderID/
     flag 列表与成员行。
-  - schema v86 共 102 张表，无任何组队/成员/邀请/权限/聊天表；单服单账号无法
+  - schema v86 共 93 张业务表，无任何组队/成员/邀请/权限/聊天表；单服单账号无法
     形成第二成员、邀请推送与响应、权限移交、踢人/离队共享状态和聊天广播；
     为 solo 队伪造 type 2/3 或成员会破坏切片 16 的 solo `generalteam_info`
     语义，故 9 条保留 generated stub，不写空 handler。
@@ -2468,7 +2468,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     与重置、阶段/排行奖励数值与档位、历史记录与首杀名单、全服排行、捐献日志
     落库、代金券获取/钱包/有效期/支付核销联动。
   - 服务端现状与冻结结论：`generated_handlers.cpp` 11642–11872 共 14 条，
-    除 `0x4895` 由 `world.cpp:25456 World::OnTitlebossDiscountTicketInfo`
+    除 `0x4895` 由 `World::OnTitlebossDiscountTicketInfo`
     （M44）返回空券列表 `{u32 0,u16 0,u16 0}` 外，其余 13 条全为 generated stub
     （dispatcher 18450–18463）：`info` 写 12 个标量 0（缺档位行且 endTime=0
     阻断主界面）、`welcome` 写 2×u32 0、`donate/qte` 写 `{u32 0,u32 0}`、
@@ -2586,9 +2586,9 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     装备不可重复使用、跨服匹配三场两胜、每日 10 次挑战/2 次免费刷新、
     前 200 名最强王者等；服务端 `Role`/repository/schema v86 无 3 队编成、
     largefight 独立装备槽或赛季/次数/积分/排行/战报/战报回放/领奖表；
-    `include/pkq/world.hpp:231/296` 与 `src/world.cpp:27413/27498` 明确
-    largefight 独立装备槽 mode 2 尚未建模并拒绝，`world.cpp:3379` 队伍精灵
-    字段恒 0。18 条全为 generated stub，单服单玩家无法形成跨服匹配/排行/
+    `include/pkq/world.hpp` 的 mode 2 注释与 `World::OnAlphaEquipUpEquip` /
+    `World::OnAlphaEquipDownEquip` 明确 largefight 独立装备槽 mode 2 尚未建模并
+    拒绝，`World::WriteAlphaEquipData` 的 world-rank 队伍精灵/位置字段恒 0。18 条全为 generated stub，单服单玩家无法形成跨服匹配/排行/
     结算闭环，保留 stub 并移入延期；无代码/schema 改动，基线 577/543/401-855
     不变。
 
@@ -2626,7 +2626,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     入口不一致）。缺初始/防守方碎片分布与掠夺掉率、目标池筛选刷新、攻击/保护
     次数上限与恢复周期、购买次数成本/上限、十连解锁与扫荡奖励、免战道具消耗与
     保护到期、开放时段及跨玩家战报状态；schema v86 无任何 StoneWar 表/字段，
-    `world.cpp:17462` 仍固定输出全零 info 默认帧。8 条全为 generated stub 且
+    `World::OnStoneInfo` 仍固定输出全零 info 默认帧。8 条全为 generated stub 且
     依赖多于一名玩家的碎片/战斗闭环，保留 stub 并移入延期；无代码/schema 改动，
     基线 577/543/401-855 不变。
 
