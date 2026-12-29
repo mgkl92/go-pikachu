@@ -5614,6 +5614,117 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   408 implemented + 848 stubs（仍 v86）。下一候选为 `PM_GuideFightManager`
   （1 条）。
 
+## 4.66 登录页演示战/新手引导（`PM_GuideFightManager`）冻结（M54 A3 切片 55）
+
+- 结论：取证冻结，不实现、不写空 handler。该 owner 只有 1 条协议请求
+  `0x2722 cs_account_demo`，其唯一发送者 `TK_LayerFirstLogin::toShowDemo` 仅由
+  `TK_LayerFirstLogin::AnimationCompletedCallback` 调用，而后者在当前客户端
+  构建中没有调用者/回调注册路径；即使假定动画回调能触发，应答 `0x2723
+  sc_account_demo` 必须是完整的 `sc_fight_request` 回放（`structDatas`：u16 战斗者数 +
+  战斗者记录 + u32 动作数 + 动作记录 + u8 win），而当前配表没有任何演示战
+  编成/动作脚本，服务端无从生成官方数据；1 条保留 generated stub 并登记
+  `M54_CLOSURE_SCOPE.md` §6 延期。
+- owner 与生成桩：`protocol.yaml:4062-4066` 收录 `cs_account_demo`
+  （`owner: PM_GuideFightManager`、`cmd: 0x2722`、
+  `request_params: ['unsigned char','unsigned char','unsigned short']`、
+  `response_fields: []`）；`reverse/code/protocol.md:68-69` 记录期望应答
+  `0x2723`，但该行不写 payload，`protocol.jsonl` 的 `sc_account_demo`
+  处理器 payload 也为空。`src/generated_handlers.cpp:6024` 的
+  `Handle_PM_GuideFightManager__cs_account_demo` 只读 u8/u8/u16 后返回
+  `true`、不写 `out`，分发注册在 `:18042`；`src/world.cpp` 没有 `0x2722`
+  路由，也没有 `0x2723` 推送。因 `ShouldAnswer` 默认放行，走 generated stub
+  时 transport 会按请求 +1 发出**空体 `0x2723`**；`PM_GuideFightManager`
+  构造时把 `0x2723` 注册到 `onServerMsgRecv`，客户端会直接把它交给
+  `sc_account_demo`。`stub_report` 中该 owner 共 1 条桩。
+- 入口与客户端链路：
+  - 无独立 `xml/functions` 类型，`PM_FunctionManager::init` 不构造
+    `PM_GuideFightManager`；它是登录页与角色创建/剧情引导共用的客户端单例。
+    构造函数 `PM_GuideFightManager::PM_GuideFightManager @0x013eaaec` 解析
+    `xml/description/trspecail.xml`（28 行专精文本/图标）、
+    `xml/description/trspecail_character.xml`（4 组 trid × 3 张角色卡）和
+    `xml/ger_choice.xml`（4 个初始精灵选项），并向 `SocketClient` 注册
+    响应对象 `0x2723` → `onServerMsgRecv`。
+  - `PM_GuideFightManager::cs_account_demo @0x013ea048` 的唯一调用者是
+    `TK_LayerFirstLogin::toShowDemo @0x01dfe1b0`：先把 `param_1` 存入
+    `+0xa4`、弹 20 秒 loading 提示，再写请求
+    `{u8 0, u16 0x2722, u8 param_1, u8 param_2, u16 param_3}` 并把期望
+    应答设为 `0x2723`。`toShowDemo` 先把 `currentGuideIndex` 置 `1`，再以
+    固定实参 `(1, 0, 0)` 调用 `cs_account_demo`。全代码库中
+    `toShowDemo` 的唯一调用者是
+    `TK_LayerFirstLogin::AnimationCompletedCallback @0x01e08208`；该回调
+    先通过虚槽 `+0x1a8` 显示文本 id `0x7c6`，再
+    `CCCallFunc::create(this, toShowDemo)` + `runAction`。
+  - `AnimationCompletedCallback` 在 `reverse/code/index.jsonl` 中
+    `callers: []`。`TK_LayerFirstLogin::init @0x01e0a0c4` 新建 CCBReader 读取
+    `ccbfiles/gui_login_first.ccbi` 后只保存根节点并 addChild，从未调用
+    `CCBReader::getAnimationManager` 或
+    `CCBAnimationManager::setAnimationCompletedCallback`；`onEnter` 只注册
+    `loadingProgress` 观察者；`onExit @0x01e0a370` 在 `+0x200` 非空时调用
+    `setAnimationCompletedCallback(*(this+0x200), nullptr)`，但构造函数把
+    `+0x200` 清零，反汇编实际 `onAssignCCBMemberVariable @0x01dfd6c4`
+    （1896 B，索引里 callees 只有 `strcmp`/`__dynamic_cast`/
+    `__android_log_print`）仅按成员名保存节点指针，没有写入 `+0x200`，也没有
+    设置动画完成回调。因此当前构建不存在发出 `0x2722` 的路径（死登录页残留），
+    `0x2723` 也不会实际进入 `sc_account_demo`。
+  - 若仅按回调语义假设它能触发：`PM_GuideFightManager::onServerMsgRecv
+    @0x013eafec` 跳过头 3 字节并读 u16，等于 `0x2723` 时调用
+    `sc_account_demo`。`PM_GuideFightManager::sc_account_demo @0x013eaf0c`
+    清空消息框，构造 `TK_NetStructFight` 并调用
+    `TK_NetStructFight::sc_fight_request @0x01e9bcb4` → `structDatas
+    @0x01e9b334`，即缓冲体第一字节就是完整 `sc_fight_request` 回放
+    （`u16 fighterCount` + 每战斗者 62 字节记录 + `u32 actionCount` +
+    变长动作记录 + `u8 win`），没有 status/包裹字节；随后它**覆写**
+    `sc_fight+0x1c = 0x17`，读取 `getCurrentGuideIndex()`（`toShowDemo` 已置
+    1），以 `PM_LayerDoubleBattle::scene(fight,0,0,nullptr,0,nullptr,1)`
+    替换当前场景。
+  - `PM_LayerDoubleBattle::init @0x0156b6e8` 在
+    `*(sc_fight+0x1c)==0x17` 时加载
+    `ccbfiles/obj_tutorial_skip_create.ccbi` 跳过按钮（`+0x4258=2`、隐藏
+    `+0x4230`），否则走 VIP/等级对应的普通战斗 UI；`param_7` 存入
+    `+0x428c`。`onSkipClicked @0x01567498` 按 `+0x428c` 分流：
+    `1 → TK_SceneRoleCreate::scene`，`2 → PM_LayerSelectMonster::scene`。
+    `delayOver @0x01569c78` 对 `0x17` 只切回登录 BGM（配置索引 0）、清理
+    贴图缓存并安排 2 秒后的 `whenDelayOver` 置位，不创建任何结算/奖励面板，
+    也不发协议。即这是角色创建前的脚本演示战，不是带奖励结算的账号玩法。
+  - 该管理器的其余客户端职责同样不提供演示战数据：
+    `TK_ActionManager::playKillTheAnimation` 对动作 id `0xc9`/`0xcb` 设置
+    静态 `m_bIsGuide=1` 并调用 `playPlot`/`playVideo`（`playPlot` 置状态 1、
+    存剧情 id `+0x28` 并创建 `PM_LayerStoryPlayer` 指向自己；`playVideo` 置
+    状态 2、视频索引 `+0x9c` 并调用 `NSGameHelper::playGuideVideo`）；
+    `NSGameHelper::GotoCreateRole` / `JniDataExchangeHelp::GotoCreateRole`
+    检查 `m_bIsGuide` 并走 `goReStart`；`goReStart` 在状态 1 且剧情 id
+    `79999` 时清缓存并切 `PM_LayerSelectMonster::scene`，否则恢复
+    `TK_ActionManager`。角色创建界面（`PM_LayerSelectMonster::init`、
+    `PM_NodeRoleCreateNature::init`、`TK_SceneRoleCreate::displayTrDetail`）
+    也只读取专精文本/角色卡和 `ger_choice` 选项。
+- 配表/数值缺口：当前构建没有任何演示战配表或脚本。`trspecail` 是 28 行
+  训练师专精描述/图标（24 条主动/被动技能文本仍为 `%%d%%` 占位符），
+  `trspecail_character` 是 12 张专精说明卡，`ger_choice` 只有 4 个
+  `typeid/megaid/nameico/des` 初始精灵选项；`xml/doublebattle` 是 7 段位
+  PvP 排行奖励表（青铜/白银等），与登录演示战无关。没有任何表给出演示战
+  双方精灵/等级/属性、技能或动作脚本、背景图、胜负结果或 `0x17` 与请求
+  三个字段的映射；`sc_account_demo` 本身只读取 `currentGuideIndex`，请求的
+  `param_1` 仅被保存到 `+0xa4`，其余字段不参与响应构造。服务端在登录前也
+  没有账号角色可用于生成合法双方战斗者，任何 `sc_fight_request` 回放都只能
+  凭空编造。
+- 服务端/schema 缺口：schema 仍为 v86，共 102 张
+  `CREATE TABLE IF NOT EXISTS`；现有 `role.guide_state`（u16）只服务
+  `0x2798/0x27A9/0x27AB` 的新手引导进度透传，与 `cs_account_demo` 无关；
+  没有演示战表、引导战斗状态或登录前会话数据。`world.cpp` 未路由
+  `0x2722`、未推送 `0x2723`；`tools/vertical_slice.py` 与
+  `tools/persistence_check.py` 对 `0x2722/0x2723` 均为零断言。当前空体
+  generated 应答不仅无意义，还会让 `structDatas` 在首个
+  `SerBuffer::ReadUINT16` 失败后按未初始化的战斗者计数继续分配/追加链表，
+  不能作为“安全空 handler”。
+- 冻结理由与边界：唯一发送点位于已断开的登录页 CCB 动画完成回调，当前
+  客户端构建没有任何注册/赋值路径；即使补触发，应答也必须是完整且无官方
+  配表依据的 `sc_fight_request` 演示战回放，且它只是一次进入
+  `PM_LayerDoubleBattle` 的本地演示而非带状态/奖励的独立协议闭环。按规则
+  1 条保留 generated stub、登记 §6，不写空 handler；无代码/schema 改动，
+  基线维持 `vertical_slice` 577 / `persistence_check` 543 /
+  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
+  `PM_LayerDungeonUnit`（1 条）。
+
 ---
 
 ## 5. 缺口（下一刀）
