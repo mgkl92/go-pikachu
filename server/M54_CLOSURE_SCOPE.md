@@ -145,7 +145,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 
 > 注：`TK_NodeHuLao` 是客户端历史内部类名，`PM_LLTowerInterface`（type 202「铃铃塔」）仅是受 `getIsHulaoOnLine` 控制的旧限时活动入口，`function_rule` 无对应规则、当前服务端也无活动状态，属于当前《去吧皮卡丘》不可进入的残留，直接忽略。另一组内部类 `TK_LayerHuaRong` / `TK_NodeHuaRong` 对应 type 203 当前玩法「无尽深渊」（`function_rule` 705 与 `huarong_*` 配表），不按旧名「华容道」处理。
 
-- **A3b 进展**：切片 45 已完成华丽大赛旧实现 `PM_PerfectRaceInterface`（`xml/functions`
+- **A3b 进展**：切片 46 已完成 3V3 积分赛余量（`xml/functions:80` / `xml/courtmoudle:6` type 206「3v3」45 级，内部类 `PM_3v3MatchInterface` / `PM_3v3ReportUnit`）7 条请求取证冻结（`0x34c1 cs_team_refresh` / `0x34c3 cs_team_fight` / `0x34cc cs_team_self_record` / `0x34cf cs_team_move` / `0x34db cs_team_new_status` / `0x34d3 cs_team_fight_replay` / `0x34d5 cs_team_self_fight_replay`，连同切片 18 的 3 条展示查询合并；入口 45 级可达但缺跨玩家赛季/3 人 KOF 匹配/战报回放存储与刷新/购买/积分公式，`reward` type 206 的 16 档排名奖励及 `union_technology` 108000..108100 Addbuff Type 8 阶梯已补记但仍无发奖/公式映射，7 条保留 generated stub 并移入 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.57），叠加此前切片 45 已完成华丽大赛旧实现 `PM_PerfectRaceInterface`（`xml/functions`
   type 208「华丽大赛」旧并行实现，协议前缀 `cs_race_*`，12 条已登记 + 2 条
   `cmd:null`）取证冻结（当前 `PM_FunctionManager::init` 对 type 0xd0 只实例化
   `PM_LayerKingRaceInterface`，旧类零构造调用点、入口/刷新/规则回调都只查
@@ -472,14 +472,15 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
   `PM_ZoomMapManager` 等）
-  按入口/结算证据重新排序（下一候选 `PM_3v3MatchInterface` 余量；
+  按入口/结算证据重新排序（下一候选 `PM_PVP8RanksManager`；
+  3V3 积分赛 `PM_3v3MatchInterface`/`PM_3v3ReportUnit` 余量 7 条已在切片 46 冻结，
   `PM_PerfectRaceInterface`（华丽大赛旧实现）已在切片 45 冻结，
   `PM_WorldKingInterface`（异星战场 type 207）已在切片 44 冻结，
   `TK_UnionChapterData`/`TK_UnionWarDataManager` 已在切片 43 冻结，
   暗影竞技场（规则 10001）已在切片 42 冻结，无尽深渊 type 203 已在
   切片 41 冻结；`PM_BountyManager` 已在切片 21 实现赏金 5 条；
-  `TK_NodeHuLao` 旧活动直接忽略）；3v3 其余
-  刷新/战斗/调序/自己战报/回放写接口仍留在 A3b-core 待整体设计。
+  `TK_NodeHuLao` 旧活动直接忽略）；3v3 10 条（切片 18 的 3 条展示 +
+  切片 46 的 7 条余量）均已登记 §6 延期。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
   largefight、WorldKing、公会战、xbattle/mbattle、爬塔、极限战等可进入玩法，
   按“能进入 → 能打 → 能结算 → 能回放/持久化”收口；
@@ -747,9 +748,45 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     回放存储。
   - 冻结结论：三条均为跨玩家 3v3 赛季与纯排行/他人战报展示查询，本地只能返回
     空表或编造数据，无法形成真实闭环；按规则不写空 handler，保留 generated
-    stub 并登记延期。同 owner 其余写接口仍在 A3b-core 待整体设计。无代码/schema
-    改动（仍 v84），`vertical_slice` 572 / `persistence_check` 535 /
+    stub 并登记延期。同 owner 其余 7 条写接口已在切片 46 一并冻结（见下条）。
+    无代码/schema 改动（仍 v84），`vertical_slice` 572 / `persistence_check` 535 /
     `stub_report --no-log` 402/854 不变。
+
+- `PM_3v3MatchInterface` / `PM_3v3ReportUnit` 余量 7 条（`0x34c1
+  cs_team_refresh → 0x34c2 sc_team_refresh`、`0x34c3 cs_team_fight →
+  0x34c4 sc_team_fight_result`（失败 `0x34d2`）、`0x34cc cs_team_self_record
+  → 0x34cd sc_team_self_record`、`0x34cf cs_team_move → 0x34d0 sc_team_move`、
+  `0x34db cs_team_new_status → 0x34dc`、`0x34d3 cs_team_fight_replay →
+  0x34d4`、`0x34d5 cs_team_self_fight_replay → 0x34d6`，切片 46 冻结）：
+  - 入口同切片 18（type 206/45 级，`xml/functions:80`、`xml/courtmoudle:6`）；
+    触发点：`selfRefresh/otherRefresh` 发 `0x34c1`，`onFightClicked` 有次数时发
+    `0x34c3`（否则 `cs_role_buy_energy(8)`），页签 3 发 `0x34cc`，拖拽
+    `moveOver` 发 `0x34cf`，`PM_3v3ReportUnit::onReplayClicked` 按他人/自己战报
+    发 `0x34d3/0x34d5`，入口/刷新/加载发 `0x34db`。
+  - 线序：`0x34c2` = `u8 listType,u8 status,u16 count,count×PM_3v3MatchMember`
+    （status=0 且 count>0 才替换 `+0x30/+0x38` 并扣刷新计数）；
+    `0x34c4` = `PM_3v3GainResult{u8 isWin,u32 addCoin,u32 addExp,u32
+    addScore,u32 oldRank,u32 newRank,u8 refreshSelf,u8 refreshOther}` +
+    `u16+n×PM_3v3MatchMember2` ×2 + `u16+n×sc_fight_request`（`sc_fight+0x1c=0xb`）
+    + `u16+n×PM_3v3MatchMember` ×2；`0x34cd` = `u16 + n×PM_3v3Record{u32
+    time,u8 isWin,u32 addExp,u32 addCoin,u32 addScore,两段 u16+string 列表,
+    u16+u64 回放 id 列表}`；`0x34d4/0x34d6` = `u8 status`，status=1 时
+    `u16+n×sc_fight_request` + 两份 `u16+n×PM_3v3MatchMember2`；`0x34dc` =
+    `u8 status` 置 `+0x58`；`0x34d0` = `u8 status`（0 才交换己方队列选中位置）；
+    `0x34d1` 读 `u16` 存 `+0x5a`；`0x34d2` 读 `u8 1..4` 文案。请求
+    `0x34d3/0x34d5` 的真实线序是 `u16 idCount + idCount×u64`。
+  - 配表补充/更正：`xml/reward` 有 `function_type=206 reward_type=1
+    main_title=排名奖励` 16 档（第1..9名及 10～20/21～40/41～70/71～100/
+    101～150/151～200/201～10000），每档 20006/20039/20147/20148；
+    `union_technology` 108000..108100 有 Addbuff Type 8（0→150→…→15000）
+    但服务端无公式映射；`role_vip_config` 仅 `pvpteampkmax` 0/3/5/…/35；
+    `email_system` tid 1071 仅排名/积分占位文案。仍缺赛季周期/匹配/3 人 KOF
+    阵容/积分金币经验公式/刷新与购买价格/赛季发奖口径。
+  - 状态：schema v86 无任何 3v3 状态；`world.cpp` role_info 字段 48/49/50 恒 0，
+    `0x27b1` 仍 stub、无 `0x27b0` 推送，`cs_role_buy_energy` 仅特判 type 7；
+    7 条 handler 全为 generated stub（`generated_handlers.cpp:487-588`，注册
+    17632-17641），vertical_slice/persistence_check 零命中。跨玩家 3v3 赛季/
+    匹配/战报回放闭环无法在单机单账号成立，7 条保留 stub 不写空 handler。
 
 - `PM_ExtremeFightManager` 极限挑战 7 条（`0x57e5 cs_extremeFight_info → 0x57e8
   sc_extremeFight_info`、`0x57e9 cs_extremeFight_mirrorList → 0x57ea`、

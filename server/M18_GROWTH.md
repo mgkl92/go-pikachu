@@ -4338,6 +4338,112 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
 
 ---
 
+## 4.57 3V3 积分赛余量冻结（M54 A3 切片 46）
+
+- 入口与可达性：`xml/functions:80` / `xml/courtmoudle:6` 的 type 206
+  「3v3」/「3V3」入口为 45 级（vip 1）；客户端入口类
+  `PM_3v3MatchInterface`（`getFunctionType()=0xce`、`allowShow()=1`）由
+  `PM_FunctionManager` 创建。切片 18 已冻结三条展示查询
+  (`0x34bd→0x34c0`/push `0x34be`、`0x34c6→0x34c7`、`0x34c9→0x34ca`)；本轮
+  余量 7 条均在当前 UI 中有真实触发点：
+  - `0x34c1 cs_team_refresh{u8 type}` ← `PM_3v3MatchMain::selfRefresh`
+    (type=1 己方) / `otherRefresh` (type=2 对方)，由免费/付费刷新按钮调用；
+    付费按钮仅客户端检查 `getGold()+getGoldBoune()>1` 后即发送；
+  - `0x34c3 cs_team_fight`（空请求）← `PM_3v3MatchMain::onFightClicked` 在
+    `TK_RoleData::getTeamPkTimes()!=0` 时发送，否则 `toShowBuy`→
+    `goBuyEnergy` 发 `cs_role_buy_energy(type=8)`；客户端等 `0x34c4` 战果，
+    另有失败推送 `0x34d2`（status 1..4）；
+  - `0x34cc cs_team_self_record`（空）← 页签 3 `onPage3Clicked`（10 秒节流）
+    → `0x34cd`；
+  - `0x34cf cs_team_move{u8 from,u8 to}` ← `ccTouchEnded`→`moveOver`
+    （1-based 顺位）→ `0x34d0`；
+  - `0x34d3 cs_team_fight_replay` / `0x34d5 cs_team_self_fight_replay` ←
+    `PM_3v3ReportUnit::onReplayClicked`（他人战报指针 `+0x220` 走前者，自己
+    战报 `+0x218` 走后者），请求实际线序 `u16 idCount + idCount×u64`；
+  - `0x34db cs_team_new_status`（空）← `PM_3v3MatchInterface::onLoadingScene`、
+    `PM_NodeEntranceIndexUnit::onResetWnd`、`PM_RefreshManager::function3v3`
+    与入口/面板刷新，期望 `0x34dc`。
+  客户端 `PM_3v3MatchInterface` 构造时注册应答 0x34be/34c0/34c2/34c4/34c7/
+  34ca/34cd/34d0/34d1/34d2/34d4/34d6/34dc；`PM_3v3MatchMain` 也注册
+  0x34dc/34be/34c0/34c2/34c4/34c7/34ca/34cd/34d0/3b67/277a。
+- 应答线序（按反编译 SerBuffer reader，不采用 protocol.yaml）：
+  - `0x34c2 sc_team_refresh`：`u8 listType`(1=己方/2=对方), `u8 status`
+    (0 成功，1/2 只弹通用文案), `u16 count + count×PM_3v3MatchMember{u32
+    roleID,u128 fightPower,u8 sex,u8 title,u32 head,u16 level,string name,
+    u8 vip}`；仅 status=0 且 count>0 时替换接口 `+0x30`(type1)/`+0x38`
+    (type2) 队列并在 MatchData 刷新剩余次数减 1。`protocol.yaml` 只记
+    `u8,u8,u16` 漏掉成员行。
+  - `0x34c4 sc_team_fight_result`：`PM_3v3GainResult` =
+    `u8 isWin,u32 addCoin,u32 addExp,u32 addScore,u32 oldRank,u32 newRank,
+    u8 refreshSelf,u8 refreshOther`；随后依次
+    `u16 + n×PM_3v3MatchMember2`（=PM_3v3MatchMember + `u8 isDead`）、
+    第二份 `u16 + n×PM_3v3MatchMember2`、
+    `u16 + n×TK_NetStructFight::sc_fight_request`（客户端置 `sc_fight+0x1c=0xb`）、
+    `u16 + n×PM_3v3MatchMember`（己方 `+0x30`）、
+    `u16 + n×PM_3v3MatchMember`（对方 `+0x38`）；更新 MatchData
+    `selfRank=newRank`、`selfScore+=addScore`、两个刷新计数，并
+    `PM_GroupPvpFightScene::scene(fights,GainResult,第一份Member2,第二份Member2)`；
+    结算层 `PM_Layer3v3MatchResult` 消费 isWin/oldRank/newRank/addExp/addCoin/
+    addScore。`protocol.yaml` 对 0x34c3 的 response_fields 为空。
+  - `0x34cd sc_team_self_record`：`u16 count + count×PM_3v3Record`，
+    `PM_3v3Record` read 顺序 `u32 time,u8 isWin,u32 addExp,u32 addCoin,
+    u32 addScore,u16 selfNameCount+strings,u16 otherNameCount+strings,
+    u16 replayCount+replayCount×u64`；存入接口 `+0x48`，回放 id 列表是
+    `0x34d5` 的请求参数。
+  - `0x34d4 sc_team_fight_replay` / `0x34d6 sc_team_self_fight_replay`：
+    `u8 status`（1 成功，2 文案）；status=1 时依次
+    `u16 + n×sc_fight_request`（`sc_fight+0x1c=0xb`）、
+    `u16 + n×PM_3v3MatchMember2`、`u16 + n×PM_3v3MatchMember2`，再
+    `PM_GroupPvpFightScene::scene(fights,nullptr,第一份Member2,第二份Member2)`。
+    `protocol.yaml` 的响应仅折叠为 `u8,u16,u16,u16`，请求类型误记为
+    `std::vector<unsigned long,...>`（实际 `u16 count + count×u64`）。
+  - `0x34dc`（cs_team_new_status 应答）：`u8 status` 写入接口 `+0x58`
+    开局/关闭标志；`0x34d0` 为 `u8 status`（0 时 `PM_3v3MatchMain::sc_team_move`
+    才交换己方 `+0x30` 队列中 `+0x31c/+0x318` 选中的两个 1-based 位置，1/2
+    弹文案）；`0x34d1 sc_team_pk_not_open` 读 `u16` 到接口 `+0x5a`（构造初值
+    1，未发现 3v3 类内消费者）；`0x34d2 sc_team_fight_error` 读 `u8` 1..4
+    弹文案。
+- 配表取证（含对切片 18 的补充/更正）：
+  - `xml/3v3Match` 仍仅 3 个 Pileum、11 个 Background、3 个 Order 图片资源；
+  - `xml/function_rule` type 206 只有中文规则文本（45 级、开放 2 天休 1
+    天、初始 15 次每小时回 1 且可钻石购买、KOF 残血继承、胜方金币经验、每
+    击败 1 人 +1 积分、赛季末按排名邮件发徽章、战前可拖拽出战顺序），没有
+    可机读的赛季 epoch/开放窗口、匹配池/3 人组队与 KOF 阵容规则、积分→排名、
+    金币经验公式、刷新/购买价格与次数、每日/赛季结算状态；
+  - `xml/reward` **确有** `function_type="206" reward_type="1"
+    main_title="排名奖励"` 共 16 档 rankreward（第1..9名、10～20、21～40、
+    41～70、71～100、101～150、151～200、201～10000），每档 4 个物品
+    `20006/20039/20147/20148`（第1名 100000/12/50/50，末档 2500/1/2/2）；
+    但无赛季发奖触发、积分排名口径、每胜金币/经验/积分表、购买价格/一次
+    购买次数与邮件附件映射；
+  - `xml/role_vip_config` 只有 `pvpteampkmax`（VIP0..35 = 0/3/5/…/35）
+    购买上限；`xml/email_system` tid 1071 仅标题「3V3积分赛排名奖励」与
+    `@(0)@` 排名、`@(1)@` 积分占位文案；
+  - `xml/union/union_technology` 有 101 行（108000..108100，level 0..100）
+    「掠夺能手」`<Addbuff Type="8" Value="0" Next="150">` 数值阶梯
+    （0→150→…→15000，步长 150）与材料 20006（30000..324000），描述
+    「增加3V3积分赛的金币产出」；服务端尚无 type 8 加成解析或 3v3 金币公式，
+    切片 18 记为“仅文字描述”需以本处更正；
+  - `xml/commonconfig` 与其余表无 3v3 赛季/匹配/排行/战报状态表。
+- 服务端现状缺口：schema v86 无 3v3 赛季、积分、排名、队伍、战报、回放、
+  刷新/购买次数或待发排名奖励表/列；`world.cpp:2809-2811` 的 `role_info`
+  字段 48/49/50（setTeamPkTimes/setTeamPkBuyTimes/setNextTeamPkTime）恒 0；
+  `0x27b1 cs_role_teampktimes_info` 仍是 generated stub，`0x27b0
+  sc_role_update_teamPkTimes` 无推送源；`cs_role_buy_energy` 仅特判 type 7，
+  3v3 的 type 8 会落入体力购买并走 `role_buyenergy` 价格表。余量 7 条 handler
+  全部为 generated stub（`src/generated_handlers.cpp:487-588` 中除切片 18 的
+  3 条外，注册 `17632-17641`）；`vertical_slice.py` / `persistence_check.py`
+  仅覆盖无关的 `TK_TeamData` 0x34d7/0x34d9 查看他人队伍，对 3v3 零命中。
+- 冻结结论：余量 7 条均绑定跨玩家 3v3 积分赛的赛季时钟、3 人/KOF 匹配与
+  阵容、战报/回放和付费刷新/购买；在单机单账号、无赛季与匹配/战报存储且缺
+  以上配表的情况下，只能返回空表或伪造战斗/排名，无法形成真实可验收闭环。
+  7 条保留 generated stub、不写空 handler，与切片 18 的 3 条展示查询合并
+  登记到 `M54_CLOSURE_SCOPE.md` §6 延期；无代码/schema 改动，基线维持
+  `vertical_slice` 577 / `persistence_check` 543 / `stub_report --no-log`
+  408 implemented + 848 stubs（仍 v86）。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。
