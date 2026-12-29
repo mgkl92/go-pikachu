@@ -4581,6 +4581,157 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   跨服竞技场，11 条 0x4165..0x417b，含 `world_eight_pvpranks_reward` 8 领域
   奖励/奖金池/月末排行与赛季时钟，需另行取证）。
 
+## 4.59 跨服竞技场冻结（M54 A3 切片 48）
+
+- 入口与可达性：当前配置 `xml/courtmoudle:12` type **817**「跨服竞技场」
+  （sprite `obj_entrance_arena.ccbi`，`unlocklv="80"`）与
+  `xml/function_rule:96` functionType **817**；`xml/functions` 无 817 行。
+  `PM_FunctionManager::init.c:340` 为 0x331 实例化匿名接口
+  `PM_WorldPVP8RanksInterface` / `PM_WorldPVP8RanksManager`；
+  `PM_LayerCourtMain::OnWorldPVP8RanksClick` 查询 0x331，
+  `PM_NodeEntranceIndexUnit::onDetailClicked` 分支 0x331，
+  `checkWarning`/`onResetWnd` 用 `getActiveCount()` 控制红点/倒计时文案
+  （`getActiveCount` 仅在 openState==2 时按 enterFlag 低 8 位累加各领域
+  fightTimes），`TK_SceneLoading::initDataOnFrame` 预取 info。
+  `PM_WorldPVP8RanksInterface::createEntryDialog` 返回 0，
+  `createFunctionDialog` 创建 `PM_LayerWorldPVP8RanksMain`；`onEntryClicked`
+  先发 `cs_dojangrank_world_info`，随即同步读取 `getOpenState()`（应答异步
+  到达前仍为旧值；openState==0 分支按客户端硬编码 `tm_year == 0x75`（2017）
+  且 season==1 弹 30001009，否则弹 30001015；openState==1 进入主面板，
+  其余值 `replaceMainSceneSubLayer`）。须与 type 813 道馆、type 815 领域
+  大师赛（`PM_PVP8RanksManager`）及切片 17 `PM_MapHallsManager` 区分，
+  协议/配表互不通用。
+- 本轮 owner `PM_WorldPVP8RanksManager` 共 11 条已登记命令（全部为 generated
+  stub，`src/generated_handlers.cpp:12504-12663`，注册 `18522-18532`），
+  客户端协议与 `protocol.yaml` 多处不一致，以下线序以反编译为准：
+  - `0x4165 cs_dojangrank_world_info → 0x4166`（空请求）：入口
+    `onEntryClicked`、`TK_SceneLoading::initDataOnFrame`、主面板 `SetTimeLabel`
+    调用。应答 8 段：`u16 count + count×u32 fightTimes`（最多存 8 领域，
+    mgr+0x330）、`u32 buyCost`（+0x390）、`u16 count + count×u32
+    alreadyBuyTimes`（+0x370）、`u16 count + count×u32 canBuyTimes`
+    （+0x350）、`u32 openState`（+0x39c）、`u32 nextOpenTime`（+0x3a4）、
+    `u32 enterFlag`（位图 +0x3a0，`getTakePartIn` 取当前领域位）、`u32 season`
+    （+0x3a8）。注意 alreadyBuyTimes 排在 canBuyTimes 前，且三次计数数组
+    均按 `u16 count + count×u32`，不能按 protocol.yaml 简化。
+  - `0x4167 cs_dojangrank_world_rank(currentIndex:u32, startRank:u32,
+    pageSize:u32, rankMode:u32, reset:u32) → 0x4168`：主面板 `onResetWnd`
+    按 tab 发 `(index,1,50,1,1)`（tab2 本区榜）、`(index,1,50,0,1)`（tab3
+    跨服榜）、`(index,1,50,2,1)`（tab4 上期榜）；`scrollViewDidScroll` 分页
+    复用同一命令。应答 `u32 currentIndex`、`p_dr_world_rank self`、`u16 count +
+    count×p_dr_world_rank`；reset 标志（mgr+0x3d0）为 1 时先清空本地列表再
+    追加，按 `worldSortCampare` 以行 rank（+0x34）排序。`p_dr_world_rank`
+    （0x58）线序：`u32 roleID, u128 fightPower, u8 sex, u8 title, u32 head,
+    u16 level, string name, u8 vip, u32 rank, u32 selectGerType, u32×3,
+    u16 gerCount + gerCount×dr_ger_info`（客户端读入栈临时不落行，但线序
+    必须完整消费）、尾部 `u32×4`。`protocol.yaml` 只记扁平 u32/u16，缺 self
+    与行结构。
+  - `0x4169 cs_dojangrank_world_buy(currentIndex:u32, count:u32) → 0x416a`：
+    主面板 `onConfirmBuy` 发送，请求前写 mgr+0x398 并把数量暂存 +0x3cc。
+    应答 `u32 status`；status==1 追加 `u32 index, u32 buyCost, u32
+    alreadyBuyTimes, u32 canBuyTimes`，客户端把暂存 count 累加到
+    fightTimes[index-1] 并弹 21000073；status==2 只弹 10000127、无后续字段。
+    protocol.yaml 固定 5×u32，会误读 status!=1 帧。
+  - `0x416c cs_dojangrank_world_refresh_enemy(index:u32, mode:u32) → 0x416d`：
+    主面板 init/onReset（mode=0）与战斗刷新路径调用，发送时写 mgr+0x398
+    并清 +0x434。应答 `u16 count + count×p_dr_world_rank`（敌人列表
+    mgr+0x18）、`u32 refreshCost`（+0x3ac）、`p_dr_world_rank self`（+0x60）、
+    `u32 status`（status==2 弹 50000061）。
+  - `0x416e cs_dojangrank_world_select_ger_type(index:u32, selectKey:u32)
+    → 0x416f`：`PM_LayerPVP8RanksSelectGer::onConfirmSelect` 的 type 0x331
+    分支发送；选宠列表按领域过滤本人精灵并生成 selectKey。应答
+    `u32 ignored, u32 selectKey, u32 status`；客户端丢弃第 1/3 项，把
+    selectKey 写入 mgr+0x98（self.selectGerType）、若当前查看他人 roleID
+    等于本人则同步 +0x108，并把 rank 列表所有本人行的 +0x38 改为 selectKey；
+    无 status 提示分支。
+  - `0x4170 cs_dojangrank_world_fight(index:u32, targetRoleID:u32,
+    targetRank:u32) → 0x4171`：`PM_LayerWorldPVP8RanksDetail::onControlButton1`
+    发送（本地面板先检查 `getFightTimes()!=0`，否则弹 10000138）；发送后
+    在本地 enemy 列表匹配 targetRoleID/rank 快照到 mgr+0x3f0..0x420。应答
+    `u8 flag`：flag==1 依次 `p_dr_world_rank self`、`u16 count + count×
+    p_dr_world_rank`、`u16`（丢弃）、`TK_NetStructFight::sc_fight_request`
+    （客户端把 +0x1c 改为 0x1d）、`PM_RewardInfo`，随后压入战斗场景，以
+    sc_fight_request 结果字节设置 fightSuccess（非 0 时清 refreshCost），并
+    把 fightTimes[index-1] 减 1；flag==2 弹 21200007+`1100001<index>`；
+    flag==3 弹 21200006 并重发 refresh_enemy(index,0)；flag==5 弹 10000138；
+    2/3/5 均无后续字段。protocol.yaml 完全漏掉战斗与奖励帧。
+  - `0x4172 cs_dojangrank_world_replay_list(index:u32) → 0x4173`：
+    `PM_LayerWorldPVP8RanksReport::init/onButtonClick1/onButtonClick2` 调用。
+    应答 `u16 count + count×p_dr_dojang_replay_info`；客户端置 replayType=1
+    并按 `worldReportCampare`（+0xb8 字段）排序。行结构 = 两个
+    `p_dr_world_rank`（各 0x58）+ `u64 replayUID`（+0xb0）+ `u32 timestamp`
+    （+0xb8）+ `u32 rankType`（+0xbc）+ `u32 result`（+0xc0）。
+  - `0x4174 cs_dojangrank_world_replay_detail(replayUID:u64, replayType:u32)
+    → 0x4175`：`PM_NodeWorldPVP8RanksReportUnit::onControlButton1` 与
+    `TK_SceneGame::rePlay` 调用；请求第二项为 mgr+0x3c0 的 replayType
+    （1=普通战报 / 2=top 战报）。应答 `u8 status`；status==2 仅弹通用文案；
+    否则读 `u16`（丢弃）+ `sc_fight_request`，客户端按 replayUID 在缓存
+    列表定位下标（mgr+0x430，越界或 >=31 则丢弃）并设置 +0x1c=7 后推
+    `TK_SceneGame`。
+  - `0x4177 cs_dojangrank_world_ger_view_other(roleID:u32, index:u32,
+    rankMode:u32) → 0x4178`：`PM_NodeWorldPVP8RanksCard/Unit::onButtonClick1`
+    发送；线序实际为 roleID、currentIndex、mgr+0x434（rankMode）。应答
+    `p_dr_world_rank other`（+0xd0）+ `u16 count + count×dr_ger_info`
+    （最多存 8 个，+0x128 起每项 0x10）。主面板收到后创建
+    `PM_LayerWorldPVP8RanksDetail` 并按 `getEnemyFight()` 决定
+    `setData(false/true)` 后清 enemyFight。
+  - `0x4179 cs_dojangrank_world_self_rank() → 0x417a`：空请求。应答
+    `u16 count + count×u32`（按领域顺序的本人排名，客户端先清 mgr+0xb8
+    向量再读入）。
+  - `0x417b cs_dojangrank_world_top_replay_list(index:u32) → 0x417c`：
+    战报面板切换 top 页签调用（`PM_LayerWorldPVP8RanksReport::init/
+    onButtonClick1/onButtonClick2`）。应答与 replay_list 同构，客户端置
+    replayType=2。注意应答号是 **0x417c**（`RegisterProto`/`onServerMsgRecv`
+    均注册 0x417c），不是 0x417b。
+- 配表取证：
+  - `xml/world_eight_pvpranks_reward`（`initTemplate` 加载）：根节点
+    `reward_last_rank="100"`；8 条 `<rewardicon type=1..8>`（`icon1` 为
+    8 领域徽章图标 `ui_profession_huizhang_07/04/01/05/02/03/06/08.png`，
+    `icon2=ico_gold_0.png`、`icon3=""`，`airport=obj_megawar_aircraft11..18.ccbi`，
+    `reward_itemid=20093..20100` 限时钥匙、`champion_reward_itemid=
+    20085..20092` 永久钥匙）；85 条 `<accumulate rank1 rank2 value1 value2
+    value3>` 覆盖 1..15000（每天累计奖金池，第 1 名 300000/30000/0，
+    末档 30000/8000/0）；200 条 `<rewardpool rank1 rank2 precent>` 排名
+    1..200（领域大师赛排名在奖金池里的万分占比，第 1 名 175=1.75%，第 200
+    名 20）；85 条 `<reward>` 覆盖 1..15000（月末发的排行奖励，仅 value1
+    非 0，第 1 名 20000，末档 4100）；注释掉的旧 rewardpool/reward 首行不参与
+    解析。客户端 `getMinItemRewardRank()=100`，`getTopNItemReward(domain,
+    slot)` 映射 slot1=champion 永久钥匙、slot<=100=reward 限时钥匙；
+    `getRewardIcon` 提供 3 图/领域、`getRewardAirport` 提供 8 机型预览。
+  - `xml/function_rule:96` type 817 仅中文规则：每月末按各区【领域大师赛】
+    各领域前 20 名自动报名跨服竞技场对应领域；8 个领域相互独立（含奖励）；
+    排名与奖金池挂钩（越靠前奖金池越高）；赛季结束时统计各区参赛玩家奖金池
+    总数，把总奖励发给此时本区领域大师赛前 100 名；参赛者获得个人奖励；
+    各领域第 1 名专属飞机、前 100 名该飞机 7 日使用权。无机读的赛季/月历
+    epoch、开放/结算时刻、奖金池计算公式、发奖邮件附件物品与数量配置。
+  - `xml/item/item`：20085..20092 为 Type 19 永久钥匙（泡泡神/阿波罗/
+    K.OG/乌拉诺斯/逐风者/莫尼莫斯/遗迹/乌鲁鲁，描述“解锁飞行器”，只有对应
+    属性训练师可用），20093..20100 为对应“(限时)”钥匙（描述“租借时间7天”），
+    均 `effect=""`、`ComposeItemID=0`、`Stack=999999`；没有物品到飞机模板、
+    租期到期或解锁效果的服务端字段/表映射，`airport` 仅为客户端 CCBI 预览。
+  - `xml/email_system`：tid 1155..1162 为 8 领域【跨服竞技场排名奖励】、
+    1163..1170 为 8 领域【跨服竞技场奖金池奖励/本区奖励】文案，仅含排名
+    占位 `@(0)@`，无附件物品/数量字段；`role_vip_config` 无 817 列，
+    `commonconfig` 无赛程/开放时间配置，客户端仅硬编码 2017+season1 提示分支。
+- 服务端现状缺口：schema v86 无跨服竞技场/8 领域排名、次数、购买、奖金池、
+  战报或赛季表/role 列；`world.cpp` 无 0x4165..0x417c 处理；`Role` 仅有普通
+  竞技场 `pvp_rank/pvp_best_rank/pvp_day/pvp_used/pvp_point`，现有
+  `dojang_clear/dojang_daily` 属 type 813 道馆，均不可挪用。11 条 handler
+  全为 generated stub（`generated_handlers.cpp:12504-12663`，注册
+  `18522-18532`）；`protocol.yaml:8701-8800` 对 info 8 段、rank 的 self+行、
+  buy 条件帧、refresh_enemy、fight 多分支、replay_list/top_replay_list 行、
+  replay_detail、ger_view_other、self_rank 多处缺失或失真，后续实现须以
+  本轮反编译线序为准；`vertical_slice.py` / `persistence_check.py` 对这些
+  命令零命中。
+- 冻结结论：11 条均依赖跨服/跨玩家 8 领域排行榜与报名资格、共享次数与钻石
+  购买、挑战换位、战斗结果/战报回放存储、月末奖金池累计与跨区结算发奖、
+  8 领域个人名次及限时/永久飞机钥匙发放；单服单账号且无赛程/奖池公式/
+  邮件附件/物品效果映射，只能返回空榜或伪造战报/结算，无法形成真实可验收
+  闭环。11 条全部保留 generated stub、不写空 handler，登记
+  `M54_CLOSURE_SCOPE.md` §6 延期；无代码/schema 改动，基线维持
+  `vertical_slice` 577 / `persistence_check` 543 / `stub_report --no-log`
+  408 implemented + 848 stubs（仍 v86）。下一候选为 `PM_LastAlienWarDataManager`
+  （7 条，0x354f..0x355c）。
+
 ---
 
 ## 5. 缺口（下一刀）
