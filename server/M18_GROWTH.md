@@ -4442,6 +4442,145 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   `vertical_slice` 577 / `persistence_check` 543 / `stub_report --no-log`
   408 implemented + 848 stubs（仍 v86）。
 
+
+---
+
+## 4.58 领域大师赛（道馆竞技）冻结（M54 A3 切片 47）
+
+- 入口与可达性：当前配置 `xml/courtmoudle:11` type **815**「道馆竞技」
+  （sprite `obj_entrance_8rankspvp.ccbi`，`unlocklv="80"`）与
+  `xml/function_rule:92` functionType **815**「领域大师赛」；`xml/functions`
+  无 815 行。客户端 `PM_LayerCourtMain::OnPVP8RanksClick` 查询 0x32f，
+  `PM_NodeEntranceIndexUnit::checkWarning` 也按 0x32f 取
+  `PM_PVP8RanksManager`；`PM_FunctionManager::init.c:329-334` 为 0x32f 实例化
+  匿名接口（vtable/typeinfo 为 `PM_PVP8RanksInterface`，`getFunctionType=0x32f`）。
+  `PM_PVP8RanksInterface::onEntryClicked` 进入面板时发 `cs_dojangrank_info`
+  与 `cs_dojangrank_replay_list`。须与 type **813** 道馆（`PM_DojangInterface`
+  / `PM_DojangManager`、`xml/functions:68`、`dojangchapter.xml`、服务端
+  `dojang_clear/dojang_daily`）、type **817** 跨服竞技场
+  （`PM_WorldPVP8RanksInterface` / `PM_WorldPVP8RanksManager`，
+  `xml/courtmoudle:12`）以及切片 17 的 `PM_MapHallsManager` 联盟大赛道馆
+  区分，三者/四者协议与配表互不通用。
+- 本轮 owner `PM_PVP8RanksManager` 共 10 条已登记命令（均已注册 generated
+  stub，`src/generated_handlers.cpp:9027-9155`，注册 `18263-18272`），9 条在
+  现役 UI 有真实触发点，1 条死协议：
+  - `0x413d cs_dojangrank_info → 0x413e sc_dojangrank_info`（空请求）：
+    `PM_PVP8RanksInterface::onEntryClicked`、`TK_SceneLoading::initDataOnFrame`、
+    `TK_SceneMain::onDiffentDay`、`sc_dojangrank_fight` 成功/刷新路径调用。
+    应答 `u32 fightTimes (mgr+0x18), u32 buyCost (+0x1c),
+    u32 alreadyBuyTimes (+0x2c), u32 canBuyTimes (+0x28)`，与 protocol.yaml
+    的 4×UINT32 一致。
+  - `0x413f cs_dojangrank_rank(rankType:u32) → 0x4140`：`PM_LayerPVP8RanksMain::init`
+    发 `rank(1)`，`onSelectRank` 按领域页签发对应 1..8；`sc_dojangrank_fight`
+    失败刷新也发 `rank(+0x24)`。应答 `u32 rankType(currentIndex +0x24),
+    p_dojangrank_rank self, u16 count + count×p_dojangrank_rank`（客户端循环
+    最多读 15 行，管理器 list 固定 15×0x40；`protocol.yaml` 仅记
+    `UINT32,UINT16` 漏掉 self 与成员行；服务端须把 count 限制在 15 以内）。
+  - `0x4141 cs_dojangrank_buy(count:u32) → 0x4142`：`PM_LayerPVP8RanksMain::
+    onConfirmBuy` 经 `PM_LayerBuyChance` 发购买数量。应答 `u32 status`；仅
+    status==1 追加 `u32 buyCost, u32 alreadyBuyTimes, u32 canBuyTimes`，
+    客户端以 manager+0x9e0（上次请求数量）累加 fightTimes 并弹 21000073；
+    status==2 只弹 10000127、无后续字段。protocol.yaml 写成固定 4×UINT32，
+    会误读 status!=1 帧。
+  - `0x4144 cs_dojangrank_save_pos(u32,u32) → 0x4145`：客户端静态 callers=0
+    （全仓仅方法自身定义），无 UI 入口；请求写 2×u32，而应答 reader
+    `sc_dojangrank_save_pos` 读取并丢弃 3×u32，请求/应答列数也不自洽，属死协议。
+  - `0x4146 cs_dojangrank_select_ger_type(rankType:u32,selectKey:u32) → 0x4147`：
+    `PM_LayerPVP8RanksSelectGer::onConfirmSelect`（type 0x32f 分支）发送；
+    选宠列表 `onResetWnd` 按 `GerTemplete::getEnchantType()==rankType`（1..8）
+    过滤本人精灵，条目 key=`(gerTypeID或skinID)<<8 | 品质`，`setCurrentType`
+    记录条目 +0x1c8 后提交。应答 `u32 rankType(忽略), u32 selectKey,
+    u32 status`；status==1 才写 manager +0x20/+0x68 并遍历 rank 列表把本人
+    行的 +0x38 改为 selectKey。
+  - `0x4148 cs_dojangrank_fight(rankType:u32, targetRoleID:u32, targetRank:u32)
+    → 0x4149`：`PM_NodePVP8RanksUnit::onChallengeClick` 发送当前领域页签、
+    目标行 roleID（行 +0）、目标行 rank（行 +0x34）；按钮可按性由
+    `TK_DataPVPManager::canFight(selfRank,targetRank)` 决定（自排名 ≤6 可挑
+    前 6 除自己；7..15 只能挑比自己高 1..5 名；>15 只能挑 rank>10），规则
+    硬编码在客户端且 `onBattleConfigClick` 只是 query 功能 type 306「队形」，
+    与 `save_pos` 无关。应答 `u8 flag`：flag==1 依次为 `p_dojangrank_rank self,
+    u16 count + count×p_dojangrank_rank`（cap 15）、`u16`（被丢弃）、
+    `TK_NetStructFight::sc_fight_request`（`+0x1c` 由客户端改为 2/0x1c）、
+    `PM_RewardInfo`，随后客户端推战斗场景并立即发 info+replay_list；
+    flag==2 弹 21200007+领域文案 `1100001<rankType>`；flag==3 弹 21200006 并
+    重发 `cs_dojangrank_rank(currentIndex)`；无其他分支。protocol.yaml 仅记
+    `UINT8,UINT16,UINT16`，完全漏掉战斗与奖励帧。
+  - `0x414a cs_dojangrank_replay_list() → 0x414b`：入口与主面板战报按钮
+    `onEnterReport` 调用。应答 `u16 count + count×p_pvp8ranks_replay_info`，
+    客户端最多读 30 条、按 +0x20 timestamp 降序（replaycompare），但排序
+    终点用 header count（若 count>30 会越界）；每条 = `p_pvp_replay_info`
+    `{string attackerName, string defenderName, u16 attackerRank, u16
+    defenderRank, u64 replayUID, u32 timestamp}` + `u32 rankType(1..8)` +
+    `u32 result(0/1/2)`；UI 以 firstName==自己判断攻守并取 301..307 战报文案，
+    result==1 才带名次参数（攻方用 +0x10，守方用 +0x12）。protocol.yaml 仅记
+    `UINT16`。
+  - `0x414c cs_dojangrank_replay_detail(replayUID:u64) → 0x414d`：
+    `PM_NodePVP8RanksReplayUnit::onReportClick` 与 `TK_SceneGame::rePlay`
+    发送。应答 `u8 status`；status==2 仅弹通用文案；否则（其余值）读 `u16`
+    （丢弃）再读 `sc_fight_request`，客户端按 manager+0x43c 已选回放下标取
+    本地 replayList 的双方名/时间推 `TK_SceneGame`（下标越界或 >30 则丢弃）。
+    protocol.yaml 仅记 `UINT8,UINT16`。
+  - `0x414f cs_dojangrank_view_other(targetRoleID:u32,rankType:u32) → 0x4150`：
+    `PM_NodePVP8RanksUnit::onClickRoleClick` 发送。应答为
+    `TK_DataTeamCompare::read(true)` 流（玩家信息+阵容/精灵行），客户端推
+    `TK_SceneTeamCompare(scene,2)`；protocol.yaml 只折叠成一行扁平字段，不能
+    按它实现。
+  - `0x4151 cs_dojangrank_self_rank() → 0x4152`：`PM_LayerPVP8RanksMain::
+    onRewardClick` 与 `PM_LayerWorldPVP8RanksMain::init` 调用。应答 `u16
+    count + count×u32 rank`（按领域 1..8 顺序，客户端最多读 8 个、存
+    +0xa3c..，`getSelfRankByRankType` 越界返回 0）；protocol.yaml 仅记 1 项。
+  - 行结构 `p_dojangrank_rank`（0x40）：`u32 roleID, u128 fightPower, u8 sex,
+    u8 title, u32 head, u16 level, string name, u8 vip, u32 rank, u32
+    selectGerType`；`sc_dojangrank_rank` 读入 self 与列表并同步
+    manager+0x20=+0x68（保存领域展示精灵 key），`sc_dojangrank_fight` 复用同
+    结构。`getSelfRank` 取 self.rank，0 时按未上榜返回 1001（0x3e9）。
+- 配表取证：
+  - `xml/function_rule:91-92` type 815 仅中文规则：8 领域各一榜，只能挑战排名
+    高于自己的玩家；8 领域对应 8 属性且领域内出战精灵属性须匹配；每次挑战
+    耗 1 次、8 领域共享次数；每天 10 次免费、VIP2+ 可钻石买 30 次；胜负均给
+    对应属性徽章（胜多败少）；每天 22:00 按各领域排名结算并邮件发奖；多领域
+    上榜收多份。无任何机读的日重置/22:00 时区 epoch、战斗次数恢复、购买价格/
+    次数上限、挑战名次范围、胜负徽章数值、邮件物品清单。
+  - `xml/dojang_rank_reward`（`PM_PVP8RanksManager::initTemplate` 加载）有 8
+    条 `<index type="1".."8">`，每领域给 `ico1=ui_profession_huizhang_0x.png`
+    与 `ico2/ico3` 指向 `20007 金币`/`20008 钻石` 图标；另有 148 条 `<reward
+    rank1 rank2 value1 value2 value3>` 覆盖 1..1000 名（第 1 名
+    1000/200/200，第 981..1000 名 50/53/53）。XML **没有**把 `value1..3`
+    绑定到物品 ID（尤其 ico1 只是徽章图标，不是物品 id），也没有结算触发/
+    发放方式/领取记录；`getRewardCount` 支持 5 个 slot 但 XML 只有 3 个值。
+  - `xml/item/item` 中有 8 个领域徽章物品两组：Type 19 `32058..32065`
+    （飞翼/超能/岩石/格斗/水滴/烈焰/森林/雷电徽章）与 Type 90
+    `32068..32075`（灰/蓝/桔/彩虹/粉红/金黄/深红/绿色徽章，图标复用
+    32058..32065），描述均为「通过参与X领域大师赛获得，据说持有此徽章能提升
+    训练师各项能力」，但 `effect=""`、无属性/使用效果，且无配表说明哪一组
+    对应胜/负/排名奖励或每次数量，无法据表实现徽章发放与属性加成。
+  - `xml/email_system:202` tid 1154「领域大赛奖励」为本地 8 领域名次占位
+    邮件；1155..1162 为跨服竞技场 8 领域邮件（type 817）；`description/
+    email_content` tid 301..307 是战报文案（覆盖上升/下降/不变），无 22:00
+    或每日结算标题/附件配置。
+  - `xml/role_vip_config` 无 815 购买次数/价格列（仅有普通 PVP 的
+    `pvpteampkmax` 等），`xml/commonconfig` 与其他表无领域大师赛赛程/排行/
+    回放/徽章数值配置。`xml/dojangchapter` 属 type 813 道馆（`PM_DojangManager`），
+    与 815 无关。
+- 服务端现状缺口：schema v86 无领域大师赛/道馆竞技任何表或 role 列；Role
+  仅有普通竞技场 `pvp_rank/pvp_best_rank/pvp_day/pvp_used/pvp_point`（
+  repository.cpp:473-502），`dojang_clear/dojang_daily`（repository.cpp:434-450）
+  属 `PM_DojangManager` type 813 道馆副本，不可挪用。9 条有 UI 入口的命令
+  均依赖跨玩家 8 领域排行榜、共享每日次数与购买扣钻、挑战名次校验与换位、
+  战斗结果/回放存储、每日 22:00 邮件结算和多领域个人名次；单服单账号无其他
+  玩家数据、无回放/结算和奖励绑定配表，只能返回空榜或编造战报/名次。10 条
+  handler 全为 generated stub，`vertical_slice.py` / `persistence_check.py`
+  零命中；`protocol.yaml` 多条响应字段缺失/失真（buy 条件帧、fight 的 3 种
+  分支、replay_list/detail、view_other、self_rank），后续实现必须以本轮反编译
+  线序为准。
+- 冻结结论：`PM_PVP8RanksManager` 10 条全部保留 generated stub，不写空
+  handler、不接线；连同 `0x4144` 死协议一并登记 `M54_CLOSURE_SCOPE.md` §6
+  延期。无代码/schema 改动，基线维持 `vertical_slice` 577 /
+  `persistence_check` 543 / `stub_report --no-log` 408 implemented + 848
+  stubs（仍 v86）。下一候选为独立 owner `PM_WorldPVP8RanksManager`（type 817
+  跨服竞技场，11 条 0x4165..0x417b，含 `world_eight_pvpranks_reward` 8 领域
+  奖励/奖金池/月末排行与赛季时钟，需另行取证）。
+
 ---
 
 ## 5. 缺口（下一刀）

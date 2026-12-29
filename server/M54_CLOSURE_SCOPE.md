@@ -145,7 +145,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 
 > 注：`TK_NodeHuLao` 是客户端历史内部类名，`PM_LLTowerInterface`（type 202「铃铃塔」）仅是受 `getIsHulaoOnLine` 控制的旧限时活动入口，`function_rule` 无对应规则、当前服务端也无活动状态，属于当前《去吧皮卡丘》不可进入的残留，直接忽略。另一组内部类 `TK_LayerHuaRong` / `TK_NodeHuaRong` 对应 type 203 当前玩法「无尽深渊」（`function_rule` 705 与 `huarong_*` 配表），不按旧名「华容道」处理。
 
-- **A3b 进展**：切片 46 已完成 3V3 积分赛余量（`xml/functions:80` / `xml/courtmoudle:6` type 206「3v3」45 级，内部类 `PM_3v3MatchInterface` / `PM_3v3ReportUnit`）7 条请求取证冻结（`0x34c1 cs_team_refresh` / `0x34c3 cs_team_fight` / `0x34cc cs_team_self_record` / `0x34cf cs_team_move` / `0x34db cs_team_new_status` / `0x34d3 cs_team_fight_replay` / `0x34d5 cs_team_self_fight_replay`，连同切片 18 的 3 条展示查询合并；入口 45 级可达但缺跨玩家赛季/3 人 KOF 匹配/战报回放存储与刷新/购买/积分公式，`reward` type 206 的 16 档排名奖励及 `union_technology` 108000..108100 Addbuff Type 8 阶梯已补记但仍无发奖/公式映射，7 条保留 generated stub 并移入 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.57），叠加此前切片 45 已完成华丽大赛旧实现 `PM_PerfectRaceInterface`（`xml/functions`
+- **A3b 进展**：切片 47 已完成领域大师赛（道馆竞技 `xml/courtmoudle:11` type 815「道馆竞技」/ `function_rule` 815「领域大师赛」，80 级，内部类 `PM_PVP8RanksInterface` / `PM_PVP8RanksManager`）10 条请求取证冻结（`0x413d info` / `0x413f rank` / `0x4141 buy` / `0x4144 save_pos` / `0x4146 select_ger_type` / `0x4148 fight` / `0x414a replay_list` / `0x414c replay_detail` / `0x414f view_other` / `0x4151 self_rank`；9 条有 UI 入口而 `0x4144 save_pos` 零调用且请求 2×u32/应答读 3×u32 不一致；与 type 813 道馆 `PM_DojangManager`、type 817 跨服竞技场 `PM_WorldPVP8RanksManager`、切片 17 `PM_MapHallsManager` 均不同；依赖 8 领域跨玩家排行榜、共享次数与购买价格、22:00 邮件结算、战报回放及客户端硬编码挑战资格，`dojang_rank_reward` 8 图标+148 档奖励缺物品绑定，8 个领域徽章物品 32058..32065/32068..32075 无 `effect`，schema v86 无 pvp8 状态，10 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.58），叠加此前切片 46 已完成 3V3 积分赛余量（`xml/functions:80` / `xml/courtmoudle:6` type 206「3v3」45 级，内部类 `PM_3v3MatchInterface` / `PM_3v3ReportUnit`）7 条请求取证冻结（`0x34c1 cs_team_refresh` / `0x34c3 cs_team_fight` / `0x34cc cs_team_self_record` / `0x34cf cs_team_move` / `0x34db cs_team_new_status` / `0x34d3 cs_team_fight_replay` / `0x34d5 cs_team_self_fight_replay`，连同切片 18 的 3 条展示查询合并；入口 45 级可达但缺跨玩家赛季/3 人 KOF 匹配/战报回放存储与刷新/购买/积分公式，`reward` type 206 的 16 档排名奖励及 `union_technology` 108000..108100 Addbuff Type 8 阶梯已补记但仍无发奖/公式映射，7 条保留 generated stub 并移入 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.57），叠加此前切片 45 已完成华丽大赛旧实现 `PM_PerfectRaceInterface`（`xml/functions`
   type 208「华丽大赛」旧并行实现，协议前缀 `cs_race_*`，12 条已登记 + 2 条
   `cmd:null`）取证冻结（当前 `PM_FunctionManager::init` 对 type 0xd0 只实例化
   `PM_LayerKingRaceInterface`，旧类零构造调用点、入口/刷新/规则回调都只查
@@ -472,7 +472,8 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
   `PM_ZoomMapManager` 等）
-  按入口/结算证据重新排序（下一候选 `PM_PVP8RanksManager`；
+  按入口/结算证据重新排序（下一候选 `PM_WorldPVP8RanksManager`；
+  领域大师赛（道馆竞技 type 815）`PM_PVP8RanksManager` 10 条已在切片 47 冻结，
   3V3 积分赛 `PM_3v3MatchInterface`/`PM_3v3ReportUnit` 余量 7 条已在切片 46 冻结，
   `PM_PerfectRaceInterface`（华丽大赛旧实现）已在切片 45 冻结，
   `PM_WorldKingInterface`（异星战场 type 207）已在切片 44 冻结，
@@ -480,7 +481,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   暗影竞技场（规则 10001）已在切片 42 冻结，无尽深渊 type 203 已在
   切片 41 冻结；`PM_BountyManager` 已在切片 21 实现赏金 5 条；
   `TK_NodeHuLao` 旧活动直接忽略）；3v3 10 条（切片 18 的 3 条展示 +
-  切片 46 的 7 条余量）均已登记 §6 延期。
+  切片 46 的 7 条余量）与领域大师赛 10 条（切片 47）均已登记 §6 延期。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
   largefight、WorldKing、公会战、xbattle/mbattle、爬塔、极限战等可进入玩法，
   按“能进入 → 能打 → 能结算 → 能回放/持久化”收口；
@@ -787,6 +788,55 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     7 条 handler 全为 generated stub（`generated_handlers.cpp:487-588`，注册
     17632-17641），vertical_slice/persistence_check 零命中。跨玩家 3v3 赛季/
     匹配/战报回放闭环无法在单机单账号成立，7 条保留 stub 不写空 handler。
+
+- `PM_PVP8RanksManager` 领域大师赛（道馆竞技）10 条（`0x413d cs_dojangrank_info → 0x413e`、`0x413f cs_dojangrank_rank → 0x4140`、`0x4141 cs_dojangrank_buy → 0x4142`、`0x4144 cs_dojangrank_save_pos → 0x4145`、`0x4146 cs_dojangrank_select_ger_type → 0x4147`、`0x4148 cs_dojangrank_fight → 0x4149`、`0x414a cs_dojangrank_replay_list → 0x414b`、`0x414c cs_dojangrank_replay_detail → 0x414d`、`0x414f cs_dojangrank_view_other → 0x4150`、`0x4151 cs_dojangrank_self_rank → 0x4152`，切片 47 冻结）：
+  - 入口：`xml/courtmoudle:11` type 815「道馆竞技」`unlocklv=80`，
+    `xml/function_rule:92` type 815「领域大师赛」，`PM_FunctionManager::init`
+    为 0x32f 实例化 `PM_PVP8RanksInterface` / `PM_PVP8RanksManager`（`xml/functions`
+    无 815 行）；与 type 813 道馆 `PM_DojangManager`、type 817 跨服竞技场
+    `PM_WorldPVP8RanksManager`、切片 17 `PM_MapHallsManager` 均不同。
+  - 触发与线序：入口发 info+replay_list，主面板 init 发 rank(1)、选领域发
+    rank(1..8)、reward 发 self_rank、confirmBuy 发 buy(count)；node 挑战发
+    fight(rankType,targetRoleID,targetRank)，点击角色发 view_other(roleID,
+    rankType)，选宠确认发 select_ger_type(rankType,selectKey)，战报条目发
+    replay_detail(u64)。`sc_dojangrank_info` = 4×u32（fightTimes/buyCost/
+    alreadyBuyTimes/canBuyTimes）；`sc_dojangrank_rank` = `u32 rankType +
+    p_dojangrank_rank self + u16 count + count×row`（cap 15），row=`u32
+    roleID,u128 fightPower,u8 sex,u8 title,u32 head,u16 level,string name,
+    u8 vip,u32 rank,u32 selectGerType`；`sc_dojangrank_buy` = `u32 status`，
+    status=1 才追加 `u32 buyCost,u32 alreadyBuyTimes,u32 canBuyTimes`；
+    `sc_dojangrank_select_ger_type` = `u32 ignored,u32 selectKey,u32 status`
+    （status=1 更新 manager+0x20/+0x68 及本人行 +0x38）；`sc_dojangrank_fight`
+    = `u8 flag`（1：self+count×row+u16+`sc_fight_request`+`PM_RewardInfo`；
+    2：弹 21200007+领域文案；3：弹 21200006 并重发 rank）；`sc_dojangrank_
+    replay_list` = `u16 count + count×{string atk,string def,u16 atkRank,
+    u16 defRank,u64 replayUID,u32 timestamp,u32 rankType,u32 result(0/1/2)}`
+    （cap 30，timestamp 降序）；`sc_dojangrank_replay_detail` = `u8 status`，
+    status!=2 时 `u16 + sc_fight_request`；`sc_dojangrank_view_other` =
+    `TK_DataTeamCompare::read(true)`；`sc_dojangrank_self_rank` = `u16 count +
+    count×u32 rank`（cap 8）。`0x4144 save_pos` 客户端零调用且请求 2×u32/应答
+    读 3×u32 不一致；`protocol.yaml` 对 fight/buy/replay/view_other/self_rank
+    的字段多处缺失或折叠，以反编译线序为准。
+  - 配表缺口：`xml/function_rule:92` 仅中文规则（8 领域各一榜、只能挑更高
+    名次、精灵属性匹配领域、8 领域共享每日 10 次免费+VIP2 买 30 次、胜负均给
+    属性徽章、每天 22:00 邮件结算、多领域多份奖励），无日重置/22:00 时区、
+    购买价格/上限、挑战名次范围、胜败徽章数量机读表；`xml/dojang_rank_reward`
+    有 8 条 `<index type=1..8>`（徽章图标+金币/钻石图标）与 148 条 `<reward>`
+    覆盖 1..1000 名，但 value1..3 未绑定物品 id、无发奖触发/领取记录；8 个
+    领域徽章物品两组（Type 19 `32058..32065` / Type 90 `32068..32075`）
+    `effect=""` 无属性且无胜/负/排名对应数量；`email_system` tid 1154 为本地
+    8 领域名次占位邮件，1155..1162 属 type 817；`email_content` 301..307 为
+    战报文案；`role_vip_config` 无 815 列。`world_eight_pvpranks_reward` 属
+    type 817（8 rewardicon/85 accumulate/201 rewardpool/86 reward），留给
+    `PM_WorldPVP8RanksManager`。
+  - 状态与冻结结论：schema v86 无领域大师赛/道馆竞技表或 role 列；现有
+    `pvp_rank` 等为普通竞技场，`dojang_clear/dojang_daily` 属 type 813 道馆，
+    均不可挪用。9 条有 UI 入口命令均依赖跨玩家 8 领域排行榜、共享次数与购买
+    扣钻、挑战换位、战报回放存储、22:00 邮件结算及多领域名次；单服单账号只能
+    返回空榜或伪造数据，10 条全为 generated stub（`generated_handlers.cpp:
+    9027-9155`，注册 18263-18272），vertical_slice/persistence_check 零命中。
+    10 条保留 generated stub 不写空 handler，移入延期；无代码/schema 改动，
+    基线 577/543/408-848 不变（仍 v86）。
 
 - `PM_ExtremeFightManager` 极限挑战 7 条（`0x57e5 cs_extremeFight_info → 0x57e8
   sc_extremeFight_info`、`0x57e9 cs_extremeFight_mirrorList → 0x57ea`、
