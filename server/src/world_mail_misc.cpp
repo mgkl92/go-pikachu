@@ -31,9 +31,10 @@ void World::OnGerBookAbility(SessionState* session, SerBuffer* in, SerBuffer* ou
   std::array<uint16_t, 9> owned{};
   if (role != nullptr) {
     // Same set the eight tabs and the ranking boards count: the (ger_id, 0)
-    // handbook rows the role owns. A spirit's 系别 is general.enchantType.
+    // handbook rows the role owns. A spirit's 系别 is enchantType on either
+    // xml/general or xml/supergeneral (the monthly spirit 37350 is 超能系).
     for (const HandbookRowProto* row : GerBookRankOf(*role, *catalog_).rows) {
-      const GerProto* ger = catalog_->FindGer(row->ger_id);
+      const GerProto* ger = catalog_->FindAnyGer(row->ger_id);
       if (ger == nullptr || ger->enchant_type == 0 || ger->enchant_type > 8) continue;
       ++owned[ger->enchant_type];
     }
@@ -344,7 +345,7 @@ void World::OnGatherGetList(SessionState* session, SerBuffer* in, SerBuffer* out
       for (const Ger& ger : role->gers) {
         if (ger.type_id == 0 || ger.type_id > 0xFFFF) continue;
         if (!seen.insert(ger.type_id).second) continue;
-        const GerProto* proto = catalog_->FindGer(ger.type_id);
+        const GerProto* proto = catalog_->FindAnyGer(ger.type_id);
         // PM_MMOCampaignManager::getGerAnimationByGerIDByShape only knows
         // shapes 1..3; a larger byte falls into the fallback text id whose
         // entrance spine path is absent and crashes PM_AbsolvedEntranceWnd.

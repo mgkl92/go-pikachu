@@ -5,6 +5,7 @@
 > `0x4212/0x4214/0x4216` 抽奖池/老虎机/筹码兑换，schema v45）。
 > 切片 1–3 已做 arm64 原 UI 验收；切片 4 只有协议级 + 持久化断言
 > （抽奖池面板 `PM_LayerDailyRewardPool` 无 `create` 调用者，属死 UI）。
+> 月奖的 `gertypeid` 精灵（37350）已按 0x420F type 7 发放并落库（2026-12 补齐）。
 > 面板是主城悬浮页的 **818「新签到」**（`PM_NewDailyEntry`，图标
 > `new_btn_loginreward_new.png`），数据管理者 `PM_NewDailyRewardDataManager`，
 > 界面 `PM_NewDailyRewardMainLayer`（`ccbfiles/gui_reward_daily_new.ccbi`）。
@@ -24,8 +25,10 @@
 
 | 功能 | 命令 | 原因 |
 |---|---|---|
-| 月奖的精灵 | `<rewardmouth gertypeid>` | `catalog` 已解析 `supergeneral`（37350 在 `xml/supergeneral`，M30/M18 兑换在用），但当前 `OnDSignMonthReward` 仍只发三件碎片并把 ger 记日志；接入需按奖励 type 7 发精灵并补断言 |
 | 切片 4 的 arm64 原 UI | `0x4212/0x4214/0x4216` | 抽奖池面板为死 UI；老虎机/兑换只做了协议 + 持久化断言，未跑原 UI 验收 |
+
+月奖精灵（`<rewardmouth gertypeid>`）已接入：`OnDSignGetMonReward` 按 0x420F
+type 7 返回并用 `GrantDailyRewards` 发放精灵，详见 §7.2。
 
 `sc_dSign_info` 的 `LeftDrawCount`/`PoolLv`/`PoolLvUpLeftTimes`/`ChipNum` 已由
 `dsign_lottery` 行驱动（见 §9），不再固定发 0。
@@ -256,8 +259,10 @@ CREATE TABLE IF NOT EXISTS daily_sign(
 
 1. 本地月 = `year*100+month`；`FindDailySignMonth(month)` 没有该行 → `u8 3`；
 2. 该月已领 → `u8 2`；当月已签 < 2 天 → `u8 4`；
-3. 否则 `ClaimMonthReward`，把 `rewardmouth` 的三列 `itemid*` 各发 1 个，
-   `PushItems` + `SaveRole`，应答 `u8 1 + u16 n + n × p_rewardValue`。
+3. 否则 `ClaimMonthReward`，把 `rewardmouth` 的三列 `itemid*` 各发 1 个，并把
+   `gertypeid` 解析出的精灵按 type 2（wire type 7）发 1 只；`SaveRole` 先落库
+   拿到新 ger ID，再 `PushItems` + `PushGersNew`（0x28EA）+ `PushGerBookAcquired`
+   （0x5AAC 等），应答 `u8 1 + u16 n + n × p_rewardValue`。
 
 `World::OnDSignMarkMon`（0x4210）：`RecordDailyFeed(今天)` 成功 → `u8 1`
 + `SaveRole`，当天第二次 → `u8 2`。
@@ -285,8 +290,9 @@ CREATE TABLE IF NOT EXISTS daily_sign(
 9. `history_total=2`，昨天在本月时 bitmap 多一位。
 
 步骤 21c（切片 3）：10. 7 天箱对短连签回 status 2 且一字节都不多；
-11. 月奖按当月已签天数走成功/status 4；12. 成功后奖励列表/背包/`claimed`/
-重复回 2 全对；13. 喂养 status 1 → 2。
+11. 月奖按当月已签天数走成功/status 4；12. 成功后奖励列表（含 type 7 精灵）、
+背包、`claimed`、0x28EA（非零 ger ID）与 0x5AAC 解锁推送、重复回 2 全对；
+13. 喂养 status 1 → 2。
 
 步骤 21d（切片 4，7 条）：14. `0x4206` info 回每日 1 次抽奖/奖池 1 级/升级剩
 3 次/chips=0，且 `xml/sign_lottery` 的 min/max/ctod/dtoc 对齐；15. `0x4212`
@@ -381,8 +387,10 @@ CREATE TABLE IF NOT EXISTS daily_sign(
   >14 画 `0/10`（`0x1249f58` / `0x124a214` / `0x1249cdc`）；`rewardmouth` 行
   本身没有档位列，所以服务端只做「最低档」这一道闸，一次发该月三件碎片。
   `itemid/itemid1/itemid2` 是 `xml/item` 的碎片 id（11 月 = 4935 + 4931×2），
-  每列发 1 个；`gertypeid`（37350）是 `supergeneral`（`catalog` 现已解析，
-  但月奖仍未接入发精灵），当前只记日志不发。
+  每列发 1 个；`gertypeid`（37350，`xml/supergeneral` 小百变怪）由
+  `FindAnyGer` 解析，按奖励 type 2（wire type 7，`id << 16 | count`）发 1 只
+  精灵并写入 `ger` 表。`sc_dSign_info` 的 `serverMonthRewardArray` 仍只放三件
+  碎片：客户端用它画月奖盒子的道具图标，精灵只出现在 0x420F 的奖励列表里。
 - **喂养**：`cs_dSign_mark_mon` 一天只记一次（`dsign_progress.feed_day`），
   回 status 1；当天第二次回 2。它只是「今天喂过」的上报，喂养本身的进度属于
   另一套（面板底部那条读的是 0x42CD 系列，本切片不碰）。
@@ -414,7 +422,8 @@ CREATE TABLE IF NOT EXISTS dsign_month(        -- 月奖
 
 `tools/vertical_slice.py` 步骤 21c（4 条）：7 天箱对 2 天连签回 status 2 且
 不发包；月奖按 `signed_days>=2` 走「成功」或「status 4」两条真分支（不比日期），
-成功时奖励/背包/`claimed`/重复回 2 全查；喂养 status 1 → 2。
+成功时奖励列表（多一条 `(7, 37350)`）/背包/`claimed`/重复回 2，以及新精灵
+`0x28EA`（ger ID 非零）和 `0x5AAC` 图册解锁行全查；喂养 status 1 → 2。
 脚本还改了 `sign_day_rewards` 的映射（道具 6 而不是 7），这一步同时守住了 §6.4。
 
 `tools/persistence_check.py` 阶段 23–26（+10 条）：
@@ -423,8 +432,9 @@ CREATE TABLE IF NOT EXISTS dsign_month(        -- 月奖
 2. `0x420C` 发 `<senvenreward>` 三件、`dsign_progress=(1,7)`、背包各 +1；
 3. 同一连签再领回 2；
 4. SIGKILL 后仍回 2、钻石没变；
-5. 月奖：`signed_days=7` → status 1、三件碎片、`dsign_month.claimed=1`、重复回 2；
-6. SIGKILL 后 `claimed` 还在、再领回 2；
+5. 月奖：`signed_days=7` → status 1、三件碎片 + 精灵 `(7,37350)`、`ger` 表该
+   `type_id` 行数 +1、`dsign_month.claimed=1`、重复回 2；
+6. SIGKILL 后 `claimed` 与新增的精灵行都还在、再领回 2；
 7. 喂养：status 1 → 2，`feed_day` = 今天，SIGKILL 后仍回 2；
 8. 删掉本月的 `daily_sign` 行和 `dsign_month` 行 → 重启 → 月奖回 4 且不发奖、
    不写行。
@@ -437,7 +447,8 @@ CREATE TABLE IF NOT EXISTS dsign_month(        -- 月奖
 - 月奖：点 `领取` → `0x420e in=0B -> out=18B`，日志
   `[world] dsign month role=1 month=202611 signed=7 rewards=3 items=3 ger=37350(not modelled)`，
   面板弹三条「获得 百变怪碎片*1 / 珍珠兽碎片*1 / 珍珠兽碎片*1」；再点回 status 2
-  （1 字节）。
+  （1 字节）。（以上是 2026-11-10 接入月奖精灵前的历史记录；接入后日志为
+  `rewards=4 ... gers=1`，0x420F 还会带一条 type 7 精灵奖励。）
 - 7 天箱：`m_pMenuItemSevenDay` 被抽奖入口盖住点不到（见 §6.9），用
   `tools/frida_dsign_box.py --cmd seven` 直接调 `cs_dSign_get_sevenReward
   @0x123f390`（等价于点按钮）：`0x420c in=0B -> out=18B`，日志
@@ -458,9 +469,9 @@ CREATE TABLE IF NOT EXISTS dsign_month(        -- 月奖
 ## 8. 还没做（下一刀候选）
 
 1. 切片 4 的 arm64 原 UI 验收（抽奖池面板是死 UI；老虎机/兑换入口尚未真机复验）。
-2. 月奖的精灵（`gertypeid` 37350，supergeneral）：`catalog` 已解析超精灵，
-   但 `OnDSignMonthReward` 仍只发三件碎片；待接入 type 7 精灵奖励并补
-   `vertical_slice`/`persistence_check` 断言。
+2. ~~月奖的精灵（`gertypeid` 37350，supergeneral）~~ **已接入**：
+   `OnDSignGetMonReward` 按 type 7 发精灵（`FindAnyGer` 解析、`ger` 表落库），
+   `vertical_slice` 步骤 21c 与 `persistence_check` 阶段 24 已补断言（§7.2/§7.4）。
 3. 月奖的档位（2/7/15/25 天）：现在只按最低档发三件碎片；真游戏的档位差
    大概率体现在 `senvenreward`/`rewardmouth` 的其它列里，本客户端的 xml 没有，
    要做得先找别的版本的表对一下。

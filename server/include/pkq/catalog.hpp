@@ -601,9 +601,8 @@ struct DailySignProto {
 // One row of xml/sign's `<rewardmouth mouth="1" itemid=".." itemid1=".."
 // itemid2=".." gertypeid=".."/>`: the monthly box (cs_dSign_get_monReward
 // 0x420E). `item_ids` are the three fragment items the box pays and shows;
-// `ger_type_id` is the month's spirit, which in this client is a
-// `supergeneral` id (37350) rather than a `general` row, so the server cannot
-// grant it yet - see M15_DSIGN.md §7.
+// `ger_type_id` is the month's spirit, a `supergeneral` id (37350) that
+// FindAnyGer resolves and OnDSignGetMonReward grants as a type-7 reward.
 struct DailySignMonthProto {
   uint8_t month = 0;          // `mouth`, 1..12
   uint32_t item_ids[3] = {0, 0, 0};  // `itemid` / `itemid1` / `itemid2`

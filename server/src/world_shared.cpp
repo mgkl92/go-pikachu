@@ -172,7 +172,7 @@ GerBookRankRow GerBookRankOf(const Role& role, const Catalog& catalog) {
 uint64_t FightPowerOf(const Catalog& catalog, const Role& role) {
   const Ger* ger = FirstFieldedGer(role);
   if (ger == nullptr) return 0;
-  const GerProto* proto = catalog.FindGer(ger->type_id);
+  const GerProto* proto = catalog.FindAnyGer(ger->type_id);
   if (proto == nullptr) return 0;
   const BattleActor actor = MakePlayerActor(catalog, role, *proto, ger->level,
                                             ger->intelligence_lv);
@@ -190,7 +190,7 @@ GerBookOwnedState CaptureGerBookOwnedState(const Role& role,
   }
   for (uint32_t key : state.rows) {
     const uint16_t ger_id = static_cast<uint16_t>(key >> 16);
-    const GerProto* proto = catalog.FindGer(ger_id);
+    const GerProto* proto = catalog.FindAnyGer(ger_id);
     if (proto == nullptr || proto->enchant_type == 0 || proto->enchant_type > 8) continue;
     ++state.dept_counts[proto->enchant_type];
   }

@@ -3185,7 +3185,7 @@ bool Catalog::LoadFrom(const std::string& decoded_dir) {
   // `<rewardmouth mouth=... itemid=... itemid1=... itemid2=... gertypeid=.../>`:
   // one row per month, the monthly box's payout (0x420E). The rows are flat (no
   // counts, no tier column), so the server decides the counts; `gertypeid` is a
-  // `supergeneral` id that has no `general` row yet.
+  // `supergeneral` id resolved later through FindSuperGer/FindAnyGer.
   for (const XmlRow& row : ParseXmlRows(sign_text, "rewardmouth")) {
     DailySignMonthProto month;
     month.month = static_cast<uint8_t>(ToU32(row.Get("mouth")));

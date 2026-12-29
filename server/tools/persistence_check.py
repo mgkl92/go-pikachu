@@ -67,9 +67,10 @@ What the check owns:
      补签 charge all survive a SIGKILL;
   20. 新签到 slice 3 (phases 23-26): a seeded 7-day streak pays
      xml/sign's `<senvenreward>` once per cycle (and keeps refusing a second claim
-     after a SIGKILL), the monthly box pays its `<rewardmouth>` fragments once per
-     month (same restart check), 喂养 (0x4210) records one day, and a month with
-     fewer than two signed days answers 4 (签到天数不足最低奖励).
+     after a SIGKILL), the monthly box pays its `<rewardmouth>` fragments and
+     gertypeid spirit once per month (the ger row count survives a SIGKILL),
+     喂养 (0x4210) records one day, and a month with fewer than two signed days
+     answers 4 (签到天数不足最低奖励).
   21. 任务 (phase 27): 战无不胜1 (20085, condition 104 = 通关第1章, which phase 3
      clears) is 可领取 after a login, claiming it pays xml/task's reward and
      writes a `task` row (schema v22), and after a SIGKILL the claim is still
@@ -308,7 +309,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             dsign_draw, dsign_laohuji, dsign_convert,
                             sign_lottery, sign_lottery_wire_row,
                             sign_day_price, sign_day_rewards, sign_month_items,
-                            sign_seven_rewards,
+                            sign_month_ger, sign_seven_rewards,
                             legacy_sign_info, legacy_sign,
                             CMD_FRIEND_GET_ADD_LIST, SC_FRIEND_GET_ADD_LIST,
                             CMD_FRIEND_EXPLORE, SC_FRIEND_EXPLORE, friend_explore,
@@ -2481,11 +2482,19 @@ def main() -> int:
         month_row_before = (month_info_before["months"][0]
                             if month_info_before["months"] else None)
         want_month = [(6, item_id) for item_id in sign_month_items(local_now.tm_mon)]
+        want_month_ger = sign_month_ger(local_now.tm_mon)
+        if want_month_ger:
+            want_month.append((7, want_month_ger))
         # xml/sign can name the same fragment twice in one month (11 月 is
         # 4931/4931), and the server pays one per column.
         want_month_delta = {}
         for item_id in sign_month_items(local_now.tm_mon):
             want_month_delta[item_id] = want_month_delta.get(item_id, 0) + 1
+        con = sqlite3.connect(args.db)
+        month_ger_before = con.execute(
+            "SELECT COUNT(*) FROM ger WHERE role_id=?1 AND type_id=?2",
+            (role_id, want_month_ger)).fetchone()[0]
+        con.close()
         month_bag_before = dict(bag_items(client))
         month_result = dsign_mon(client)
         month_bag_after = dict(bag_items(client))
@@ -2498,21 +2507,26 @@ def main() -> int:
         month_row = con.execute(
             "SELECT claimed FROM dsign_month WHERE role_id=?1 AND month=?2",
             (role_id, local_now.tm_year * 100 + local_now.tm_mon)).fetchone()
+        month_ger_rows = con.execute(
+            "SELECT COUNT(*) FROM ger WHERE role_id=?1 AND type_id=?2",
+            (role_id, want_month_ger)).fetchone()[0]
         con.close()
         failures += not step(
-            "the monthly box pays the month's fragments and marks the month claimed",
+            "the monthly box pays the month's fragments and spirit and marks the month claimed",
             month_row_before is not None and month_row_before["signed_days"] >= 2
             and month_row_before["claimed"] == 0
             and month_result["status"] == 1 and month_result["trailing"] == 0
             and [(kind, value) for kind, value, _ in month_result["rewards"]] == want_month
             and month_row is not None and month_row[0] == 1
             and month_row_after is not None and month_row_after["claimed"] == 1
+            and month_ger_rows == month_ger_before + (1 if want_month_ger else 0)
             and all(month_bag_after.get(item_id, 0) == month_bag_before.get(item_id, 0) + count
                     for item_id, count in want_month_delta.items()),
             f"signed_days={month_row_before and month_row_before['signed_days']} "
             f"status={month_result['status']} rewards={month_result['rewards']} "
             f"want={want_month} row={month_row} claimed="
             f"{month_row_after and month_row_after['claimed']} "
+            f"ger_rows={month_ger_before}->{month_ger_rows} "
             f"bag={month_bag_before} -> {month_bag_after}")
         failures += not step(
             "a second monthly claim answers 2 (已经领取)",
@@ -2526,12 +2540,19 @@ def main() -> int:
         month_row_restart = (month_info_restart["months"][0]
                              if month_info_restart["months"] else None)
         client.close()
+        con = sqlite3.connect(args.db)
+        month_ger_restart = con.execute(
+            "SELECT COUNT(*) FROM ger WHERE role_id=?1 AND type_id=?2",
+            (role_id, want_month_ger)).fetchone()[0]
+        con.close()
         failures += not step(
             "the claimed month survives a SIGKILL",
             month_again_restart["status"] == 2
-            and month_row_restart is not None and month_row_restart["claimed"] == 1,
+            and month_row_restart is not None and month_row_restart["claimed"] == 1
+            and month_ger_restart == month_ger_rows,
             f"status={month_again_restart['status']} claimed="
-            f"{month_row_restart and month_row_restart['claimed']}")
+            f"{month_row_restart and month_row_restart['claimed']} "
+            f"ger_rows={month_ger_restart} want={month_ger_rows}")
 
         print("phase 25: 新签到 喂养 (0x4210) records one day and survives a SIGKILL")
         client = login(args.port, account)
@@ -3213,11 +3234,14 @@ def main() -> int:
         persisted = con.execute("SELECT level, exp, star FROM ger WHERE id = ?",
                                 (ger_uid,)).fetchone()
         con.close()
+        # The monthly box claimed in phase 24 left its 37350 spirit in the
+        # roster, so only the seeded duplicate should have disappeared.
+        want_left = 1 + (1 if want_month_ger else 0)
         failures += not step(
             "the material is gone from the database and the growth survived restart",
-            dup_gone == 0 and left == 1
+            dup_gone == 0 and left == want_left
             and persisted == (level_after, exp_after, star_after),
-            f"left={left} dup={dup_gone} db={persisted} "
+            f"left={left}/{want_left} dup={dup_gone} db={persisted} "
             f"wire={(level_after, exp_after, star_after)}")
         # phase 33: 资质 ( aptitude). The panel's own rules give the model: ten
         # 资质道具 (20326) + a sacrificed spirit + an exp item, where the

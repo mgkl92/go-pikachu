@@ -388,6 +388,14 @@ GrantedRewards GrantDailyRewards(Role* role, const Catalog& catalog,
 // empty grid before this fix). The daily-sign table's rows are all rewardtype=1
 // with an `xml/item` id, so the mapping has to happen here.
 void WriteRewardValue(SerBuffer* out, const RewardEntry& entry) {
+  // `rewardtype=2` is a spirit in the tables that use that convention; the
+  // wire side distinguishes it from an item by type 7 instead of 6.
+  if (entry.type == 2) {
+    const uint32_t count = std::min<uint32_t>(entry.count, 0xFFFFu);
+    out->WriteU8(7);
+    out->WriteU32((entry.value << 16) | count);
+    return;
+  }
   uint8_t kind = 6;  // 道具, packed
   if (entry.value == kGoldItemId) {
     kind = 1;
@@ -19049,7 +19057,10 @@ void World::OnDSignInfo(SessionState* session, SerBuffer* in, SerBuffer* out) {
   // The monthly box's reward icons are drawn from this list (the client walks
   // its own serverMonthRewardArray while it lays out the box), so send the local
   // month's `<rewardmouth>` items even before the claim is available. A missing
-  // row simply means "no icons", which the parser tolerates.
+  // row simply means "no icons", which the parser tolerates. Keep the spirit out
+  // of this list: changeMonthRewardBox feeds every non-20008 value into
+  // TK_NodeItem::create, while the month's spirit card is drawn from gertypeid in
+  // xml/sign. The spirit is paid and listed in the 0x420F claim reply instead.
   const DailySignMonthProto* month_proto =
       catalog_->FindDailySignMonth(static_cast<uint8_t>(today.month));
   std::vector<RewardEntry> month_rewards;
@@ -19275,27 +19286,38 @@ void World::OnDSignGetMonReward(SessionState* session, SerBuffer* in, SerBuffer*
     return;
   }
   // The table's three `itemid*` columns are the fragments the box pays and the
-  // icons it draws; `gertypeid` is a `supergeneral` id (37350) with no `general`
-  // row, so it stays out until the 转生/supergeneral tables are modelled.
+  // icons it draws; `gertypeid` is a `supergeneral` id (37350) that catalog
+  // resolves through FindAnyGer, so the monthly pay also grants that spirit.
   std::vector<RewardEntry> rewards;
   for (uint32_t item_id : month->item_ids) {
     if (item_id == 0) continue;
     rewards.push_back(RewardEntry{1, item_id, 1});
   }
+  const GerProto* month_ger =
+      month->ger_type_id == 0 ? nullptr : catalog_->FindAnyGer(month->ger_type_id);
+  if (month_ger != nullptr) {
+    rewards.push_back(RewardEntry{2, month_ger->type_id, 1});
+  }
   role->ClaimMonthReward(month_key);
-  const GrantedRewards granted = GrantRewards(role, rewards);
+  const GerBookOwnedState book_before = CaptureGerBookOwnedState(*role, *catalog_);
+  const GrantedRewards granted = GrantDailyRewards(role, *catalog_, rewards);
+  repository_->SaveRole(*role);  // assigns the new ger rowid before the pushes
   PushItems(session, granted.items, granted.new_items);
-  repository_->SaveRole(*role);
+  PushGersNew(session, *role, granted.new_ger_indices);
+  if (!granted.new_ger_indices.empty()) {
+    PushGerBookAcquired(role->id, book_before.rows, book_before.dept_levels, *role);
+  }
 
   out->WriteU8(kDSignOk);
   out->WriteU16(static_cast<uint16_t>(rewards.size()));
   for (const RewardEntry& entry : rewards) WriteRewardValue(out, entry);
   if (granted.coin != 0 || granted.gold != 0 || granted.badge != 0) PushCurrency(session);
   std::printf("[world] dsign month role=%lld month=%u signed=%u rewards=%zu coin=%u "
-              "diamond=%u badge=%u items=%zu ger=%u(not modelled)\n",
+              "diamond=%u badge=%u items=%zu ger=%u gers=%zu\n",
               static_cast<long long>(role->id), month_key, signed_days,
               rewards.size(), granted.coin, granted.gold, granted.badge,
-              granted.items.size(), month->ger_type_id);
+              granted.items.size(), month->ger_type_id,
+              granted.new_ger_indices.size());
 }
 
 void World::OnDSignMarkMon(SessionState* session, SerBuffer* in, SerBuffer* out) {

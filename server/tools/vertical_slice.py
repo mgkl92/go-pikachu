@@ -122,6 +122,7 @@ def dragon_boxes() -> list[tuple[int, str, int]]:
 
 BOX_ITEM_XML = os.path.join(os.path.dirname(SIGN_XML), "item", "item")
 BOX_GENERAL_XML = os.path.join(os.path.dirname(SIGN_XML), "general")
+BOX_SUPERGENERAL_XML = os.path.join(os.path.dirname(SIGN_XML), "supergeneral")
 _BOX_ITEM_META = None
 _BOX_GENERAL_META = None
 
@@ -158,6 +159,20 @@ def box_general_meta() -> dict[int, tuple[int, int]]:
                                  int(attrs.get("islight") or 0))
         _BOX_GENERAL_META = meta
     return _BOX_GENERAL_META
+
+
+def supergeneral_meta() -> dict[int, tuple[int, int]]:
+    """`xml/supergeneral`: spirit type id -> (星, islight)."""
+    with open(BOX_SUPERGENERAL_XML, encoding="utf-8", errors="replace") as handle:
+        text = handle.read()
+    meta = {}
+    for match in re.finditer(r"<sgeneral\s+([^>]*)>", text):
+        attrs = dict(re.findall(r"(\w+)\s*=\s*\"([^\"]*)\"", match.group(1)))
+        type_id = int(attrs.get("gertypeid") or 0)
+        if type_id:
+            meta[type_id] = (int(attrs.get("gestar") or 0),
+                             int(attrs.get("islight") or 0))
+    return meta
 
 
 POKEDEX_XML = os.path.join(os.path.dirname(SIGN_XML), "description", "pokedex")
@@ -325,6 +340,17 @@ def sign_month_items(month: int) -> list[int]:
         if found is not None and int(found.group(1)) != 0:
             items.append(int(found.group(1)))
     return items
+
+
+def sign_month_ger(month: int) -> int:
+    """The monthly box's spirit: xml/sign's `<rewardmouth gertypeid=.../>`."""
+    with open(SIGN_XML, encoding="utf-8", errors="replace") as handle:
+        text = handle.read()
+    match = re.search(r'<rewardmouth mouth="%d"[^>]*>' % month, text)
+    if match is None:
+        return 0
+    found = re.search(r'\bgertypeid="(\d+)"', match.group(0))
+    return int(found.group(1)) if found is not None else 0
 
 CMD_VERSION = 0x300D
 CMD_LOGIN = 0x2711
@@ -1425,7 +1451,8 @@ KAROS_GOLD_PER_DAMAGE = 10
 KAROS_MINE_OWN_SECONDS = 60
 BADGE_ITEM_ID = 20006
 # Tab byte of the window's eight buttons -> xml/ger_handbook `label_id`.
-GER_BOOK_TAB_TYPES = (2, 3, 4, 5, 6, 7, 0x47, 0x48)
+GER_BOOK_TAB_LABEL = {2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 0x47: 1, 0x48: 8}
+GER_BOOK_TAB_TYPES = tuple(GER_BOOK_TAB_LABEL)
 # `status` of 0x5AAB: 0 = paid, 1/2 = message only.
 GER_BOOK_CLAIM_OK = 0
 GER_BOOK_CLAIM_NOT_COMPLETE = 1
@@ -8451,32 +8478,62 @@ def run(port: int, account: str) -> bool:
     signed_days = (month_claim_info["months"][0]["signed_days"]
                    if month_claim_info["months"] else 0)
     want_month_items = sign_month_items(time.localtime().tm_mon)
+    want_month_ger = sign_month_ger(time.localtime().tm_mon)
+    month_gers_before = all_ger_records(client)
     month_before_claim = role_snapshot(client)
     bag_before_month = dict(bag_items(client))
     client.pushes.clear()
     month_result = dsign_mon(client)
     month_after_claim = role_snapshot(client)
     month_pushes = list(client.pushes)
+    gers_new_push = next((p for p in month_pushes if p.cmd == 0x28EA), None)
+    gers_new_rows = []
+    if gers_new_push is not None:
+        pr = Reader(gers_new_push.payload)
+        gers_new_rows = [read_ger_record(pr) for _ in range(pr.u16())]
+    unlock_push = next((p for p in month_pushes if p.cmd == 0x5AAC), None)
+    unlock_push_rows = []
+    if unlock_push is not None:
+        ur = Reader(unlock_push.payload)
+        unlock_push_rows = [(ur.u32(), ur.u16(), ur.u32(), ur.u16(), ur.u8())
+                            for _ in range(ur.u16())]
     bag_after_month = dict(bag_items(client))
+    month_gers_after = all_ger_records(client)
     month_repeat = dsign_mon(client)
     month_info_after = dsign_info(client)
     month_claimed_after = (month_info_after["months"][0]["claimed"]
                            if month_info_after["months"] else None)
     month_pays = signed_days >= 2
     want_month_rewards = [(6, item_id) for item_id in want_month_items]
+    if want_month_ger:
+        want_month_rewards.append((7, want_month_ger))
+    before_month_ger_ids = {row["ger_id"] for row in month_gers_before}
+    new_month_gers = [row for row in month_gers_after
+                      if row["ger_id"] not in before_month_ger_ids]
     # The table can name the same fragment twice (month 11 is 4931/4931), and the
     # server pays one per column, so the expected bag delta counts occurrences.
     want_month_delta = {}
     for item_id in want_month_items:
         want_month_delta[item_id] = want_month_delta.get(item_id, 0) + 1
     failures += not step(
-        "cs_dSign_get_monReward pays the month's fragment box once",
+        "cs_dSign_get_monReward pays the month's fragments and spirit once",
         (month_result["status"] == 1 and month_result["trailing"] == 0
          and [(kind, value) for kind, value, _ in month_result["rewards"]]
          == want_month_rewards
          and month_claimed_after == 1
          and month_repeat["status"] == 2
          and any(p.cmd in (0x2975, 0x2976) for p in month_pushes)
+         and gers_new_push is not None
+         and len(new_month_gers) == (1 if want_month_ger else 0)
+         and all(row["ger_id"] > 0 and row["type_id"] == want_month_ger
+                 and row["star"] > 0 for row in new_month_gers)
+         and ((len(gers_new_rows) == 1 and gers_new_rows[0]["ger_id"] > 0
+               and gers_new_rows[0]["type_id"] == want_month_ger
+               and gers_new_rows[0]["star"] > 0
+               and unlock_push is not None
+               and unlock_push_rows
+               == [(want_month_ger, 0, 0, GER_BOOK_SOURCE_CREATED, 1)])
+              if want_month_ger else not gers_new_rows)
          and all(bag_after_month.get(item, 0) == bag_before_month.get(item, 0) + count
                  for item, count in want_month_delta.items())
          and month_after_claim["coin"] == month_before_claim["coin"])
@@ -8484,10 +8541,15 @@ def run(port: int, account: str) -> bool:
         (month_result["status"] == 4 and month_result["trailing"] == 0
          and month_result["rewards"] == [] and month_claimed_after == 0
          and month_repeat["status"] == 4
-         and bag_after_month == bag_before_month),
+         and bag_after_month == bag_before_month
+         and new_month_gers == []),
         f"signed_days={signed_days} status={month_result['status']} rewards="
         f"{month_result['rewards']} want={want_month_rewards} claimed={month_claimed_after} "
-        f"repeat={month_repeat['status']} bag={bag_before_month} -> {bag_after_month}")
+        f"repeat={month_repeat['status']} pushes={[hex(p.cmd) for p in month_pushes]} "
+        f"new_gers={[(row['type_id'], row['star']) for row in new_month_gers]} "
+        f"push_gers={[(row['ger_id'], row['type_id']) for row in gers_new_rows]} "
+        f"unlock={unlock_push_rows} "
+        f"bag={bag_before_month} -> {bag_after_month}")
 
     # The 喂养 button only reports that today's 喂养 happened; 0x4211 is one status
     # byte and 2 draws the client's 「已经签到过」 text.
@@ -9393,11 +9455,21 @@ def run(port: int, account: str) -> bool:
     #   u8 type, u16 n, n x {u32 gerID, u16 rank, u32 obtainTime, u16 source, u8 red},
     #   u8 firstEntry, u16 m, m x u8,
     # as sc_gerBook_info @0x13d191c reads it (the `m` bytes are the tabs whose
-    # button carries a red dot). This account owns the 5-star starter 5020, whose
-    # rank-0 row 277 has label_id 5, so exactly one tab is non-empty.
+    # button carries a red dot). This account owns the 5-star starter 5020 (rank-0
+    # row 277, label_id 5) and the monthly 37350 (row 793, label 8 = tab 0x48),
+    # so those two tabs are non-empty and red.
     book_rows = ger_book_table()
+    month_ger = sign_month_ger(time.localtime().tm_mon)
     starter = 5020
     starter_label = next(label for _rid, rank, label, _n in book_rows[starter] if rank == 0)
+    month_label = (next(label for _rid, rank, label, _n in book_rows[month_ger] if rank == 0)
+                   if month_ger else None)
+    month_tab = next((tab for tab, label in GER_BOOK_TAB_LABEL.items()
+                      if label == month_label), None)
+    want_book_rows = {starter_label: [(starter, 0, 0, GER_BOOK_SOURCE_CREATED, 1)]}
+    if month_tab is not None:
+        want_book_rows[month_tab] = [(month_ger, 0, 0, GER_BOOK_SOURCE_CREATED, 1)]
+    want_red_tabs = [tab for tab in GER_BOOK_TAB_TYPES if tab in want_book_rows]
     book_tabs = {}
     for tab_type in GER_BOOK_TAB_TYPES:
         r = Reader(client.call(CMD_GER_BOOK_INFO,
@@ -9408,16 +9480,15 @@ def run(port: int, account: str) -> bool:
         red_tabs = [r.u8() for _ in range(r.u16())]
         book_tabs[tab_type] = (echo, rows, first_entry, red_tabs,
                                r.pos == len(r.data))
-    want_rows = [(starter, 0, 0, GER_BOOK_SOURCE_CREATED, 1)]
     failures += not step(
         "cs_gerBook_info answers one tab's owned rows and marks the unread row red",
         all(echo == tab and done and first_entry == 0
-            and red_tabs == [starter_label]
-            and (rows == want_rows) == (tab == starter_label)
+            and red_tabs == want_red_tabs
+            and rows == want_book_rows.get(tab, [])
             for tab, (echo, rows, first_entry, red_tabs, done)
             in book_tabs.items())
         and all(tab_type in GER_BOOK_TAB_TYPES for tab_type in book_tabs),
-        f"label={starter_label} tabs="
+        f"label={starter_label} month={month_ger}@{month_tab} tabs="
         f"{ {t: (len(v[1]), v[0], v[2], v[3], v[4]) for t, v in book_tabs.items()} }")
 
     # 27a. cs_gerBook_ger (0x5AAD, {u32 gerID, u16 rank}) -> 0x5AAE: sc_gerbook_ger
@@ -9442,13 +9513,15 @@ def run(port: int, account: str) -> bool:
     first_entry2 = r2.u8()
     red_tabs2 = [r2.u8() for _ in range(r2.u16())]
     info2_done = r2.pos == len(r2.data)
+    want_red_after_starter = [tab for tab in GER_BOOK_TAB_TYPES
+                              if tab == month_tab]
     failures += not step(
         "cs_gerBook_ger marks one row read and clears its tab's red dot",
         read_done and read_echo_status == 0 and read_ger == starter
-        and read_rank == 0 and read_red == []
+        and read_rank == 0 and read_red == want_red_after_starter
         and info2_done and echo2 == starter_label and first_entry2 == 0
         and rows2 == [(starter, 0, 0, GER_BOOK_SOURCE_CREATED, 0)]
-        and red_tabs2 == [],
+        and red_tabs2 == want_red_after_starter,
         f"read={read_echo_status}/{read_ger}/{read_rank}/{read_red}/{read_done} "
         f"info={echo2}/{rows2}/{red_tabs2}/{info2_done}")
 
@@ -9456,7 +9529,8 @@ def run(port: int, account: str) -> bool:
     # `u16 taskId, u16 finish, u16 target, u8 claimed, p_reward_info2` per row
     # (sc_gerBook_task @0x13d1650 -> PM_GerHandBookGerTask +0x18/+0x1a/+0x1c/
     # +0x1e/+0x20). All 83 xml/ger_handbook_task rows come back; the starter is a
-    # 5-star spirit so only the type-5 rows (X = type + 1) see any progress.
+    # 5-star spirit (task type 4) and the monthly 37350 is a 7-star one (type 6),
+    # so only those star rows and the all-forms type 0 see any progress.
     tasks = ger_book_tasks()
     r = Reader(client.call(CMD_GER_BOOK_TASK).payload)
     task_rows = []
@@ -9479,18 +9553,26 @@ def run(port: int, account: str) -> bool:
                      == [(tid, target) for tid, _kind, target in tasks]
                      and all(claimed == 0 and counters == want_counter[target]
                              for _tid, _f, target, claimed, counters in task_rows))
-    # task_type 4 (star 5) sees the starter; nothing else can, because the account
-    # owns one spirit and types 0/7/8/10-12 count by other rules entirely.
+    # task types 0 (every form), 4 (5-star) and 6 (7-star) see the two spirits;
+    # types 7/8/10-12 stay at 0 because this server does not model 改造/转生.
+    every_form_finish = {finish for tid, finish, _t, _c, _r in task_rows
+                         if task_type[tid] == 0}
     star5_finish = {finish for tid, finish, _t, _c, _r in task_rows
                     if task_type[tid] == 4}
+    star7_finish = {finish for tid, finish, _t, _c, _r in task_rows
+                    if task_type[tid] == 6}
     other_finish = {finish for tid, finish, _t, _c, _r in task_rows
-                    if task_type[tid] not in (0, 4)}
+                    if task_type[tid] not in (0, 4, 6)}
     failures += not step(
         "cs_gerBook_task answers the 83 collect tasks with progress and rewards",
         book_tasks_ok and len(task_rows) == 83 and len(tasks) == 83
-        and star5_finish == {1} and other_finish == {0},
+        and every_form_finish == {2 if month_ger else 1}
+        and star5_finish == {1}
+        and star7_finish == {1 if month_ger else 0}
+        and other_finish == {0},
         f"rows={len(task_rows)} counters_ok={book_tasks_ok} "
-        f"star5_finish={star5_finish} other_finish={other_finish}")
+        f"all={every_form_finish} star5={star5_finish} "
+        f"star7={star7_finish} other={other_finish}")
 
     # 27c. cs_gerBook_commitTask (0x5AAA, one u16 task id) -> 0x5AAB: `u8 status`
     # and, only for 0, the echoed id plus the p_reward_info2 popup
@@ -9520,8 +9602,8 @@ def run(port: int, account: str) -> bool:
     # (sc_gerBook_rank @0x13ce554 reads the self row into the manager's own-rank
     # object and each list entry into PM_GerHandBookGerRank; setInfo1 @0x1b3b268
     # renders the zone as "[%d区]" and the score as a plain number). The score is
-    # the number of (ger_id, rank 0) xml/ger_handbook rows the role owns, so the
-    # 5-star starter 5020 is worth exactly one. getIsNextRankPageSuccess is the
+    # the number of (ger_id, rank 0) xml/ger_handbook rows the role owns: the
+    # starter 5020 and the monthly 37350 are worth two. getIsNextRankPageSuccess is the
     # client's only "more pages" signal: it survives an empty page 1 and is
     # cleared by an empty page >= 2, which is what the panel turns into
     # 没有更多排名.
@@ -9549,7 +9631,8 @@ def run(port: int, account: str) -> bool:
         done and page == 1
         and [row["rank"] for row in rank_rows] == list(range(1, len(rank_rows) + 1))
         and len(rank_rows) <= GER_BOOK_RANK_PAGE_SIZE
-        and self_row["score"] == 1 and self_row["ger"] == starter
+        and self_row["score"] == sum(len(rows) for rows in want_book_rows.values())
+        and self_row["ger"] == starter
         and self_row["zone"] == GER_BOOK_RANK_ZONE and self_row["form"] == 0
         and self_row["rank"] >= 1
         and ((self_in_page and self_in_list is not None
@@ -9616,7 +9699,9 @@ def run(port: int, account: str) -> bool:
     page, self_limit, limit_rows, done = read_limit_rank(
         Reader(client.call(CMD_GER_BOOK_TIME_LIMIT_RANK,
                            struct.pack(">B", 1)).payload))
-    want_icon = (0, starter, 0, 0, 0, 1, 1)
+    want_icons = [(0, starter, 0, 0, 0, 1, 1)]
+    if month_ger:
+        want_icons.append((0, month_ger, 0, 0, 0, 1, 1))
     self_in_list = next((row for row in limit_rows
                          if row["name"] == self_limit["name"]), None)
     self_in_page = 1 <= self_limit["rank"] <= len(limit_rows)
@@ -9625,9 +9710,9 @@ def run(port: int, account: str) -> bool:
         done and page == 1
         and [row["rank"] for row in limit_rows] == list(range(1, len(limit_rows) + 1))
         and len(limit_rows) <= GER_BOOK_RANK_PAGE_SIZE
-        and self_limit["owned"] == 1 and self_limit["total"] == view_total
+        and self_limit["owned"] == len(want_icons) and self_limit["total"] == view_total
         and self_limit["zone"] == GER_BOOK_RANK_ZONE
-        and self_limit["icons"] == [want_icon]
+        and self_limit["icons"] == want_icons
         and all(row["owned"] == len(row["icons"]) for row in limit_rows)
         and all(row["total"] == view_total for row in limit_rows)
         and ((self_in_page and self_in_list is not None
@@ -9700,8 +9785,9 @@ def run(port: int, account: str) -> bool:
     # PM_LayerGerHandBookFlash::setInfo @0x169fe50 renders type 1 with
     # createWithFormat("%s%.1f%%", value * 0.01, des), so a level L department
     # prints L%. A level of 0 is the client's 未激活 branch and nextValue 0 is its
-    # 满级 branch. The progress is how many spirits of that 系别 (general
-    # .enchantType) the role has collected, i.e. the same rows the tabs count.
+    # 满级 branch. The progress is how many spirits of that 系别 (general +
+    # supergeneral .enchantType) the role has collected, i.e. the same rows the
+    # tabs count.
     def read_flash(rr):
         rows = []
         for _ in range(rr.u16()):
@@ -9711,10 +9797,11 @@ def run(port: int, account: str) -> bool:
         return rows, rr.pos == len(rr.data)
 
     flash, done_flash = read_flash(Reader(client.call(CMD_GER_BOOK_ABILITY).payload))
-    # The starter is 妙蛙种子, whose general.enchantType is 3 (草系); its level 1
-    # threshold in xml/ger_handbook_flash is 2, so one spirit is progress 1/2 at
-    # level 0.
-    starter_dept = next((row for row in flash if row["progress"] == 1), None)
+    # The starter is 妙蛙种子 (enchantType 3, 草系) and the monthly 37350 is
+    # 超能系 (enchantType 7); both ladders have threshold 2 at level 1, so one
+    # spirit each is progress 1/2 at level 0.
+    starter_dept = next((row for row in flash if row["dept"] == 3), None)
+    month_dept = next((row for row in flash if row["dept"] == 7), None)
     failures += not step(
         "cs_gerBook_ability answers one row per 系别 with the role's progress",
         done_flash
@@ -9723,8 +9810,11 @@ def run(port: int, account: str) -> bool:
         and all(row["value"] == row["level"] * 100 for row in flash)
         and all(row["nextValue"] in (0, (row["level"] + 1) * 100) for row in flash)
         and sum(row["progress"] for row in flash) == self_row["score"]
-        and starter_dept is not None and starter_dept["dept"] == 3
-        and starter_dept["level"] == 0,
+        and starter_dept is not None and starter_dept["progress"] == 1
+        and starter_dept["level"] == 0
+        and month_dept is not None
+        and month_dept["progress"] == (1 if month_ger else 0)
+        and month_dept["level"] == 0,
         f"rows={flash}")
 
     # 27i. Unlock pushes: a mail-delivered spirit lands in role->gers and pushes
@@ -9733,7 +9823,8 @@ def run(port: int, account: str) -> bool:
     # with its red dot, and 0x5AB5 sc_gerBook_ability_lv_up (one 10-byte
     # ability row) when the new spirit lifts a 系别 to the next flash level.
     # 2010 is a 2星 grass spirit (enchantType 3); the starter 5020 is also
-    # grass, so adding it moves 草系 progress 1 -> 2 and level 0 -> 1.
+    # grass, so adding it moves 草系 progress 1 -> 2 and level 0 -> 1. The monthly
+    # 37350 is still unread in tab 0x48, so every global red list also carries it.
     client.pushes.clear()
     initial_tab2 = Reader(client.call(CMD_GER_BOOK_INFO,
                                       struct.pack(">BB", 2, 1)).payload)
@@ -9775,22 +9866,23 @@ def run(port: int, account: str) -> bool:
                    for _ in range(after_tab2.u16())]
     after_tab2.u8()
     after_red2 = [after_tab2.u8() for _ in range(after_tab2.u16())]
+    unread_tabs = ([month_tab] if month_tab is not None else [])
     failures += not step(
         "a new spirit pushes 0x5AAC unlock, refreshes 0x5AA3, and pushes 0x5AB5 lv-up",
         unlock_draw_status == 1
-        and initial_rows2 == [] and initial_red2 == []
+        and initial_rows2 == [] and initial_red2 == unread_tabs
         and [p.cmd for p in unlock_frames] == [0x5AAC, 0x5AA3, 0x5AB5]
         and unlock_done
         and unlock_rows == [(2010, 0, 0, GER_BOOK_SOURCE_CREATED, 1)]
         and info_push_done and info_push_echo == 2 and info_push_first == 0
         and info_push_rows == [(2010, 0, 0, GER_BOOK_SOURCE_CREATED, 1)]
-        and info_push_red == [2]
+        and info_push_red == [2] + unread_tabs
         and lvup_done and lvup_dept == 3 and lvup_unused == 0
         and lvup_type == 1 and lvup_value == 100 and lvup_level == 1
         and lvup_next_type == 1 and lvup_next_value == 200
         and lvup_progress == 2
         and after_rows2 == [(2010, 0, 0, GER_BOOK_SOURCE_CREATED, 1)]
-        and after_red2 == [2],
+        and after_red2 == [2] + unread_tabs,
         f"frames={[hex(p.cmd) for p in unlock_frames]} unlock={unlock_rows} "
         f"info={info_push_echo}/{info_push_rows}/{info_push_red}/{info_push_done} "
         f"lvup={(lvup_dept, lvup_unused, lvup_type, lvup_value, lvup_level, lvup_next_type, lvup_next_value, lvup_progress)}/{lvup_done} "
@@ -14385,7 +14477,7 @@ def run(port: int, account: str) -> bool:
     # real brood seats, which are empty on a fresh role with no 饲育 career.
     snap_b3 = role_snapshot(client)
     gather = {kind: gather_get_list(client, kind) for kind in (1, 2, 3, 4, 5)}
-    meta_b3 = box_general_meta()
+    meta_b3 = {**box_general_meta(), **supergeneral_meta()}
     g1 = gather[1]
     g1_decoded = [(row // 10000000, row - (row // 10000000) * 10000000) for row in g1["rows"]]
     bag_b3 = dict(bag_items(client))

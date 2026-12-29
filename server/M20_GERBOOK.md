@@ -396,7 +396,7 @@ row = { u8 dept, u8 +0x18, u8 type, u16 value,
 
 ### 3.8 闪光能力（0x5AB4）
 
-- **系别 = `general.enchantType`**（1..8，0 是非精灵如训练师）：它就是表
+- **系别 = `general` / `supergeneral` 的 `enchantType`**（1..8，0 是非精灵如训练师）：它就是表
   `xml/ger_handbook_flash` 的 `department_id`，水/炎/草/电/飞行/格斗/超能/岩石。
   拿几个可认的精灵验过：蚊香蝌蚪 1 / 小火龙 2 / 妙蛙种子 3 / 皮卡丘 4 / 波波 5 /
   腕力 8 / 迷唇娃 7。
@@ -420,7 +420,7 @@ row = { u8 dept, u8 +0x18, u8 type, u16 value,
 | `cs_gerBook_rank` 0x5AA4 `{u8 page}` | 0x5AA6 | `sc_gerBook_rank @0x13ce554`：页号 + 自己的一行 + `u16 n` 排行榜行 | **已落地**（切片 2）：排行值 = `(ger_id, rank 0)` 图册行数，名单 = `roles_`，页大小 10 |
 | `cs_gerBook_ger` 0x5AAD `{u32 gerId, u16 rank}` | 0x5AAE | `skip8/skip32/skip16` + `u16 n` + `n × u8` 红点 | **已落地**（切片 5）：写 `handbook_read`，该行 `0x5AA3` red 变 0，回剩余红点 tab 列表 |
 | `cs_gerBook_rankReward` 0x5AAF | 0x5AB1 | `u16 n` + `n × {u16 from, u16 to, p_reward_info2}` | **已落地**（切片 3）：本服自己的段位奖励表，只展示不可领 |
-| `cs_gerBook_ability` 0x5AB2 | 0x5AB4 | `u16 n` + `n × {u8 dept, u8, u8 type, u16 value, u8 level, u8 nextType, u16 nextValue, u8 progress}` | **已落地**（切片 4）：系别 = `general.enchantType`，等级 = 表门槛，每级 1% |
+| `cs_gerBook_ability` 0x5AB2 | 0x5AB4 | `u16 n` + `n × {u8 dept, u8, u8 type, u16 value, u8 level, u8 nextType, u16 nextValue, u8 progress}` | **已落地**（切片 4）：系别 = `general`/`supergeneral` 的 `enchantType`，等级 = 表门槛，每级 1% |
 | `cs_gerBook_timeLimitInfo` 0x5AB6 | 0x5AB7 | `u32 start, u32 end, string des` | **已落地**（切片 3）：每周一 00:00 起的一周，`isOpenLimitRank()` 因此为真 |
 | `cs_gerBook_timeLimitRank` 0x5AB8 `{u8}` | 0x5ABB | `u8 page` + 自己的一行 + `u16 n` 行，**每行多一对 u16 和一个精灵数组** | **已落地**（切片 3） |
 | `cs_gerBook_limitRankReward` 0x5ABC | 0x5ABD | 同 0x5AB1 | **已落地**（切片 3） |
@@ -494,12 +494,20 @@ M17_POKEDEX.md §2.5）。两者互不写对方的表。
 
 `tools/vertical_slice.py`：
 
-- **27**：八个 tab 的 0x5AA3。新角色只有 5 星初始精灵 5020（表行 277、label 5），
-  所以只有 `type=5` 那一帧有 1 行 `(5020, 0, 0, 30, 0)`，其余七帧
-  `n=0`、`firstEntry=0`、红点列表空；八帧都要恰好读满（`pos == len`）。
+> 2026-12 月奖接入后，新角色在执行宝典断言前已先领到 37350（表行 793、label 8 =
+> tab 0x48），所以下面 27 / 27a / 27b / 27d / 27f / 27h / 27i 都按两只精灵
+> （5020 + 37350）核对；旧文档里「只有 5020」是月奖精灵接入前的状态。
+
+- **27**：八个 tab 的 0x5AA3。角色拥有 5020（表行 277、label 5）与月奖 37350
+  （表行 793、label 8），所以 `type=5` 帧有 1 行 `(5020, 0, 0, 30, 1)`、`type=0x48`
+  帧有 1 行 `(37350, 0, 0, 30, 1)`，其余六帧 `n=0`、`firstEntry=0`；每帧红点
+  列表都是 `[5, 0x48]`，八帧都要恰好读满（`pos == len`）。
+- **27a**：`0x5AAD` 打开 5020；回 `status 0 / gerId 5020 / rank 0`，该页行 `red=0`，
+  红点列表只剩 `[0x48]`（37350 仍未读）。
 - **27b**：0x5AA9 的 83 行与 `xml/ger_handbook_task` 逐行对齐（id、target），
   每行的 `p_reward_info2` 必须是 `[sum_max*5000, 0, 0, sum_max*10, 0]` 且
-  道具/精灵列表为空；`task_type == 4`（5 星）的 finish 全是 1，其余全是 0。
+  道具/精灵列表为空；type 0（全部形态）finish=2，type 4（5 星）finish=1，
+  type 6（7 星）finish=1，其余全是 0。
 - **27c**：0x5AAA 拒绝未完成（1901 = 50 只、1101 = 18 只）与不存在的 id，
   且钱包和背包一个字节都不变。
 
@@ -514,8 +522,8 @@ M17_POKEDEX.md §2.5）。两者互不写对方的表。
 跨服排行（切片 2）的断言是 **27d**：
 
 - page 1 回 `page == 1`、行的 `rank` 是 1..n 连续、`n <= 10`；
-- 自己那一行的 `rank >= 1`、`score == 1`（只拥有 5 星初始精灵 5020 的 rank 0 行）、
-  `zone == 1`、`form == 0`、展示精灵 `gerId == 5020`；
+- 自己那一行的 `rank >= 1`、`score == 2`（5020 与月奖 37350 的 rank 0 行各算
+  一条）、`zone == 1`、`form == 0`、展示精灵 `gerId == 5020`；
 - 自己的排名落在本页内时，列表里那条必须与它同名同分同 rank；落到页外时
   （同进程登录过的账号多于 10 个）列表里不应出现它；
 - page 2：page 1 未满 10 行则必须 `count == 0`（= 翻页停止信号）；page 1 满 10 行时
@@ -529,29 +537,31 @@ M17_POKEDEX.md §2.5）。两者互不写对方的表。
 - **27e**：`0x5AB6` 回的 `start < now < end`、`end - start == 7*86400 - 1`、
   `des` 非空且恰好读满 —— 因为 `isOpenLimitRank()` 是「窗口包含当前时间」，
   这一条就是「两个限时页签到底活没活」的唯一协议级判据；
-- **27f**：`0x5AB8` page 1 的排名连续、`n <= 10`、自己那行 `owned == 1` /
+- **27f**：`0x5AB8` page 1 的排名连续、`n <= 10`、自己那行 `owned == 2` /
   `total == xml/ger_handbook 行数（797）` /
-  `icons == [(nameType 0, gerId 5020, form 0, time 0, 0, 1, 1)]`，每行
+  `icons == [(0, 5020, 0, 0, 0, 1, 1), (0, 37350, 0, 0, 0, 1, 1)]`，每行
   `owned == len(icons)`；page 2 与 27d 同构（空页或 `rank 11..` 续页）；
 - **27g**：`0x5AAF` 与 `0x5ABC` 各回 4 个段位，`from <= to`、区间递增且从 1 开始、
   每段至少一个非零奖励，且两张表的内容不同。
 
 切片 4 的断言是 **27h**（`0x5AB4`）：8 行且 `dept` 正好是 1..8，每行
 `type == nextType == 1`、`value == level*100`、`nextValue ∈ {0, (level+1)*100}`，
-`Σ progress == 27d 自己那行的 score`（同一集合），且**起始精灵妙蛙种子**（`enchantType 3`，
-水系/草系一级门槛 2）让草系那行是 `level 0 / progress 1`、其余系别 `progress 0`。
-等级 >0 的分支在协议级断不到（新账号只有一只精灵），由真机验（§5.6）。
+`Σ progress == 27d 自己那行的 score`（同一集合）；**起始精灵妙蛙种子**（`enchantType 3`，
+草系一级门槛 2）让 `dept 3` 是 `level 0 / progress 1`，月奖 **37350**（`enchantType 7`，
+超能系一级门槛 2）让 `dept 7` 也是 `level 0 / progress 1`，其余系别 `progress 0`。
+等级 >0 的分支在协议级仍断不到（27h 时每系最多一只精灵），由真机验（§5.6）。
 
 基线：`vertical_slice` **182 条 ×2**（同一 db 两个账号）、`persistence_check` **147 条**
 （四张新帧都不落库）。
 
 切片 5 的断言是 **27a**（已并入 27）与 **27i**：
 
-- **27**：新角色的 0x5AA3 行 `red=1`、tab 列表 `[label]`；**27a**：`0x5AAD` 回
-  `status 0 / gerId 5020 / rank 0 / red=[]`，再发 `0x5AA3` 该行 `red=0`、tab 列表空；
+- **27**：新角色的 0x5AA3 行 `red=1`、全局红点列表 `[5, 0x48]`（月奖 37350 未读）；
+  **27a**：`0x5AAD` 回 `status 0 / gerId 5020 / rank 0`，该页行 `red=0`，全局红点
+  列表剩 `[0x48]`；
 - **27i**：用邮件发 2010（2星草系）并在同会话领取 → 依次收到
   `[0x5AAC, 0x5AA3, 0x5AB5]`：`0x5AAC` 一行 `(2010,0,0,30,1)`；`0x5AA3` 为当前 tab2
-  刷新（一行 `red=1`、红点 tab `[2]`）；`0x5AB5` 10 字节 `dept=3 level=1
+  刷新（一行 `red=1`、全局红点 tab `[2, 0x48]`）；`0x5AB5` 10 字节 `dept=3 level=1
   value=100 next=200 progress=2`（起始 5020 也是草系）。
 - `persistence_check` 新增 phase：0x5AAD 标记读取 → DB `handbook_read` 有行 +
   该行 `red=0`，SIGKILL 重启后仍 `red=0`。
@@ -665,7 +675,7 @@ redList=0 firstEntry=0 homeTip=0
 ```
 
 这八个 `等级/拥有数` 与直接查库算出来的完全一致（角色 1 的 22 只精灵按
-`general.enchantType` 分组就是 4/2/6/1/1/2/3/3）。页面默认停在**飞行系**（`init` 写死
+`general`/`supergeneral` 的 `enchantType` 分组就是 4/2/6/1/1/2/3/3）。页面默认停在**飞行系**（`init` 写死
 `selectType = 5`）：
 
 | 徽章 | 屏幕 |

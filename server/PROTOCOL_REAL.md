@@ -702,7 +702,8 @@ cs_dSign_mark_mon 0x4210         @0x1240344（面板 onFeedClick @0x12448bc）
 
 `<rewardmouth mouth="1" itemid="4935" itemid1="4907" itemid2="4907" gertypeid="37350"/>`
 只有 12 行（每月一行），**没有数量、没有档位**；`gertypeid` 是 `supergeneral`
-的 id（37350 在 `xml/supergeneral` 里，`xml/general` 没有），服务端暂时发不了。
+的 id（37350 在 `xml/supergeneral` 里，`xml/general` 没有），服务端由
+`FindAnyGer` 解析并在 0x420F 以 type 7 发一只精灵（`ger` 表落库）。
 
 ### 面板 CCB 成员表（`gui_reward_daily_new.ccbi`）
 
