@@ -11,7 +11,7 @@
 > 五对均相邻 +1，`frame.hpp` / `protocol.yaml` / `--self-test` 无需改动。
 > 断言基线：`vertical_slice` **403 ×2**（原 399 + 5 条 M38，同库重启服务后
 > 两账号各跑一遍全绿）、`persistence_check` **252**（原 250 + phase 68 两条）、
-> `stub_report --no-log` **246 implemented / 1010 stubs**（原 241 / 1015）；
+> `stub_report --no-log` **240 implemented / 1016 stubs**（原 235 / 1021）；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -143,7 +143,7 @@ STUB。
 - `tools/persistence_check.py`：**252 PASS**，phase 68 两条；`SCHEMA_VERSION=51`
   不变。
 - `python3 tools/stub_report.py --no-log`：
-  **246 implemented / 1010 stubs**（本轮 +5 implemented / −5 stubs）。
+  **240 implemented / 1016 stubs**（本轮 +5 implemented / −5 stubs）。
 
 ---
 
@@ -180,4 +180,4 @@ STUB。
   公会仓库、公会战/科技等，按 `stub_report` 后续分片推进；
 - 原 UI 只直接点击验收了公告与口号写帧；踢人/职位/弹劾按钮的 UI 交互未逐项
   点验，待 B7 或后续切片补；
-- B8 剩余 1010 条协议桩只登记，不批量实现。
+- B8 剩余 1016 条协议桩只登记，不批量实现。

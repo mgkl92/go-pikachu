@@ -130,7 +130,7 @@
 - `python3 tools/persistence_check.py --port 12393 --db /tmp/pkq_m53_persist.db`：
   **324 PASS / 0 FAIL**（phase 88 现 5 条：v60→v61 迁移；fresh+attack 落库；
   SIGKILL 后状态/任务/拒再打；claim+buy 落库；第二次 SIGKILL 后全部保持）。
-- `python3 tools/stub_report.py --no-log`：**303 implemented / 953 stubs**
+- `python3 tools/stub_report.py --no-log`：**297 implemented / 959 stubs**
   （新增实现 `0x3D59 / 0x3D5D / 0x3D5F`）。
 - `git diff --check` 通过。
 

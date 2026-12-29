@@ -7,7 +7,7 @@
 > `--self-test` 无需改动）。
 > 断言基线：`vertical_slice` **410 ×2**（原 409 + 1 条 M42，同库重启服务后
 > 两账号各跑一遍全绿）、`persistence_check` **260**（原 259 + phase 72 一条）、
-> `stub_report --no-log` **256 implemented / 1000 stubs**（原 255 / 1001）；
+> `stub_report --no-log` **250 implemented / 1006 stubs**（原 249 / 1007）；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -23,7 +23,7 @@
   `cs_friend_explore 0x2DC8` 仍是 STUB；
 - 不建模“可添加候选池”：本服好友模型是「其它每个持久化 role 都已经是好友」
   （见 `vertical_slice` 好友送体力切片与 `M7_PERSISTENCE.md` 好友表模型），所以推荐列表诚实为空；
-- 不批量实施 B8 剩余 1000 条协议桩。
+- 不批量实施 B8 剩余 1006 条协议桩。
 
 ---
 
@@ -84,7 +84,7 @@
 - `tools/persistence_check.py`：**260 PASS**（phase 72 一条，SIGKILL 前后帧与角色
   快照一致）；`SCHEMA_VERSION=52` 不变。
 - `python3 tools/stub_report.py --no-log`：
-  **256 implemented / 1000 stubs**（本轮 +1 implemented / −1 stubs）。
+  **250 implemented / 1006 stubs**（本轮 +1 implemented / −1 stubs）。
 
 ---
 
@@ -111,4 +111,4 @@
 - 好友申请/删除/搜索（`0x2DBC` / `0x2DD2` / `0x2DC8`）仍为 STUB；
 - 若以后建模“可添加候选池”，需把该帧改为非空 `parseExploreFriend` 行并补
   UI 验收；当前服务端好友模型下为空列表。
-- B8 剩余 1000 条协议桩只登记不批量实施。
+- B8 剩余 1006 条协议桩只登记不批量实施。

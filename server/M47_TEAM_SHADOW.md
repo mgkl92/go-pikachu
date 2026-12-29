@@ -1,7 +1,7 @@
 # M47 幻影队伍 / TeamShadow（0x4DBD/0x4DC1/0x4DC3/0x4DC5）
 
 > 状态：**协议 + 持久化 + 切片断言已落地**（schema **v58**）。
-> 四个 STUB 替换为 `World::OnMirage*`；`stub_report --no-log` 289 implemented / 967 stubs。
+> 四个 STUB 替换为 `World::OnMirage*`；`stub_report --no-log` 283 implemented / 973 stubs。
 > 验证：`vertical_slice.py` 436 → **437 PASS**，`persistence_check.py` 298 → **302 PASS**。
 
 ## 1. 反编译依据

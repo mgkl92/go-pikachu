@@ -9,7 +9,7 @@
 > 列入 B7 待补。
 > 断言基线：`vertical_slice` **395 ×2**（原 393 + 2，且同一 DB 重启服务后两账号各跑一遍
 > 全绿）、`persistence_check` **248**（原 245 + phase 65 三条）、`stub_report --no-log`
-> **235 implemented / 1021 stubs**（原 231 / 1025）；build / `--self-test` / ctest 1/1 全绿；
+> **229 implemented / 1027 stubs**（原 225 / 1031）；build / `--self-test` / ctest 1/1 全绿；
 > schema **v51**。
 
 ---
@@ -116,7 +116,7 @@
   后离线读取、详情区块、空目标），完整运行 **248 PASS**。
 - 同库验证：`vertical_slice` 对同一 DB 先跑 `vs1`，重启服务后再跑 `vs2`，
   **395 PASS ×2 / 0 FAIL**（原 `HANDOFF.md` 同库要求恢复；另两个 fresh DB 单跑也全绿）。
-- `python3 tools/stub_report.py --no-log`：implemented 235 / stubs 1021（本轮 +4）。
+- `python3 tools/stub_report.py --no-log`：implemented 229 / stubs 1027（本轮 +4）。
 
 ---
 
@@ -140,4 +140,4 @@
   点返回不 SIGSEGV，并保留截图/日志。
 - `0x28CA` 的训练师装备、阵型、伙伴、晶体、在线属性区块目前维持零行；若后续实现
   对应系统，再扩展 `WriteRoleCompareDetail` 并补断言。
-- B8 剩余协议桩（1021 stubs）只登记、继续按 `stub_report` 高调用者选择下一片，不批量实现。
+- B8 剩余协议桩（1027 stubs）只登记、继续按 `stub_report` 高调用者选择下一片，不批量实现。

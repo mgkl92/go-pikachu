@@ -7,7 +7,7 @@
 > `--self-test` 无需改动）。
 > 断言基线：`vertical_slice` **411 ×2**（原 410 + 1 条 M43，同库重启服务后
 > 两账号各跑一遍全绿）、`persistence_check` **261**（原 260 + phase 73 一条）、
-> `stub_report --no-log` **257 implemented / 999 stubs**（原 256 / 1000）；
+> `stub_report --no-log` **251 implemented / 1005 stubs**（原 250 / 1006）；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -30,7 +30,7 @@
 **不包含**：
 - `cs_friend_add 0x2DBC`、`cs_friend_delete 0x2DD2` 仍是 STUB；
 - 不建模好友申请/同意/可添加候选池；
-- 不批量实施 B8 剩余 999 条协议桩。
+- 不批量实施 B8 剩余 1005 条协议桩。
 
 ---
 
@@ -100,7 +100,7 @@
 - `tools/persistence_check.py`：**261 PASS**（phase 73 一条，SIGKILL 前后
   命中行与 miss 行一致、搜索账号快照不变）；`SCHEMA_VERSION=52` 不变。
 - `python3 tools/stub_report.py --no-log`：
-  **257 implemented / 999 stubs**（本轮 +1 implemented / −1 stubs）。
+  **251 implemented / 1005 stubs**（本轮 +1 implemented / −1 stubs）。
 
 ---
 
@@ -130,4 +130,4 @@
   按钮未继续点击；
 - `canAdd` 当前固定 0（本服其它 role 都已是好友）；若以后引入好友申请/候选池，
   需把搜索命中行改成按关系计算 `canAdd` 并补对应 UI/持久化断言；
-- B8 剩余 999 条协议桩只登记不批量实施。
+- B8 剩余 1005 条协议桩只登记不批量实施。

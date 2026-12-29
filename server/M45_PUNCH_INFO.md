@@ -7,7 +7,7 @@
 > `--self-test` 无需改动）。
 > 断言基线：`vertical_slice` **413 ×2**（原 412 + 1 条 M45，同库重启服务后
 > 两账号各跑一遍全绿）、`persistence_check` **263**（原 262 + phase 75 一条）、
-> `stub_report --no-log` **259 implemented / 997 stubs**（原 258 / 998）；
+> `stub_report --no-log` **253 implemented / 1003 stubs**（原 252 / 1004）；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -35,7 +35,7 @@
 - `cs_punch_punch 0x5D03`、`cs_punch_rank 0x5CFB`、
   `cs_punch_rankReward 0x5CFE`、`cs_punch_buyCount 0x5D01` 等写/榜单命令仍是 STUB；
 - 不建模拳动活动开启时间、伤害榜、怪物图标配置或剩余次数；
-- 不批量实施 B8 剩余 997 条协议桩。
+- 不批量实施 B8 剩余 1003 条协议桩。
 
 ---
 
@@ -106,7 +106,7 @@
 - `tools/persistence_check.py`：**263 PASS**（phase 75 一条，SIGKILL 前后回包
   与角色快照一致）；`SCHEMA_VERSION=52` 不变。
 - `python3 tools/stub_report.py --no-log`：
-  **259 implemented / 997 stubs**（本轮 +1 implemented / −1 stubs）。
+  **253 implemented / 1003 stubs**（本轮 +1 implemented / −1 stubs）。
 
 ---
 
@@ -131,4 +131,4 @@
   活动开启、排行奖励、购买次数与出拳结算均未建模；
 - 若以后建模拳动活动，需要持久化活动周期/次数/排行并实现上述命令及对应推送，
   同时补原 UI 入口断言；
-- B8 剩余 997 条协议桩只登记、不批量实施。
+- B8 剩余 1003 条协议桩只登记、不批量实施。

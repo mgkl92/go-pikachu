@@ -9,7 +9,7 @@
 > 三对均相邻 +1，`frame.hpp` / `protocol.yaml` / `--self-test` 无需改动。
 > 断言基线：`vertical_slice` **399 ×2**（原 396 + 3 条 M37，同库重启服务后
 > 两账号各跑一遍全绿）、`persistence_check` **250**（原 249 + phase 67 一条）、
-> `stub_report --no-log` **241 implemented / 1015 stubs**（原 238 / 1018）；
+> `stub_report --no-log` **235 implemented / 1021 stubs**（原 232 / 1024）；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -135,7 +135,7 @@ SQL 给足金币后建会 / 入会，验证会长权限 `[1..7]`、请求列表 
 - `tools/persistence_check.py`：**250 PASS**，phase 67 一条；
   `SCHEMA_VERSION=51` 不变。
 - `python3 tools/stub_report.py --no-log`：
-  **241 implemented / 1015 stubs**（本轮 +3 implemented / −3 stubs）。
+  **235 implemented / 1021 stubs**（本轮 +3 implemented / −3 stubs）。
 
 ---
 
@@ -169,4 +169,4 @@ SQL 给足金币后建会 / 入会，验证会长权限 `[1..7]`、请求列表 
 - 当前服务端没有副会（title 2）创建路径，副会权限分支仅协议预留；
 - 原 UI 只验证了会长账号打开成员面板与两行渲染；成员账号视角的弹劾按钮显示
   与点击提交（写命令）未在本轮验收；
-- B8 剩余 1015 条协议桩只登记，不批量实现。
+- B8 剩余 1021 条协议桩只登记，不批量实现。

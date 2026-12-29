@@ -5,7 +5,7 @@
 > 后续：`601` 已由 M53 落地，`900`/`902` 已由 M16 切片 9 落地（`role_daily` key 28/29/30）；
 > 仍为桩的日常条件见 `M16_TASK.md` §4。
 > 断言基线：`vertical_slice` **448**（原 445 + 3 条）、`persistence_check` **319**
-> （原 317 + phase 87 两条）、`stub_report --no-log` 仍 **298 implemented / 958 stubs**；
+> （原 317 + phase 87 两条）、`stub_report --no-log` 仍 **292 implemented / 964 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---

@@ -7,7 +7,7 @@
 > `--self-test` 无需改动）。
 > 断言基线：`vertical_slice` **408 ×2**（原 407 + 1 条 M40，同库重启服务后
 > 两账号各跑一遍全绿）、`persistence_check` **255**（原 254 + phase 70 一条）、
-> `stub_report --no-log` **253 implemented / 1003 stubs**（原 252 / 1004）；
+> `stub_report --no-log` **247 implemented / 1009 stubs**（原 246 / 1010）；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -101,7 +101,7 @@
 - `tools/persistence_check.py`：**255 PASS**（phase 70 一条，SIGKILL 前后帧与角色
   快照一致）；`SCHEMA_VERSION=51` 不变。
 - `python3 tools/stub_report.py --no-log`：
-  **253 implemented / 1003 stubs**（本轮 +1 implemented / −1 stubs）。
+  **247 implemented / 1009 stubs**（本轮 +1 implemented / −1 stubs）。
 
 ---
 
@@ -131,4 +131,4 @@
   `cs_plunder_multi_compose 0x2AC7`；当前 info 固定空状态，真实符石/次数/保护/
   战斗奖励需要后续建模与 schema 变更；
 - `PM_NodeEntranceIndexUnit::checkWarning` 列表滚动崩溃待后续真机排查（可能与
-  其他未实现模块数据有关），B8 剩余 1003 条协议桩只登记不批量实施。
+  其他未实现模块数据有关），B8 剩余 1009 条协议桩只登记不批量实施。

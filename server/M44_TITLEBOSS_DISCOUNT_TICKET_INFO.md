@@ -7,7 +7,7 @@
 > `--self-test` 无需改动）。
 > 断言基线：`vertical_slice` **412 ×2**（原 411 + 1 条 M44，同库重启服务后
 > 两账号各跑一遍全绿）、`persistence_check` **262**（原 261 + phase 74 一条）、
-> `stub_report --no-log` **258 implemented / 998 stubs**（原 257 / 999）；
+> `stub_report --no-log` **252 implemented / 1004 stubs**（原 251 / 1005）；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -31,7 +31,7 @@
 - `cs_titleboss_discount_ticket_active 0x4897`、`cancel 0x4899`、
   `read 0x489B` 等折扣券写命令仍是 STUB；
 - 不生成/发放折扣券实例，不建模代金券钱包；
-- 不批量实施 B8 剩余 998 条协议桩。
+- 不批量实施 B8 剩余 1004 条协议桩。
 
 ---
 
@@ -102,7 +102,7 @@
 - `tools/persistence_check.py`：**262 PASS**（phase 74 一条，SIGKILL 前后回包
   与角色快照一致）；`SCHEMA_VERSION=52` 不变。
 - `python3 tools/stub_report.py --no-log`：
-  **258 implemented / 998 stubs**（本轮 +1 implemented / −1 stubs）。
+  **252 implemented / 1004 stubs**（本轮 +1 implemented / −1 stubs）。
 
 ---
 
@@ -129,4 +129,4 @@
   当前不发放任何折扣券，充值面板的优惠券区恒为 0；
 - 若以后建模折扣券，需要新增持久化表/发放路径，并把本帧的两组列表按角色实例
   填回，同时补 `active/cancel/read` 写帧与原 UI 断言；
-- B8 剩余 998 条协议桩只登记、不批量实施。
+- B8 剩余 1004 条协议桩只登记、不批量实施。

@@ -95,7 +95,7 @@ n × { u8 kind=2, u16 typeID, u32 count }
 - `persistence_check.py`：phase 86 两条（共 **317 PASS**）——直接种库后出售道具/精灵，
   检查回包、推送、金币与 SQLite `role/item/ger` 行；SIGKILL 重启后金币、背包与精灵
   列表完整保留。
-- `stub_report.py --no-log`：`298 implemented / 958 stubs`
+- `stub_report.py --no-log`：`292 implemented / 964 stubs`
   （`0x296F`、`0x28AE` 从桩转为真实 handler）。
 - 原 UI 真机面板验收未在本切片执行；协议与持久化证据如上，UI 侧仅按反编译线格式对齐。
 

@@ -12,7 +12,7 @@
 > 六对均相邻 +1，`frame.hpp` / `protocol.yaml` / `--self-test` 无需改动。
 > 断言基线：`vertical_slice` **407 ×2**（原 403 + 4 条 M39，同库重启服务后
 > 两账号各跑一遍全绿）、`persistence_check` **254**（原 252 + phase 69 两条）、
-> `stub_report --no-log` **252 implemented / 1004 stubs**（原 246 / 1010）；
+> `stub_report --no-log` **246 implemented / 1010 stubs**（原 240 / 1016）；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -158,7 +158,7 @@
 - `tools/persistence_check.py`：**254 PASS**，phase 69 两条；
   `SCHEMA_VERSION=51` 不变。
 - `python3 tools/stub_report.py --no-log`：
-  **252 implemented / 1004 stubs**（本轮 +6 implemented / −6 stubs）。
+  **246 implemented / 1010 stubs**（本轮 +6 implemented / −6 stubs）。
 
 ---
 
@@ -186,4 +186,4 @@
 - 申请自动通过语义下没有待审申请持久化队列；`refuse_join` 与 `cancel_join`
   在真实待审场景只做了状态校验与 ack，后续如改审批流需同步补申请表；
 - `cs_family_invite_request` 当前只回成功状态，无邀请邮件/消息模型；
-- B8 剩余 1004 条协议桩只登记，不批量实现。
+- B8 剩余 1010 条协议桩只登记，不批量实现。

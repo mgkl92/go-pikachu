@@ -134,8 +134,8 @@ SIGKILL 重启后仍为 `(4,2000)` 且不重复发奖。
   三条（20059 领取 + DB 行、重复拒绝、SIGKILL 后保持）；总数 **245**，
   `SCHEMA_VERSION=51` 不变。
 - 回归需保持：`vertical_slice` **393 ×2**、`persistence_check` **245**、build /
-  `--self-test` / ctest 1/1；`tools/stub_report.py --no-log` 仍为 231 implemented /
-  1025 stubs（114 不走新命令，复用现有任务命令）。
+  `--self-test` / ctest 1/1；`tools/stub_report.py --no-log` 仍为 225 implemented /
+  1031 stubs（114 不走新命令，复用现有任务命令）。
 
 ---
 

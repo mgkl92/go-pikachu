@@ -11,7 +11,7 @@
 > 因此本轮无法从原 UI 点开王者争霸面板；不能宣称原 UI 闭环。
 > 断言基线：`vertical_slice` **396 ×2**（原 395 + 1 条 M36，同一 DB 重启服务后
 > 两账号各跑一遍全绿）、`persistence_check` **249**（原 248 + phase 66 一条）、
-> `stub_report --no-log` **238 implemented / 1018 stubs**（原 235 / 1021）；
+> `stub_report --no-log` **232 implemented / 1024 stubs**（原 229 / 1027）；
 > build / `--self-test` / ctest 1/1 全绿；schema **v51**。
 
 ---
@@ -102,7 +102,7 @@
   的 ack + 空赛季 + 20 行淘汰赛名单）；完整运行 **249 PASS / ALL CHECKS PASSED**。
 - 同库验证：`vertical_slice` 对 `/tmp/pkq_m36.db` 先跑 `vs1`、SIGTERM 重启服务后
   再跑 `vs2`，**396 PASS ×2 / 0 FAIL**；新库 `persistence_check` **249 PASS**。
-- `python3 tools/stub_report.py --no-log`：implemented **238** / stubs **1018**（+3）。
+- `python3 tools/stub_report.py --no-log`：implemented **232** / stubs **1024**（+3）。
 
 ---
 
@@ -124,4 +124,4 @@
   面板做原 UI 验收并保留截图/日志。
 - 其余 KingRace 命令（报名、取消、战斗、竞猜、决赛、arena_fighter 刷新等）仍是
   高调用者 STUB，按 `stub_report` 后续分片；本轮不批量覆盖。
-- B8 剩余协议桩（1018 stubs）只登记，继续按调用者选择下一片。
+- B8 剩余协议桩（1024 stubs）只登记，继续按调用者选择下一片。
