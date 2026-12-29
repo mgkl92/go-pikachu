@@ -172,8 +172,9 @@ reward_item1, reward_item2}` + `dojang_unlock_chapter()`。
   个计数器）**+ 今日已买 − 今日已用**，`今日已买` = `dojang_daily.bought`、
   `今日可买` = `kDojangBuyPerDay`（3）− 已买。两个计数按 `day`（本地
   `YYYYMMDD`，和 `dungeon_attempt` 同一套）落库（`dojang_daily`，schema v14）；
-  `day` 不是今天时读出来就是 0，所以跨天自动回满，不需要定时任务。买次数（11.4）
-  没做，所以 `bought` 恒为 0、`+` 号还是死的，但列已经在表里。
+  `day` 不是今天时读出来就是 0，所以跨天自动回满，不需要定时任务。买次数
+  （11.4）随后已落地，`bought` 由 `OnDojangBuy` 写入，`+` 号不再恒为 0
+  （见下文 11.4 与 §4）。
 - 章节状态：`3` = 已通关（`dojang_clear` 表，schema v13）；`2` = 可挑战；
   `1` = 未解锁。
 - 门槛：第一座道馆要 `xml/dojangchapter` 的 `unlockchapterid`（1006）**整章通关**

@@ -368,8 +368,8 @@ v1 旧库照样一路升到 `user_version = 5`。
 
 **应答**：`sc_battle_progress` 每行 `dungeonId` = 本章最后一个已通关副本、
 `dungeonCount` = 已通关副本数；perfect = 三星**副本** id；`totalScore` = 本章副本
-星级之和。`cs_battle_info` 按真布局重写（`restTimes` 先发副本表的 `maxtimes`，
-`resetTimes` 恒 0，重置还没做）。
+星级之和。`cs_battle_info` 按真布局重写（`restTimes` 先发副本表的 `maxtimes`；
+切片 3 当时 `resetTimes` 恒 0，切片 6 已实现付费重置并读出当日次数）。
 
 **断言**（`vertical_slice` 同 db 连跑两遍全绿，34 条）：
 
