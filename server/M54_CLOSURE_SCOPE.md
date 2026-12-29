@@ -145,7 +145,14 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 
 > 注：`TK_NodeHuLao` 是客户端历史内部类名，`PM_LLTowerInterface`（type 202「铃铃塔」）仅是受 `getIsHulaoOnLine` 控制的旧限时活动入口，`function_rule` 无对应规则、当前服务端也无活动状态，属于当前《去吧皮卡丘》不可进入的残留，直接忽略。另一组内部类 `TK_LayerHuaRong` / `TK_NodeHuaRong` 对应 type 203 当前玩法「无尽深渊」（`function_rule` 705 与 `huarong_*` 配表），不按旧名「华容道」处理。
 
-- **A3b 进展**：切片 44 已完成异星战场（`xml/functions` type 207「异星战场」，
+- **A3b 进展**：切片 45 已完成华丽大赛旧实现 `PM_PerfectRaceInterface`（`xml/functions`
+  type 208「华丽大赛」旧并行实现，协议前缀 `cs_race_*`，12 条已登记 + 2 条
+  `cmd:null`）取证冻结（当前 `PM_FunctionManager::init` 对 type 0xd0 只实例化
+  `PM_LayerKingRaceInterface`，旧类零构造调用点、入口/刷新/规则回调都只查
+  `PM_LayerKingRaceInterface` 并注册 `0x3482`，旧 UI 层均不可达；旧协议线序、
+  共用 `xml/race`/规则 208/`reward` 208 与状态缺口已记录，12 条保留 generated
+  stub 并移入 §6；无代码/schema 改动，基线 577/543/408-848 不变，见
+  `M18_GROWTH.md` §4.56），叠加此前切片 44 已完成异星战场（`xml/functions` type 207「异星战场」，
   规则 207，内部类 `PM_WorldKingInterface` / `PM_WorldKing*` /
   `PM_LayerWorldKing*`）19 条请求取证冻结（`0x3521 info/0x3524
   first_five/0x3527 kill_num_rank/0x352a kill_continuous_rank/0x352d
@@ -465,7 +472,8 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
   `PM_ZoomMapManager` 等）
-  按入口/结算证据重新排序（下一候选 `PM_PerfectRaceInterface`；
+  按入口/结算证据重新排序（下一候选 `PM_3v3MatchInterface` 余量；
+  `PM_PerfectRaceInterface`（华丽大赛旧实现）已在切片 45 冻结，
   `PM_WorldKingInterface`（异星战场 type 207）已在切片 44 冻结，
   `TK_UnionChapterData`/`TK_UnionWarDataManager` 已在切片 43 冻结，
   暗影竞技场（规则 10001）已在切片 42 冻结，无尽深渊 type 203 已在
@@ -2027,6 +2035,35 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     12 条全为 generated stub（`generated_handlers.cpp:10879-11046`，注册
     `18399-18410`），vertical_slice/persistence_check 零命中；12 条保留 stub
     并移入延期，无代码/schema 改动，基线 577/543/408-848 不变。
+
+- 华丽大赛旧实现 `PM_PerfectRaceInterface`（`cs_race_*` 12 条已登记 +
+  `cs_race_auto_sign/auto_unsign` 2 条 null cmd；切片 45 冻结）：
+  - 当前 `xml/functions:82` / `xml/courtmoudle:7` type 208「华丽大赛」45 级在
+    `PM_FunctionManager::init` 只实例化 `PM_LayerKingRaceInterface`（协议前缀
+    `cs_race2_*`，余量 7 条已在切片 20 冻结、M36 保留 `0x3481/0x3485/0x348b/
+    0x3496` 基础帧）；`PM_PerfectRaceInterface` 没有任何构造调用点，
+    `PM_LayerCourtMain::OnPerfectRaceClick`、`PM_RefreshManager::
+    functionPerfectRace`、`TK_Layerkingrule::regestRaceInfo`、
+    `PM_LayerCourtMain::regestRaceInfo` 都只按 0xd0 查询/转换
+    `PM_LayerKingRaceInterface` 并注册 `0x3482`。
+  - 旧实现 UI 层（`PM_LayerPerfectRaceApply/Main/Rule`、`PM_PerfectRaceEntrance`、
+    `PM_LayerGroup*`、`PM_LayerFinalHistoryRecord`、`PM_LayerFinalRecordLive`、
+    `PM_LayerRaceGuess`、`PM_LayerSelfRaceRecord`）虽仍以
+    `PM_PerfectRaceInterface::typeinfo` 取数据源，但只能由其未实例化接口的
+    `create*` 方法打开；旧协议线序：`0x3464→0x3465`（step/timestamp/
+    PM_RacePos 列表/kingName/u32/u8/autoSign）、`0x3460→0x3461`（u8 index +
+    PM_RaceFighter 列表）、`0x345c→0x345d`（step/group + PM_RaceRecord 列表）、
+    `0x3469→0x346a`（pos + PM_RaceRecordWithPos）、`0x3473→0x3474`
+    （PM_RaceRecord 列表）、`0x3462→0x3463 {u8 status}`、`0x346d→0x346e
+    {u8 isOpen}`、`0x3475→0x3476`（u32,u32,u16 count+count×u32）、
+    `0x3477→0x3478 {u8 status}`、`0x345e→0x345f`，以及 `0x3466 enter`/
+    `0x3467 leave` 和 `cmd:null` 且客户端空体的 `cs_race_auto_sign/
+    auto_unsign`。
+  - 共用 `xml/race` / 规则 208 文案（互相矛盾）与 `reward` function_type=208
+    七档排名奖励/`email_system` 1051-1058/1137/1142-1149；缺赛程/赛区/分组/
+    淘汰榜/竞猜赔率/取消价格/邮件物品数量配置，schema v86 无赛季、报名、对阵、
+    竞猜、战报或领奖状态；12 条已登记旧命令全部保留 generated stub，不写空
+    handler、不接线；与切片 20 合并移入延期。
 
 - 异星战场（`xml/functions` type 207「异星战场」、`courtmoudle:8` 入口、
   规则 207；内部类 `PM_WorldKingInterface` / `PM_WorldKing*` /

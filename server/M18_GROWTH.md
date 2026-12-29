@@ -4278,6 +4278,66 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
 
 ---
 
+## 4.56 华丽大赛旧实现 `PM_PerfectRaceInterface` 取证冻结（M54 A3 切片 45）
+
+- 结论：当前配置 `xml/functions:82` / `xml/courtmoudle:7` type 208「华丽大赛」
+  （45 级）对应的现役入口类是 `PM_LayerKingRaceInterface`（`getFunctionType()=0xd0`，
+  协议前缀 `cs_race2_*`），已在 M54 A3 切片 20 冻结余量 7 条（`M18_GROWTH.md`
+  §4.23），M36 另保留 `0x3481/0x3485/0x348b/0x3496` 四组基础帧。本轮取证对象
+  `PM_PerfectRaceInterface` 是同一玩法更早的一套并行实现（协议前缀 `cs_race_*`），
+  在现役客户端中**从未实例化、不可达**：`PM_FunctionManager::init` 对 type 0xd0
+  只 `operator_new(0xf0)` + `PM_FunctionOperator::insertFunction(..., 0xd0,
+  PM_LayerKingRaceInterface)`，全仓反编译代码没有任何 `PM_PerfectRaceInterface`
+  构造调用点；`PM_LayerCourtMain::OnPerfectRaceClick`、
+  `PM_RefreshManager::functionPerfectRace`、`TK_Layerkingrule::regestRaceInfo`、
+  `PM_LayerCourtMain::regestRaceInfo` 都只按 0xd0 查询/动态转换
+  `PM_LayerKingRaceInterface` 并注册 `0x3482`。旧实现的 `createEntryDialog` /
+  `createFunctionDialog` / `createApplyDialog` / 各分组与战绩/竞猜层
+  （`PM_LayerPerfectRace*`、`PM_PerfectRaceEntrance`、`PM_LayerGroup*`、
+  `PM_LayerFinalHistoryRecord`、`PM_LayerFinalRecordLive`、`PM_LayerRaceGuess`、
+  `PM_LayerSelfRaceRecord`）虽仍按 `PM_PerfectRaceInterface::typeinfo` 取数据源，
+  但只能由这套未实例化接口的 create 方法打开，同样不可达。
+
+- 旧协议面（`protocol.yaml:6465` 起，12 条已登记 + 2 条 `cmd: null`）：
+  - `0x3464 cs_race_info`（空）→ `0x3465 sc_race_info`：`u8 step`（1=报名
+    面板，其它=主面板）、`u32 timestamp`、`u16 count + count×PM_RacePos{u32
+    roleId,String roleName,u8 isMale,u8 title,u32 head,u8 pos}`、`String
+    kingName`、`u32`、`u8`、`u8 autoSign`；旧 `sc_race_info` 同时置 `+0x48`
+    ready 标志。
+  - `0x3460 cs_race_fight_list {u8 index}` → `0x3461`：`u8 index(1..8)` +
+    `u16 count + count×PM_RaceFighter{u32 roleId,String name,u128 fightPower,
+    u16 level,u8 isMale,u8 title,u32 head,u8 vip}`。
+  - `0x345c cs_race_history {u8,u8,u16,u16}` → `0x345d`：
+    `u8 step,u8 group` + `u16 count + count×PM_RaceRecord`（`String
+    atkName,String defName,u16 n+n×u64 replayUID,u32,u32,u128,u128,u8×6,
+    u32,u32,u16 m+m×u8`）；`0x3469 cs_race_pos_history {u8 pos}` → `0x346a`
+    为带 pos 的 `PM_RaceRecordWithPos`；`0x3473 cs_race_self_record`（空）→
+    `0x3474` `u16 count + count×PM_RaceRecord`。
+  - `0x3462 cs_race_sign`（空）→ `0x3463 {u8 status}`（0 成功置 `+0x2a`
+    isSign，其它错误文案）；`0x346d cs_race_is_open`（空）→ `0x346e
+    {u8 isOpen}`。
+  - `0x3475 cs_race_guess_info`（空）→ `0x3476`：`u32,u32,u16 count +
+    count×u32`（`protocol.yaml` 漏尾部列表）；`0x3477 cs_race_guess` 客户端
+    实际按 `{u32 param_2,u32 param_1}` 发送 → `0x3478 {u8 status}`（0..5
+    文案）。
+  - `0x345e cs_race_replay {u64}` → `0x345f`；`0x3466 cs_race_enter` /
+    `0x3467 cs_race_leave` 无真实配对响应；`cs_race_auto_sign` /
+    `cs_race_auto_unsign` 的 `cmd` 为 null 且客户端函数体为空，`sc_race_auto_*`
+    只消费 `u8 status` 改 `+0x3d autoSign`。
+- 配表与状态缺口：现役与旧实现共用 `xml/race` 帮助文案、`function_rule` 208
+  规则（两者互相矛盾，见 §4.23）与 `reward` function_type=208 七档排名/参与
+  奖励及 `email_system` 1051-1058/1137/1142-1149 文案；缺任何机读赛程/赛区/
+  分组/淘汰榜/竞猜赔率/取消价格/邮件物品数量配置，schema v86 无赛季、报名、
+  对阵、竞猜、战报或领奖状态。
+- 冻结结论：旧 `PM_PerfectRaceInterface` 为现役客户端不可达的历史并行实现，
+  12 条已登记 `cs_race_*`（外加 2 条 null cmd）全部保留 generated stub，
+  不写空 handler、不做无意义接线；与切片 20 的 `PM_LayerKingRaceInterface`
+  余量冻结合并登记到 §6。无代码/schema 改动；基线维持 `vertical_slice` 577 /
+  `persistence_check` 543 / `stub_report --no-log` 408 implemented + 848
+  stubs（仍 v86）。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。
