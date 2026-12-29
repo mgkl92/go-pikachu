@@ -145,7 +145,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 
 > 注：`TK_NodeHuLao` 是客户端历史内部类名，`PM_LLTowerInterface`（type 202「铃铃塔」）仅是受 `getIsHulaoOnLine` 控制的旧限时活动入口，`function_rule` 无对应规则、当前服务端也无活动状态，属于当前《去吧皮卡丘》不可进入的残留，直接忽略。另一组内部类 `TK_LayerHuaRong` / `TK_NodeHuaRong` 对应 type 203 当前玩法「无尽深渊」（`function_rule` 705 与 `huarong_*` 配表），不按旧名「华容道」处理。
 
-- **A3b 进展**：切片 49 已完成至尊杯（异星战场决赛，`xml/function_rule:11` functionType 702 / `function_rule:16` 与 `xml/functions:81` type 207「异星战场」，内部类 `PM_LastAlienWarDataManager`，由 `PM_WorldKingInterface+0x70` 持有）7 条请求取证冻结（`0x354f records` / `0x3552 list` / `0x3554 guess` / `0x3556 fight_replay` / `0x3558 info` / `0x355a stake_list` / `0x355c self_info`，应答为对应 +1 的 `0x3550/0x3553/0x3555/0x3557/0x3559/0x355b/0x355d`；`sc_alien_finals_info` 回 `u8 status,u8 round,u32 endTime` 并预取 self_info 与各轮小组列表，`sc_alien_finals_records` 为 `u8 type,u8 group,u16 count+count×p_alien_finals_round_record`（轮次=u8 round,u16 count+record 行：两段 String+u32 与 u8 isAtkWin,u64 replayUID），`sc_alien_finals_list` 复用 `PM_RaceFighter`（u32 roleID,String name,u128 fightPower,u16 level,u8 isMale,u8 title,u32 head,u8 vip），`sc_alien_finals_guess` 仅 1 字节 status 且 0 时续发 self_info，`sc_alien_finals_fight_replay` 直接回 `sc_fight_request` 回放帧，`sc_alien_finals_stake_list` 为 u16 cap3 + count×u32 押注额，`sc_alien_finals_self_info` 为 u32 roleID + u8 rank(<4) + u8 group(<9)；依赖跨战区至尊杯 8 组小组赛/淘汰赛/竞猜/战报回放与 207 每周三榜资格，配表仅 `worldekill` 20 档称号、`reward` 702 四档排名（1/2/3-4/5-8 的 21008/20007/32142）、`email_system` 1080..1088 文案与 207 三榜，缺赛程/分组/对阵/押注档与赔率/奖励附件表；schema v86 无 finals 状态，7 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.60），叠加此前切片 48 已完成跨服竞技场（`xml/courtmoudle:12` type 817「跨服竞技场」/ `function_rule` 817，80 级，内部类 `PM_WorldPVP8RanksInterface` / `PM_WorldPVP8RanksManager`）11 条请求取证冻结（`0x4165 info` / `0x4167 rank` / `0x4169 buy` / `0x416c refresh_enemy` / `0x416e select_ger_type` / `0x4170 fight` / `0x4172 replay_list` / `0x4174 replay_detail` / `0x4177 ger_view_other` / `0x4179 self_rank` / `0x417b top_replay_list→0x417c`；`world_eight_pvpranks_reward` 8 rewardicon+85 accumulate+200 rewardpool+85 reward，`xml/item/item` 20085..20100 为 Type 19 飞机钥匙 `effect=""`，依赖 8 领域跨服排行榜/奖金池/月末跨区结算/战报回放/限时与永久飞机钥匙，客户端入口带 2017+season1 硬编码，schema v86 无 pvp8 状态，11 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.59），叠加此前切片 47 已完成领域大师赛（道馆竞技 `xml/courtmoudle:11` type 815「道馆竞技」/ `function_rule` 815「领域大师赛」，80 级，内部类 `PM_PVP8RanksInterface` / `PM_PVP8RanksManager`）10 条请求取证冻结（`0x413d info` / `0x413f rank` / `0x4141 buy` / `0x4144 save_pos` / `0x4146 select_ger_type` / `0x4148 fight` / `0x414a replay_list` / `0x414c replay_detail` / `0x414f view_other` / `0x4151 self_rank`；9 条有 UI 入口而 `0x4144 save_pos` 零调用且请求 2×u32/应答读 3×u32 不一致；与 type 813 道馆 `PM_DojangManager`、type 817 跨服竞技场 `PM_WorldPVP8RanksManager`、切片 17 `PM_MapHallsManager` 均不同；依赖 8 领域跨玩家排行榜、共享次数与购买价格、22:00 邮件结算、战报回放及客户端硬编码挑战资格，`dojang_rank_reward` 8 图标+148 档奖励缺物品绑定，8 个领域徽章物品 32058..32065/32068..32075 无 `effect`，schema v86 无 pvp8 状态，10 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.58），叠加此前切片 46 已完成 3V3 积分赛余量（`xml/functions:80` / `xml/courtmoudle:6` type 206「3v3」45 级，内部类 `PM_3v3MatchInterface` / `PM_3v3ReportUnit`）7 条请求取证冻结（`0x34c1 cs_team_refresh` / `0x34c3 cs_team_fight` / `0x34cc cs_team_self_record` / `0x34cf cs_team_move` / `0x34db cs_team_new_status` / `0x34d3 cs_team_fight_replay` / `0x34d5 cs_team_self_fight_replay`，连同切片 18 的 3 条展示查询合并；入口 45 级可达但缺跨玩家赛季/3 人 KOF 匹配/战报回放存储与刷新/购买/积分公式，`reward` type 206 的 16 档排名奖励及 `union_technology` 108000..108100 Addbuff Type 8 阶梯已补记但仍无发奖/公式映射，7 条保留 generated stub 并移入 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.57），叠加此前切片 45 已完成华丽大赛旧实现 `PM_PerfectRaceInterface`（`xml/functions`
+- **A3b 进展**：切片 50 已完成联盟大赛（`xml/function_rule:310` functionType 857 排位赛 / :324 functionType 858 联盟争霸战，入口为大地图动态事件 ID 0x358(856) 的 `PM_LeagueContestManager::tryShowFunction`，内部类 `PM_LeagueContestManager`）13 条请求取证冻结（`0x5e89 info/0x5e8b hall/0x5e8e score/0x5e90 score_fight/0x5e92 score_refresh/0x5e94 score_clear/0x5e96 score_rank/0x5e98 score_reward/0x5e9a final/0x5e9d fight_record/0x5e9f season_rank/0x5ea3 exchange_info/0x5ea5 exchange`，应答 `0x5e8a/0x5e8d/0x5e8f/0x5e91/0x5e93/0x5e95/0x5e97/0x5e99/0x5e9b/0x5e9e/0x5ea2/0x5ea4/0x5ea6`；`info` 回 u8 压缩 stage(>0x8c 按 (int8)raw+0x75 拆 stage/sub)+u32 stageEnd+u32+u32+u8 prepPhase+u8 scorePhase 并置 stage 变化标志，`hall/final/score/score_rank/season_rank` 行体为 `PM_LeagueContestPlayer`(u16 rank,String name,u32 serverID,u32 +0x2c,u8 sex,u16 level,u32 roleUID,u128 fightPower,u32,u32)，`score` 带 score/cdEnd/u16×3 与 4 对手，`score_fight` 内嵌 sc_fight_request，`score_reward` 行带 PM_RewardInfo，`season_rank` 两层分组循环，`exchange_info` 行带 cost/reward 两个 PM_RewardInfo，`exchange` 尾段带 PM_RewardInfo 且由冠军排位赛 UI 消费，`fight_record` 由决赛层独立解析 status+sc_fight_request+两段 String；协议 owner 同时承载冠军排位赛赛季兑换（+0x95/+0x98），config `initConfig` 直接 return 1；配表仅规则文本 `function_rule` 857/858、`halls` 8 条道馆展示、`email_system` 1210..1215/1240 文案、`item` 20430 联盟金币/20006 徽章/9231/9235..9241 头像框，`reward` 无 857/858 档，缺两周赛程/stage 表、1000 分/匹配/连胜/CD 清费、排名与参与/赛季奖、前 8 晋级与争霸战 3 阶段自动战斗/换位、8 道馆占位与每日收益倍率、徽章激活、兑换清单与回放存储；schema v86 无相关表，13 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.61），叠加此前切片 49 已完成至尊杯（异星战场决赛，`xml/function_rule:11` functionType 702 / `function_rule:16` 与 `xml/functions:81` type 207「异星战场」，内部类 `PM_LastAlienWarDataManager`，由 `PM_WorldKingInterface+0x70` 持有）7 条请求取证冻结（`0x354f records` / `0x3552 list` / `0x3554 guess` / `0x3556 fight_replay` / `0x3558 info` / `0x355a stake_list` / `0x355c self_info`，应答为对应 +1 的 `0x3550/0x3553/0x3555/0x3557/0x3559/0x355b/0x355d`；`sc_alien_finals_info` 回 `u8 status,u8 round,u32 endTime` 并预取 self_info 与各轮小组列表，`sc_alien_finals_records` 为 `u8 type,u8 group,u16 count+count×p_alien_finals_round_record`（轮次=u8 round,u16 count+record 行：两段 String+u32 与 u8 isAtkWin,u64 replayUID），`sc_alien_finals_list` 复用 `PM_RaceFighter`（u32 roleID,String name,u128 fightPower,u16 level,u8 isMale,u8 title,u32 head,u8 vip），`sc_alien_finals_guess` 仅 1 字节 status 且 0 时续发 self_info，`sc_alien_finals_fight_replay` 直接回 `sc_fight_request` 回放帧，`sc_alien_finals_stake_list` 为 u16 cap3 + count×u32 押注额，`sc_alien_finals_self_info` 为 u32 roleID + u8 rank(<4) + u8 group(<9)；依赖跨战区至尊杯 8 组小组赛/淘汰赛/竞猜/战报回放与 207 每周三榜资格，配表仅 `worldekill` 20 档称号、`reward` 702 四档排名（1/2/3-4/5-8 的 21008/20007/32142）、`email_system` 1080..1088 文案与 207 三榜，缺赛程/分组/对阵/押注档与赔率/奖励附件表；schema v86 无 finals 状态，7 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.60），叠加此前切片 48 已完成跨服竞技场（`xml/courtmoudle:12` type 817「跨服竞技场」/ `function_rule` 817，80 级，内部类 `PM_WorldPVP8RanksInterface` / `PM_WorldPVP8RanksManager`）11 条请求取证冻结（`0x4165 info` / `0x4167 rank` / `0x4169 buy` / `0x416c refresh_enemy` / `0x416e select_ger_type` / `0x4170 fight` / `0x4172 replay_list` / `0x4174 replay_detail` / `0x4177 ger_view_other` / `0x4179 self_rank` / `0x417b top_replay_list→0x417c`；`world_eight_pvpranks_reward` 8 rewardicon+85 accumulate+200 rewardpool+85 reward，`xml/item/item` 20085..20100 为 Type 19 飞机钥匙 `effect=""`，依赖 8 领域跨服排行榜/奖金池/月末跨区结算/战报回放/限时与永久飞机钥匙，客户端入口带 2017+season1 硬编码，schema v86 无 pvp8 状态，11 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.59），叠加此前切片 47 已完成领域大师赛（道馆竞技 `xml/courtmoudle:11` type 815「道馆竞技」/ `function_rule` 815「领域大师赛」，80 级，内部类 `PM_PVP8RanksInterface` / `PM_PVP8RanksManager`）10 条请求取证冻结（`0x413d info` / `0x413f rank` / `0x4141 buy` / `0x4144 save_pos` / `0x4146 select_ger_type` / `0x4148 fight` / `0x414a replay_list` / `0x414c replay_detail` / `0x414f view_other` / `0x4151 self_rank`；9 条有 UI 入口而 `0x4144 save_pos` 零调用且请求 2×u32/应答读 3×u32 不一致；与 type 813 道馆 `PM_DojangManager`、type 817 跨服竞技场 `PM_WorldPVP8RanksManager`、切片 17 `PM_MapHallsManager` 均不同；依赖 8 领域跨玩家排行榜、共享次数与购买价格、22:00 邮件结算、战报回放及客户端硬编码挑战资格，`dojang_rank_reward` 8 图标+148 档奖励缺物品绑定，8 个领域徽章物品 32058..32065/32068..32075 无 `effect`，schema v86 无 pvp8 状态，10 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.58），叠加此前切片 46 已完成 3V3 积分赛余量（`xml/functions:80` / `xml/courtmoudle:6` type 206「3v3」45 级，内部类 `PM_3v3MatchInterface` / `PM_3v3ReportUnit`）7 条请求取证冻结（`0x34c1 cs_team_refresh` / `0x34c3 cs_team_fight` / `0x34cc cs_team_self_record` / `0x34cf cs_team_move` / `0x34db cs_team_new_status` / `0x34d3 cs_team_fight_replay` / `0x34d5 cs_team_self_fight_replay`，连同切片 18 的 3 条展示查询合并；入口 45 级可达但缺跨玩家赛季/3 人 KOF 匹配/战报回放存储与刷新/购买/积分公式，`reward` type 206 的 16 档排名奖励及 `union_technology` 108000..108100 Addbuff Type 8 阶梯已补记但仍无发奖/公式映射，7 条保留 generated stub 并移入 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.57），叠加此前切片 45 已完成华丽大赛旧实现 `PM_PerfectRaceInterface`（`xml/functions`
   type 208「华丽大赛」旧并行实现，协议前缀 `cs_race_*`，12 条已登记 + 2 条
   `cmd:null`）取证冻结（当前 `PM_FunctionManager::init` 对 type 0xd0 只实例化
   `PM_LayerKingRaceInterface`，旧类零构造调用点、入口/刷新/规则回调都只查
@@ -472,7 +472,8 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
   `PM_ZoomMapManager` 等）
-  按入口/结算证据重新排序（下一候选 `PM_LeagueContestManager`；
+  按入口/结算证据重新排序（下一候选 `PM_AlubsManager`（28 条）；
+  联盟大赛（`PM_LeagueContestManager` 13 条）已在切片 50 冻结，
   至尊杯（异星战场决赛）`PM_LastAlienWarDataManager` 7 条已在切片 49 冻结，
   跨服竞技场（type 817）`PM_WorldPVP8RanksManager` 11 条已在切片 48 冻结，
   领域大师赛（道馆竞技 type 815）`PM_PVP8RanksManager` 10 条已在切片 47 冻结，
@@ -483,7 +484,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   暗影竞技场（规则 10001）已在切片 42 冻结，无尽深渊 type 203 已在
   切片 41 冻结；`PM_BountyManager` 已在切片 21 实现赏金 5 条；
   `TK_NodeHuLao` 旧活动直接忽略）；3v3 10 条（切片 18 的 3 条展示 +
-  切片 46 的 7 条余量）、领域大师赛 10 条（切片 47）、跨服竞技场 11 条（切片 48）与至尊杯 7 条（切片 49）均已登记 §6 延期。
+  切片 46 的 7 条余量）、领域大师赛 10 条（切片 47）、跨服竞技场 11 条（切片 48）、至尊杯 7 条（切片 49）与联盟大赛 13 条（切片 50）均已登记 §6 延期。
 - **A3b-core**：主线/副本/道馆/竞技场/PVP/世界 Boss，以及 3v3、双打、
   largefight、WorldKing、公会战、xbattle/mbattle、爬塔、极限战等可进入玩法，
   按“能进入 → 能打 → 能结算 → 能回放/持久化”收口；
@@ -790,6 +791,64 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     7 条 handler 全为 generated stub（`generated_handlers.cpp:487-588`，注册
     17632-17641），vertical_slice/persistence_check 零命中。跨玩家 3v3 赛季/
     匹配/战报回放闭环无法在单机单账号成立，7 条保留 stub 不写空 handler。
+
+- `PM_LeagueContestManager` 联盟大赛 13 条（`0x5e89 cs_leagueContest_info`、`0x5e8b cs_hall`、`0x5e8e cs_score`、`0x5e90 cs_score_fight`、`0x5e92 cs_score_refresh`、`0x5e94 cs_score_clear`、`0x5e96 cs_score_rank`、`0x5e98 cs_score_reward`、`0x5e9a cs_final`、`0x5e9d cs_fight_record`、`0x5e9f cs_season_rank`、`0x5ea3 cs_exchange_info`、`0x5ea5 cs_exchange`，应答 `0x5e8a/0x5e8d/0x5e8f/0x5e91/0x5e93/0x5e95/0x5e97/0x5e99/0x5e9b/0x5e9e/0x5ea2/0x5ea4/0x5ea6`，切片 50 冻结）：
+  - 入口：`xml/function_rule:310` functionType **857**「联盟大赛：排位赛」
+    与 `:324` functionType **858**「联盟争霸战」仅规则文本，`xml/functions`
+    与 `xml/courtmoudle` 无 857/858 行；入口来自大地图动态事件 ID
+    **0x358(856)**（`PM_LayerZoomBigMap::addClientEvent/dealDynamicEvent`
+    调 `PM_LeagueContestManager::tryShowFunction`）与
+    `PM_NodeLeagueContestEntrance`（`obj_league_competition_entrance.ccbi`），
+    `PM_LayerLeagueContestSign::onHallClick` 设 `preFunctionId=0x358`。
+    `showFunction` 按 stage 1→大厅、2→报名、其余→准备层；`PM_NodeHallsEntrance::
+    onEnterClick` 按 `stage<12` 才发 `PM_MapHallsManager::cs_halls_reward_preview/
+    cs_halls_main_info`；`PM_LayerLeagueContestPrepare::onScoreClick` 仅 stage==12
+    发 score；`PM_LayerLeagueContestFinal` 用 stage 20..29/30..39/40..49 与
+    21/22、31/32、41/42 切馆长/天王/冠军图。`initConfig` 返回 1，构造只写死
+    `+0x3a=200`，`isOpen()` 恒 1，`isStageOver()` 比较 `+0x1c <= serverTime`。
+  - 线序：`0x5e89→0x5e8a` 回 `u8 stage_raw`（raw<=0x8c 原值，raw>0x8c 用
+    `(int8)raw+0x75` 拆 stage/sub）+ `u32 stageEnd,u32,u32,u8 prepPhase(+0x48),
+    u8 scorePhase(+0x28)`，并置 `+0x94` stage 变化位；`0x5e8b→0x5e8d`（跳号）
+    回 `u16 count+count×PM_LeagueContestPlayer` 写 `+0x50`（大厅 5 席：1 冠军+
+    4 天王）；`0x5e8e→0x5e8f` 回 `u32 score,u32 cdEnd,u16 clearCost,u16,u16,
+    u16 count(4)+count×player` 写 `+0x58`（score 层按 +0x38>=101 取
+    `rankbattle_morescore_{value/10}.png`）；`0x5e90→0x5e91` 回 `u8 status,
+    status==0: u32 delta,u32,u16,u16,sc_fight_request`；`0x5e92→0x5e93` 回
+    `u8 status, status==0: u16 count+count×player`；`0x5e94→0x5e95` 回
+    `u8 status, status==0: u32,u16`；`0x5e96→0x5e97` 无状态头，直接 self row+
+    `u16 count+count×player`；`0x5e98→0x5e99` 回 `u16 count+count×{u16 begin,
+    u16 end,PM_RewardInfo}`；`0x5e9a→0x5e9b` 回 `u8 stage_raw,u32 stageEnd,
+    (u16+4×u8)×3,u16 count+count×player`（写 +0x3c/+0x40/+0x44/+0x70，13 席）；
+    `0x5e9d→0x5e9e` manager 自身 4 字节空函数，决赛层独立解析 `u8 status,
+    status!=0: sc_fight_request+String+String`；`0x5e9f→0x5ea2`（跳过
+    0x5ea0/0x5ea1）回 `u16 groupCount+groupCount×{u8 tier,u16 playerCount+
+    playerCount×player}`（+0x78 双层排序）；`0x5ea3→0x5ea4` 回 `u8 status(0→
+    isChangeOpen),u16 count+count×{u16 id,u16 limit,u16 remain,String,
+    PM_RewardInfo cost,PM_RewardInfo reward}`（+0x98）；`0x5ea5→0x5ea6` 回
+    `u8 status, status==0: u16 id,u16 count`，冠军排位赛 UI 继续读尾段
+    `PM_RewardInfo` 展示奖励；`onServerMsgRecv` 中 0x5ea4 分支无 break 落入
+    0x5ea6。`PM_LeagueContestPlayer` 行 = `u16 rank,String name,u32 serverID,
+    u32,u8 sex,u16 level,u32 roleUID,u128 fightPower,u32,u32`（客户端 +0x50
+    self 标记不上线）。`protocol.yaml` 5088-5200 只有扁平字段，缺循环行体/
+    嵌套 `PM_RewardInfo`/战斗帧/奖励尾段且 `fight_record` 记为 `[]`。
+  - 配表缺口：仅 `function_rule` 857/858 规则文本（2 周一届跨服赛、排位
+    20:00 开 50 分钟、初始 1000 分、4 同分随机对手、胜+100/败 0、3/6/10
+    连胜×1.5/×2/×3、1 分钟 CD 可钻石清、1000 名榜+参与奖+前 8 晋级；争霸战
+    10 分钟，上届冠军/天王+8 挑战者，3 阶段各 3 分钟准备自动战斗，冠军 2 倍
+    全馆/天王 1.5 倍全馆/馆长 2 倍本馆+1 倍全馆每日收益，激活 8 徽章）；
+    `xml/halls` 仅 8 条展示行（切片 17 已依赖）；`email_system` 1210/1211
+    馆主/馆员每日、1212 天王每日、1213 冠军每日、1214 排位排名奖、1215
+    参与奖、1240 赛季排名奖，均无附件映射；`item/item` 仅 20430 联盟金币
+    (Type19)、20006 徽章、9231/9235..9241 联盟.*之心头像框 8 件(Type19)，
+    32068..32075 Type90 徽章属领域大师赛；`reward` 无 857/858 档。缺两周赛程
+    与 stage 全表、匹配区间/积分连胜公式/清 CD 价格、排名/参与/赛季奖与商城
+    兑换表、前 8 晋级与争霸战自动战斗/换位/馆长候选、8 道馆占位与每日收益
+    附件、徽章激活、回放存储及 0x358 事件放置条件。
+  - 状态：schema v86 无联盟大赛/冠军赛季兑换表或列，`world.cpp`/
+    `repository.cpp` 无 `0x5e89..0x5ea6` 处理，13 个 handler 全为 generated
+    stub（`generated_handlers.cpp:7268-7488`，注册 18141-18153），
+    vertical_slice/persistence_check 零命中。跨服 2 周排位+争霸战与跨角色
+    8 道馆占位无法在单机单账号闭环，13 条保留 stub、不写空 handler。
 
 - `PM_LastAlienWarDataManager` 至尊杯（异星战场决赛）7 条（`0x354f cs_alien_finals_records`、`0x3552 cs_alien_finals_list`、`0x3554 cs_alien_finals_guess`、`0x3556 cs_alien_finals_fight_replay`、`0x3558 cs_alien_finals_info`、`0x355a cs_alien_finals_stake_list`、`0x355c cs_alien_finals_self_info`，应答号为对应 +1 的 `0x3550/0x3553/0x3555/0x3557/0x3559/0x355b/0x355d`，切片 49 冻结）：
   - 入口：`xml/functions:81` type 207「异星战场」（50 级/VIP6）与

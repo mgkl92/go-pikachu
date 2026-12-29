@@ -4862,6 +4862,159 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
 
 ---
 
+## 4.61 联盟大赛冻结（M54 A3 切片 50）
+
+- 入口与可达性：`xml/function_rule:310` functionType **857**「联盟大赛：排位赛」
+  与 `:324` functionType **858**「联盟争霸战」是仅有的规则来源；`xml/functions`
+  与 `xml/courtmoudle` 都没有 857/858 行。客户端入口是大地图动态事件 ID
+  **0x358（856）**：`PM_LayerZoomBigMap::addClientEvent.c:123` 写入 eventID
+  0x358，`dealDynamicEvent.c:101-103` 命中后调
+  `PM_LeagueContestManager::tryShowFunction`；`addAllClientEventNode` 创建
+  `PM_NodeLeagueContestEntrance`（`ccbfiles/obj_league_competition_entrance.ccbi`），
+  其 `init` 发 `cs_leagueContest_info`，`onClick` 在 `+0x1dc<1 且 +0x1d8==0`
+  时置位并调 `tryShowFunction`，否则沿父节点找 `PM_LayerZoomBigMap` 调
+  `gotoTargetMoveID(+0x1dc)`；`onResetWnd` 按 `manager+0x18 < 0xc` 播放
+  `"normal"` 否则 `"battle"`。`PM_LayerLeagueContestSign::onHallClick` 设
+  `preFunctionId=0x358` 与 `ifAutoJump=1` 后发 `cs_leagueContest_hall`；
+  `tryShowFunction` 先置 `+0x8c`，再按 `!isStageOver()` 且 stage!=2 时
+  stage!=1 → `showFunction` / stage==1 → `cs_hall`，否则发 `cs_info`。
+  `showFunction`（stage==1→`showHall`，stage==2→`PM_LayerLeagueContestSign`，
+  其余→`PM_LayerLeagueContestPrepare`）与 `showHall` 均清理 tag 0x86/0x70
+  弹层并挂到逻辑窗口 tag 0x65。`initConfig` 直接 `return 1`（无任何配表
+  加载），构造只硬编码 `+0x3a=200`；`isOpen()` 恒返回 1；`isStageOver()` 用
+  `+0x1c <= SocketClient::getServerTime()`。
+- owner 归属与跨功能复用：`PM_LeagueContestManager` 单例构造注册全部 13 个
+  应答 `0x5e8a/0x5e8d/0x5e8f/0x5e91/0x5e93/0x5e95/0x5e97/0x5e99/0x5e9b/
+  0x5e9e/0x5ea2/0x5ea4/0x5ea6` 到 `onServerMsgRecv`。其中 `0x5ea3
+  cs_exchange_info` / `0x5ea5 cs_exchange` 的状态存在本 manager 的
+  `+0x95 isChangeOpen` 与 `+0x98 changeList`，但消费界面是冠军排位赛赛季
+  `PM_LayerChampionPVPSeason`（`ccbfiles/obj_championPVP_season.ccbi`）与
+  `PM_NodeChampionPVPSeasonChangeUnit`：二者也注册 `0x5ea4/0x5ea6`，
+  `onChangeClick` 校验 `remain!=0` 且材料足够后发 `exchange(id,1)`，
+  `onServerMsgRecv` 用 0x5ea6 的奖励尾段弹提示。`sc_*` 行体统一复用
+  `PM_LeagueContestPlayer`（0x58 字节对象，无名字 getter 可还原，按读取偏移
+  记录）：`{u16 rank(+0x18), String name(+0x20), u32 serverID(+0x28),
+  u32 +0x2c, u8 sex(+0x30), u16 level(+0x32), u32 roleUID(+0x34),
+  u128 fightPower(+0x38), u32 +0x48, u32 +0x4c}`；`+0x50` 是客户端自标
+  （final 里 `+0x34 == RoleData::getUID()` 时置 1，rank 行固定置 1），不上线。
+- 13 条请求/应答线序（全部为 generated stub，`src/generated_handlers.cpp:
+  7268-7488`，注册 `18141-18153`；请求号与应答号不完全 `+1`）：
+  - `0x5e89 cs_leagueContest_info() → 0x5e8a sc_info`：应答
+    `{u8 stage_raw, u32 stageEnd(+0x1c), u32 +0x20, u32 +0x24,
+    u8 prepPhase(+0x48), u8 scorePhase(+0x28)}`。stage_raw 解码：`raw<=0x8c`
+    时 `stage=raw, sub=0`；`raw>0x8c` 时按 `(int8)raw+0x75` 拆成
+    `stage=(((int8)raw+0x75)&1)+0x29` 与 `sub=((int8)raw+0x75)>>1`；
+    `+0x94 = stage 或 sub 相对上次变化`。客户端分支：stage==1 大厅 / ==2
+    报名 / 其余准备层；prepare/score 用 `+0x48` 的 0 或 >5 / 1..5 切按钮，
+    `+0x28` 为 0/1 切积分按钮；`+0x20/+0x24` 是两个倒计时界；stage==11/12
+    分别准备/开打排位，20..29/30..39/40..49 为馆长/天王/冠军争霸阶段，
+    21/22、31/32、41/42 对应 master/tianwang/champion 图与 `%10` 的 1/2。
+  - `0x5e8b cs_leagueContest_hall() → 0x5e8d sc_hall`（应答跳号，`0x5e8c`
+    未注册）：应答 `{u16 count, count×player}` 写入 `+0x50`，按 rank 降序
+    插入；`PM_LayerLeagueContestHall` 固定渲染 5 席（1 冠军 + 4 天王），
+    用 `TK_ServerList::getServerListByID(+0x28)` 拼区服名、`u128 +0x38`
+    战力；收到后 `+0x88--`，若 autoJump 则清 `+0x8c` 并 `showHall`。
+  - `0x5e8e cs_leagueContest_score() → 0x5e8f sc_score`：应答
+    `{u32 score(+0x2c), u32 cdEnd(+0x30), u16 +0x34, u16 +0x36,
+    u16 +0x38, u16 count(客户端固定取 4), count×player}` 写入 `+0x58`；
+    `PM_LayerLeagueContestScore` 显示 4 个对手节点、`+0x36/+0x38` 文本，
+    `+0x38>=101` 时按 `value/10` 取
+    `ui_league_competition_rankbattle_morescore_%d.png`；`+0x34` 是清 CD
+    钻石数，`+0x30` 是下次可战时间（`onFightClick` 要求 serverTime > +0x30）。
+  - `0x5e90 cs_leagueContest_score_fight(roleUID:u32) → 0x5e91
+    sc_score_fight`：应答 `{u8 status, if 0: u32 scoreDelta(+0x2c 累加),
+    u32 +0x30, u16 +0x36, u16 +0x38, TK_NetStructFight::sc_fight_request}`；
+    status 0 时积分层把战斗结构 `+0x1c=0x1a` 推入 `TK_SceneGame::scene`，
+    status 1..5 各弹提示；收到后 `+0x88--`。
+  - `0x5e92 cs_leagueContest_score_refresh() → 0x5e93 sc_score_refresh`：
+    应答 `{u8 status; status==0: u16 count+count×player}` 重建 `+0x58`，
+    其他 status 弹提示。
+  - `0x5e94 cs_leagueContest_score_clear() → 0x5e95 sc_score_clear`：
+    请求侧要求 `+0x88==0` 否则直接返回，发送前 `+0x88++`；应答
+    `{u8 status; status==0: u32 +0x30, u16 +0x34}`，否则弹提示；收到后
+    `+0x88--`。
+  - `0x5e96 cs_leagueContest_score_rank() → 0x5e97 sc_score_rank`：**无状态
+    头**，直接 `player selfRow + u16 count + count×player`，selfRow 写入
+    `+0x80`（客户端预置 self 标记 1），列表写 `+0x60`；积分层收到后开
+    `PM_LayerLeagueContestRank`。
+  - `0x5e98 cs_leagueContest_score_reward() → 0x5e99 sc_score_reward`：
+    应答 `{u16 count, count×{u16 rankBegin(+0x18), u16 rankEnd(+0x1a),
+    PM_RewardInfo}}` 写入 `+0x68`；`PM_LayerLeagueContestRank` 收到后开
+    `PM_LayerLeagueContestReward`。
+  - `0x5e9a cs_leagueContest_final() → 0x5e9b sc_final`：应答
+    `{u8 stage_raw, u32 stageEnd(+0x1c), (u16 + 4×u8)×3 写 +0x3c/+0x40/
+    +0x44, u16 count, count×player}`，玩家表写 `+0x70` 并设置 self 标记；
+    `PM_LayerLeagueContestFinal` 渲染 13 条玩家（1 冠军+4 天王+8 馆长）、
+    4 字节状态数组和阶段图，`onReplayClick` 发 replay 请求。
+  - `0x5e9d cs_leagueContest_fight_record(u8 index) → 0x5e9e
+    sc_fight_record`：manager 自己的 `sc_leagueContest_fight_record` 是 4
+    字节空函数；真正解析在 `PM_LayerLeagueContestFinal::onServerMsgRecv`
+    独立注册的 0x5e9e：`{u8 status; status!=0: TK_NetStructFight::
+    sc_fight_request + String + String}`，读到后置 `+0x1c=7`、回放代理
+    `+0x20=this/+0x28=onReplayCallBack` 并推战斗场景；回放结束回调重发
+    `+0x500` 保存的 index。`protocol.yaml` 把它记成 `response_fields: []`。
+  - `0x5e9f cs_leagueContest_season_rank() → 0x5ea2 sc_season_rank`（跳过
+    0x5ea0/0x5ea1）：应答 `{u16 groupCount, groupCount×{u8 tier(+0x18),
+    u16 playerCount, playerCount×player}}` 写入 `+0x78`，组内
+    `sortPlayerArray`、组间 `sortSeasonArray` 排序；由
+    `TK_SceneLoading::initDataOnFrame` 与 `PM_NodeBigZoomMapEntrance::onClick`
+    预取。
+  - `0x5ea3 cs_leagueContest_exchange_info() → 0x5ea4
+    sc_exchange_info`：应答 `{u8 status(==0→isChangeOpen=true), u16 count,
+    count×{u16 id(+0x18), u16 limit(+0x1c), u16 remain(+0x1a),
+    String name(+0x20), PM_RewardInfo cost(+0x28),
+    PM_RewardInfo reward(+0x30)}}` 写入 `+0x98`；`PM_NodeChampionPVPSeason
+    ChangeUnit` 显示 `remain/limit` 并在材料足够时发 `exchange(id,1)`。
+  - `0x5ea5 cs_leagueContest_exchange(id:u16, count:u16) → 0x5ea6
+    sc_exchange`：manager 解 `{u8 status; status==0: u16 id, u16 count}` 并
+    把对应行 `+0x1a` 减去 count；冠军赛季 UI 把同一应答继续解为
+    `{u8 status; status==0: skip u16 id, skip u16 count, PM_RewardInfo
+    reward}` 用于展示所得物品。`onServerMsgRecv` 反编译中 `0x5ea4` 分支
+    无 `break` 直接落入 `0x5ea6` 解析，是客户端解析风险点，不应据此假设
+    0x5ea4 响应后还跟 exchange 段。
+- `protocol.yaml` 失真：5088-5200 把 13 条都记录成单行扁平字段列表，缺
+  `sc_info` 的 status/阶段语义、`sc_hall/final/score` 的 count 循环行体、
+  `sc_score_fight/sc_fight_record` 内嵌的 `sc_fight_request` 与尾部字符串、
+  `sc_score_reward` 的 `PM_RewardInfo`、`sc_season_rank` 的两层循环、
+  `sc_exchange_info` 的两个 `PM_RewardInfo`、`sc_exchange` 的奖励尾段，且
+  `cs_fight_record` 的 `response_fields: []` 与真实 0x5e9e 帧矛盾；应答号
+  `0x5e8d/0x5ea2` 的跳号也不体现在 yaml。
+- 配表/数值缺口：857/858 只有 `function_rule` 长文本，没有
+  `functions/courtmoudle` 专属行，也没有联盟大赛专用 XML 表；
+  `PM_LeagueContestManager::initConfig` 返回 1，构造只写死 `+0x3a=200`。
+  `xml/halls` 只有 8 条道馆展示行（ID/mapId/name/nameres/hallres/badge/...），
+  已被切片 17 `PM_MapHallsManager` 冻结依赖；`xml/email_system` 仅
+  1210 馆主每日、1211 馆员每日、1212 天王每日、1213 冠军每日、1214
+  排位赛排名奖、1215 排位赛参与奖、1240 赛季排名奖文案（`@(0)@` 等
+  占位，无附件物品/数量）。`xml/item/item` 有 20430 联盟金币(Type19)、
+  20006 徽章、9231/9235..9241「联盟.*之心」头像框 8 件(Type19)，
+  32068..32075 的 Type90 徽章描述属领域大师赛而非本赛；`xml/reward`
+  仅有 function_type 208/207/206/405/702/703/726/730，没有 857/858
+  的排位排名/参与/赛季排名/争霸赛奖励档。缺失数值：两周赛季与各阶段
+  起止时刻/持续时长（仅有规则文本：排位 20:00 开 50 分钟、争霸战 10
+  分钟、每阶段 3 分钟准备、冠军挑战每次 1 分钟）、stage 编码全表
+  （客户端用 1/2/11/12/20..49 及 raw>0x8c 压缩子轮次）、初始 1000 分、
+  4 个同分随机对手的匹配区间、胜 +100/败 0、3/6/10 连胜 ×1.5/×2/×3、
+  1 分钟 CD 与钻石清 CD 价格、1000 名榜单与参与奖/赛季排名奖物品表、
+  榜首 8 人晋级规则与争霸战 1 冠军+4 天王+8 馆长自动战斗胜负/换位/
+  馆长候选逻辑、8 道馆占位与每日收益倍率（冠军 2 倍全馆、天王 1.5 倍
+  全馆、馆长 2 倍本馆+1 倍全馆）及邮件结算、8 徽章激活映射、exchange
+  商品清单/成本/奖励/限购/赛季开关、战报回放存储。`PM_LeagueContestManager`
+  的跨服 2 周周期、1000 人积分榜、跨角色馆主/天王/冠军占位与每日收益
+  依赖单服单账号无法成立。
+- 服务端/冻结结论：schema v86 无联盟大赛/冠军赛季兑换任何表或角色列
+  （`halls` 只作为切片 17 冻结项，`dojang_clear/dojang_daily` 属 type 813），
+  `world.cpp`/`repository.cpp` 无 `0x5e89..0x5ea6` 处理，
+  `vertical_slice.py`/`persistence_check.py` 零命中；13 个 handler 全部为
+  generated stub。跨服排位赛+争霸战/跨角色 8 道馆占位/赛季兑换无法在本地
+  形成真实状态、扣费、战斗与发奖闭环，13 条全部保留 generated stub、不写
+  空 handler，登记 `M54_CLOSURE_SCOPE.md` §6 延期；无代码/schema 改动，基线
+  维持 `vertical_slice` 577 / `persistence_check` 543 /
+  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
+  `PM_AlubsManager`（28 条）。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。
