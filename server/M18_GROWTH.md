@@ -5802,6 +5802,64 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
   `PM_DojangManager`（4 条）。
 
+## 4.68 冒险 Boss 奖励信息（`xml/functions` type 303「冒险」，内部类 `PM_AbsolvedInterface`）冻结（M54 A3 切片 57）
+
+- 结论：取证冻结，不实现、不写空 handler。该 owner 其余协议
+  （`0x27d9/0x27db/0x27de/0x27fe/0x2801/0x2803` 等）均已落地，仅剩
+  `0x27f3 cs_battle_get_boss_reward_info`（期望 `0x27f4`）1 条 stub。切片 56
+  末尾记录的下一候选 `PM_DojangManager` 4 条经复核已由 M11 全部落地（schema
+  v13/v14 `dojang_clear`/`dojang_daily`、`world.cpp` 四个 handler、
+  `vertical_slice.py` 6c-6f、`persistence_check.py` phase 10-13、真机验），
+  当前没有剩余 stub，不计入 A3b 桩，故切片 57 转为冻结本条。
+- 入口与可达性：`xml/functions:90` 只有 type 303「冒险」`level=1`，
+  `xml/courtmoudle` 无 303 入口、`xml/function_rule` 无 303 规则；
+  `PM_FunctionManager::init` 把 type 303 注册为 `PM_AbsolvedInterface`，其
+  `createFunctionDialog` 构造 `PM_LayerAbsolvedIland`（章节岛界面）。发送函数
+  `PM_AbsolvedInterface::cs_battle_get_boss_reward_info @0x012886d8` 在
+  `reverse/code/index.jsonl` 中 `callers=[]`，全库反编译代码只有定义、没有
+  调用点；Boss 宝箱实际路径 `PM_NodeAbsolvedIland::onBossBoxClick` →
+  `onBossBoxCommit` 及 `PM_LayerDungeonUnit::onBossBoxClick` →
+  `onBossBoxConmmit` 都调用 `cs_battle_obtain_boss_reward`（`0x27f1`），
+  从不发送 `0x27f3`；`PM_NodeAbsolvedIland::initBossBoxReward` 直接读本地
+  `xml/chapter/boss_reward.xml`，也不需要该查询。
+- 线序与客户端消费：请求写
+  `{u8 0,u16 0x27f3,u8 param1,u16 param2,u16 param3}` 并把期望应答 cmd 设为
+  `0x27f4`。`PM_NodeAbsolvedIland::PM_NodeAbsolvedIland @0x01a2e674` 注册
+  `0x27f4` 响应对象，`PM_NodeAbsolvedIland::onServerMsgRecv @0x01a2d284`
+  的 `local_8c == 0x27f4` 分支读 `u8 status`、跳过 `u8`、读 `u16 chapterId`：
+  仅 status 为 4/5/6 且 `chapterId == this+0x268` 时写 `this+0x288` 并切换
+  宝箱按钮节点显示，其他值直接跳过；
+  `PM_AbsolvedInterface::onServerMsgRecv` 并没有 `0x27f4` case。
+  `protocol.yaml:444-449` 把 `cs_battle_get_boss_reward_info` 的
+  `request_params` 记为 u8/u16/u16、`response_fields: []`，未收录 `0x27f4`
+  布局；`src/generated_handlers.cpp:644-656` 读三参数后直接返回 `true`、
+  不写 `out`，注册在 `:17646`。`ShouldAnswer` 默认放行且
+  `ResponseCommandFor(0x27f3)` 走默认 `+1`，generated stub 会发出空体
+  `0x27f4`，而客户端该分支对三字段是盲读，若触达会使用未初始化栈值；只是
+  当前客户端无任何发送路径，空响应不会实际发出。
+- 配表与既有服务端状态：`xml/chapter/boss_reward` 含 190 个 `<bossreward>`
+  （190 个 `<dungeon>`、765 条 `<reward>`，覆盖 chapterID 1001..3090），
+  客户端 `PM_NodeAbsolvedIland/PM_LayerDungeonUnit::initBossBoxReward` 与
+  服务端 `Catalog`（`src/catalog.cpp:2061` 起）都解析为
+  `StageProto::boss_rewards` / `boss_dungeon_id`，没有独立的 Boss 奖励信息表。
+  服务端 `OnBattleProgress 0x27d9→0x27da` 已按
+  `BossRewardClaimed(chapter)` + `DungeonStars(boss_dungeon_id)` 下发每章
+  Boss 宝箱状态 4/5/6，客户端 `PM_AbsolvedInterface::sc_battle_progress` 交给
+  `PM_ChapterInterface::setBossBoxState`，`PM_NodeAbsolvedIland::setObject`
+  也直接读该状态；领取链路 `OnBattleObtainBossReward 0x27f1→0x27f2` 已从同一
+  `boss_rewards` 发奖并写 `chapter_reward.boss_claimed`（schema v7）。因此
+  `0x27f3` 查询的状态没有独立数据源，也没有新的奖励或状态可产生。
+- 服务端/schema 缺口：schema 仍 v86（`src/repository.cpp:75`，102 张
+  `CREATE TABLE IF NOT EXISTS`）；`src/world.cpp` 有 `0x27D9/0x27DB/0x27F1`
+  等路由，但没有 `0x27F3` 路由、没有 `0x27F4` 推送；
+  `tools/vertical_slice.py`/`tools/persistence_check.py` 对两命令零断言。
+  发送函数 `callers=[]` 且全库零调用，客户端消费端仅做状态覆盖而状态已由
+  `0x27da` 下发，现有 `chapter_reward.boss_claimed` 与 `boss_reward` 配表已
+  支撑真实领取闭环；保留 generated stub、登记 §6，不写空 handler。无代码/
+  schema 改动，基线维持 `vertical_slice` 577 / `persistence_check` 543 /
+  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
+  `PM_ConquestManager`（19 条）。
+
 ---
 
 ## 5. 缺口（下一刀）
