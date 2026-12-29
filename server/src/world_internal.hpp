@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "pkq/battle.hpp"
 #include "pkq/world.hpp"
 
 namespace pkq {
@@ -73,6 +74,24 @@ GerBookRankRow GerBookRankOf(const Role& role, const Catalog& catalog);
 uint64_t FightPowerOf(const Catalog& catalog, const Role& role);
 GerBookOwnedState CaptureGerBookOwnedState(const Role& role,
                                            const Catalog& catalog);
+uint32_t LocalDay(int64_t now);
+void WriteStructDatas(SerBuffer* out, const BattleActor& player,
+                      const BattleActor& enemy, const BattleResult& result,
+                      uint64_t enemy_damage_total, uint64_t enemy_max_hp,
+                      bool win);
+void WriteTeamStructDatas(SerBuffer* out, const BattleTeam& player,
+                          const BattleTeam& enemy, const BattleResult& result);
+BattleTeam MakePlayerTeam(const Catalog& catalog, const Role& role);
+BattleTeam MakeFreeFightEnemyTeam(const Catalog& catalog, const Role& role);
+BattleTeam MakeRivalTeam(
+    const Catalog& catalog,
+    const std::vector<std::pair<uint32_t, uint16_t>>& gers);
+BattleTeam MakeEnemyTeam(const BattleActor& enemy);
+bool UseTeamBattle(const BattleTeam& player, const BattleTeam& enemy);
+uint16_t KarosBattlesLeft(const Role::KarosState& state);
+void WriteKarosRankRow(uint32_t role_id, const std::string& name,
+                       uint16_t level, uint32_t score, uint32_t rank,
+                       SerBuffer* out);
 Ger* FindGerById(Role* role, uint64_t uid);
 uint64_t CombineNextSeed(Role* role, uint64_t serial);
 uint64_t CombinePick(std::mt19937_64& rng, size_t size);

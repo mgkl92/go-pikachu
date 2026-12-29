@@ -23,6 +23,7 @@ add_library(pkq_core
   src/world_mail_misc.cpp
   src/world_view_other.cpp
   src/world_pet_raise.cpp
+  src/world_karos_dragon.cpp
   src/generated_handlers.cpp
 )
 target_include_directories(pkq_core PUBLIC include)
