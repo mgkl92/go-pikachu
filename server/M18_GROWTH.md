@@ -5338,6 +5338,164 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
   `PM_MMOCampaignManager`（5 条）。
 
+## 4.64 新世界/迷宫（`PM_MMOCampaignManager`）冻结（M54 A3 切片 53）
+
+- `PM_MMOCampaignManager` 在 `protocol.yaml:5358-5399` 共 5 条 owner 请求：
+  `0x4331 cs_mbattle_info → 0x4332 sc_mbattle_info`、
+  `0x4335 cs_mbattle_move → 0x4336 sc_mbattle_move`、
+  `0x4337 cs_mbattle_do → 0x4338 sc_mbattle_do`、
+  `0x4339 cs_mbattle_chapter → 0x433a sc_mbattle_chapter` 与
+  `0x4340 cs_mbattle_back2city`。客户端管理器构造时注册的应答/推送 id 是
+  `0x4332/0x4336/0x4338/0x433a/0x433d/0x433e/0x433f`；其中 `0x433d`、
+  `0x433e`、`0x433f` 是独立推送，`protocol.yaml` 未收录，
+  `src/world.cpp` 无任何真实实现。`generated_handlers.cpp:7731-7787` 的 5 个
+  `Handle_PM_MMOCampaignManager__*` 全为 generated stub（dispatcher
+  `18171-18175`）。由于生成的帧按“响应 cmd = 请求 cmd + 1”（`main.cpp:9`），
+  `cs_mbattle_back2city 0x4340` 实际会被回成 `0x4341`，而客户端明确等待
+  `0x4332`，帧 id 即不匹配；其余 4 条的应答字段也与反编译线序不符（见下）。
+- 入口：`PM_FunctionManager::init` 在 `init.c:61-68` 以硬编码 type `0x333`
+  （十进制 819）插入 `PM_MMOCampaignInterface`；该接口
+  `getFunctionType()==0x333`、`allowShow()==1`、`createEntryDialog()==0`，
+  `createFunctionDialog()` 返回 `PM_LayerMMoBigMap`（`init` 载入
+  `ccbfiles/gui_main_mmo.ccbi`，`PM_LayerMMoBigMap::initMap` 按章节 CCB
+  `ccbfiles/<temp.ccbi>` 建图），`PM_MMOCampaignInterface::onLoadingScene`
+  发送 `cs_mbattle_info`。配表：`xml/functions:3` 页「建筑」第 53 行 type 819
+  「新世界」level 80 vip=1 activateccbi `ccbfiles/gui_guide_maze`；
+  `xml/courtmoudle:28` type 819「迷宫」unlocklv 80 sprite
+  `obj_entrance_maze.ccbi`；`xml/function_rule` 无 819 规则，也没有
+  MMO 专属的解锁/消耗/掉落表。`xml/campaign/*` 属
+  `PM_CampaignManager`（xbattle），`xml/maze/*` 属 `PM_MazeManager`，都
+  不是本 owner 的配表；本 owner 运行时读取的是
+  `xml/rpgmap/rpgmaps.xml`、`map_event.xml`、`rpg_conversation.xml`、
+  `rpgicon.xml`、`rpgtrainer.xml`、`rpg_shield.xml` 六份文件
+  （`PM_MMOCampaignManager` 的 `initAreas`/`initConversation`/`initRewardIcon`/
+  `initShield` 及 `getEventByID` 懒加载 `initEventMap`）。
+- 配表盘点（`reverse/work/decoded_xb/xml/rpgmap/`）：
+  - `rpgmaps`：1 个 `mapid=1001 area=常磐森林`，101 个章节，id 区间
+    `1001-1024`、`2001-2028`、`3001-3020`、`4001-4024`、`10000-10004`，
+    每章 `name`+`ccbi`（`obj_mmo_dungeon_*`）。
+  - `map_event`：2053 条顶层唯一事件（id `10001..54110`，类型
+    `1` 传送 228 / `2` 奖励 331 / `3` 宝箱 615 / `4` NPC 442 / `5` 战斗 437），
+    共同字段 `id/eventtype/posx/posy`；1085 条带
+    `nextchapterid/nextposx/nextposy/conversion`，1620 条带 `icon/ccb/spine`，
+    442 条带 `action/name`；2048 条顶层 `<reward>`（`rewardtype` 1 为 2032 条、
+    2 为 16 条），1107 条事件无奖励；437 条有非空 `nextevents/event`，874 条有
+    `closeevents/event` 且全为 `iswinclose=1/isloseclose=0`；坐标是像素值
+    `posx 60..1260, posy 180..1380`（并非全部 120 的倍数，客户端下发后用
+    `/120` 截断转格子）。**`map_event` 没有 chapter 字段**，配表本身不含
+    “某章节激活哪些事件/开局状态/刷新或清零规则”。
+  - `rpg_conversation`：22 个对话 id（`condition=1` 选项分支 / `2` 顺序剧情），
+    58 个 `<plot>`、17 个 `<bt>`（12 个带 `eventid`，1 个带 `conversationid`），
+    8 个 `<reward>`；`rpgicon`：170 个道具/奖励图标；`rpgtrainer`：437 条
+    训练师 spine，eventid 与 437 条 type 5 战斗事件一一对应；
+    `rpg_shield`：5 个章节 `10000..10004`，命中时
+    `ifShowTownPortalButton` 返回 false 隐藏回城按钮。
+  - 解码目录里另有 `rpg_dungeon`（1 条）、`map_reouse`（8 条）、
+    `map_10001`（chapterid=10001，11×11 区域+3 事件）与 `map_10002`
+    （chapterid=10003/10004，3/0 事件）；这些文件在 `reverse/code/readable`
+    无任何调用点，且只覆盖极少数章节，按遗留/未使用数据处理。
+- 线序与客户端语义（均由 `reverse/code/readable/PM_MMOCampaignManager/**`、
+  `PM_LayerMMoBigMap/**`、`PM_MMO_Mov/**`、`PM_MMO_Pos/**`、
+  `PM_MMOCampaignInterface/**` 反编译核实，不采用 `protocol.yaml` 的
+  `response_fields`）：
+  - `0x4331 cs_mbattle_info`：空请求 → `0x4332 sc_mbattle_info`：
+    `{u16 chapterID}` + 一份移动快照
+    `PM_MMO_Mov={u16 sx,u16 sy,u16 posCount,posCount×(u16 x,u16 y),u16 ex,
+    u16 ey,u32 startSec,u16 macroSec,u8 state}`。客户端存入 `+0x200`
+    （当前章节，`getProssChapterID`）并把移动快照复制到当前/确认两份
+    `PM_MMO_Mov`。`protocol.yaml` 对 `0x4332` 只记了 `ReadUINT16`。
+    （注：可读树里 `PM_MMO_Mov/update.c` 的 `update(SerBuffer*)` 正文被同名
+    `update(PM_MMO_Mov*)` 覆盖，字段顺序由 `cs_mbattle_move` 写端、
+    `update(PM_MMO_Mov*)` 逐字段复制顺序和 `PM_MMO_Pos::create` 的
+    `u16 x,u16 y` 共同确定。）
+  - `0x4335 cs_mbattle_move`：请求**不是空**，而是同一份移动快照
+    `{u16 sx,u16 sy,u16 posCount,posCount×(u16 x,u16 y),u16 ex,u16 ey,
+    u32 startSec,u16 macroSec,u8 state}`（`protocol.yaml` 误记
+    `request_params: []`）；应答 `0x4336 sc_mbattle_move={u8 status}`。
+    status 1 把客户端预测快照 `+0x18` 提交到确认快照 `+0x20`；status != 1
+    用 `+0x20` 回滚 `+0x18`，`PM_LayerMMoBigMap` 同时清掉待处理目标并
+    `initMove`。客户端 `onClickPoint` 先在本地按 `PM_MMOChapter::getArea`
+    网格 A* 生成路径再上报，服务端只拿 status 应答，路径合法性校验规则在
+    客户端不可见。
+  - `0x4337 cs_mbattle_do`：请求 `{u32 eventID}` → `0x4338 sc_mbattle_do`：
+    先 `u8 status`；status 1/2 且事件类型为 5（战斗）时后面还带
+    `{u8, u16 rewardCount, rewardCount×PM_RewardInfo,
+    u16 flag, [flag>0] TK_NetStructFight::sc_fight_request}`，客户端把战斗
+    类型置为 `0x1e`（30）并据此推战斗场景（`protocol.yaml` 只记了
+    `ReadUINT8`）。`PM_RewardInfo` 行固定为
+    `{u32 coin,u32 roleExp,u32 gerExp,u32 gold,u32 reputation,
+    u16 itemCount×TK_ItemView,u16 gerCount×TK_GerView}`。status 1 非战斗：
+    `PM_MMOCampaignManager` 对事件类型 1（传送）用本地
+    `event.nextChapterID` 立即发 `cs_mbattle_chapter`，`PM_LayerMMoBigMap`
+    在有事件模块时调用模块 `+0x390`（`whenDoThing`），无模块且类型 1 时
+    记录 `nextPosX/nextPosY` 等待章节切换；status 2 仅类型 5 进战斗；
+    status 3 删除 `doModuleID` 对应模块并
+    `PM_MMOChapter::setEvent(x/120,y/120,eventID,0)` 移除事件；status > 3
+    按文本 id `0x15ef55c + status` 取错误文案并清空 `doModuleID`。
+  - `0x4339 cs_mbattle_chapter`：请求 `{u16 chapterID}` →
+    `0x433a sc_mbattle_chapter`：
+    `{u16 chapterID, u16 groupCount, groupCount×{u16 posX,u16 posY,
+    u16 count, count×u32 eventID}, u16 rewardGroupCount,
+    rewardGroupCount×{u32 eventID, u16 rewardCount,
+    rewardCount×RewardTempleteValue}}`（`protocol.yaml` 把它压成 9 个标量
+    `Read*`，generated stub 也只回 9 个 0）。客户端收到后清空该章节事件/奖励
+    表，再按 `posX/120,posY/120` 写入事件并把奖励列表替换为服务器行；
+    `RewardTempleteValue` 读法是 `u8 kind`：kind 1..5 对应固定 valueID
+    `0x4e27/0x4e28/0x4e26/0x4e25/0x4e24` 再读 `u32 number`；kind 6/7 为
+    `type=1/2` 再读一个 `u32`（高 16 位 valueID、低 16 位 number；XML 的
+    `rewardtype=1/2` 行对应 kind 6/7）；未知 kind 只打印
+    `unkown reward type:%d`。`PM_LayerMMoBigMap` 收到 `0x433a` 还会重置
+    目标/路径并在有保存的传送落点时重设移动起点终点、重载 `initMap`。
+  - `0x4340 cs_mbattle_back2city`：实际请求**为空**（`cs_mbattle_back2city.c`
+    只写 cmd 0x4340，不写 int；`protocol.yaml` 的 `request_params: ['int']`
+    来自函数签名误判），但客户端把传入的章节号写进本地 `doModuleID` 并
+    **期望应答 cmd 为 `0x4332`（`sc_mbattle_info` 同形：chapterID+移动快照）**，
+    不是 `0x4341`，且 `protocol.yaml` 的 `response_fields: []` 也不符。调用点
+    `PM_LayerMMoBigMap::onTownPortalConfirmed` 从 `this+0x250` 控件取章节号，
+    非正时退回常量 `0x2715`（10005，`rpgmaps` 中不存在该 chapterid）。
+  - 推送 `0x433d`（客户端注册，`protocol.yaml` 未收录）：布局同
+    `0x433a` 的 `chapterID+事件分组+奖励分组`；`PM_MMOCampaignManager`
+    不先清空旧表，只把新事件 `setEvent(...,1)` 并替换奖励；`PM_LayerMMoBigMap`
+    另存原缓冲并延迟 0.1s 执行 `toUpdae`：对当前章节逐事件 `addModule` 新模块。
+  - 推送 `0x433e`（无载荷）：`PM_MMOCampaignManager` 立即重发
+    `cs_mbattle_info`；`PM_LayerMMoBigMap` 清空待处理目标并挂 loading/禁止触摸层。
+  - 推送 `0x433f`：载荷 `{u32 nextRefSec}`；管理器把
+    `startRecordTime` 设为 `SocketClient::getServerTime()`、本地宏时间基准设为
+    `getNowMs()`、`nextRefSec` 存入 `+0x208`，随后自动发
+    `cs_mbattle_chapter(getProssChapterID())`。`getNextRefSec` 在客户端除
+    getter 本身外无其他调用点。
+- 客户端事件/地图流程（用于判断闭包边界）：`PM_LayerMMoBigMap::initMap` 依据
+  章节 CCB 节点位置 `/120` 建可走格（`PM_MMOChapter::setArea`），并从服务器
+  `0x433a/0x433d` 填充的事件表按类型创建模块：类型 1→`PM_NodeMMOModuleTranse`、
+  2→`Reward`、3（奖励数==1）→`Reward` 否则 `Box`、4→`Npc`、5→无模块；
+  `createModule` 对 type5 返回 0，战斗只能靠 `0x4338` 下发 `sc_fight_request`。
+  NPC 对话读取本地 `rpg_conversation`（`PM_NodeMMOModuleNpc::whenClick` 发
+  `cs_mbattle_do` 并本地打开 plot，`conversationOver` 在 `nextevents` 中找
+  type5 再 `toDoModuleID`）；宝箱/奖励的 `whenDoThing` 只用本地事件奖励做
+  表现并从章节表移除事件，自身不改背包；传送点 `whenClick` 发
+  `cs_mbattle_do`，回包 status1 后由管理器按本地
+  `PM_MMOEvent::nextChapterID` 请求下一章。事件奖励类型 1/2、`nextevents`/
+  `closeevents`（winclose/lose）的真正结算与发奖都在服务端，客户端只表现。
+- 服务端/冻结结论：schema 仍为 v86，共 102 张 `CREATE TABLE IF NOT EXISTS`
+  （末张 `medal_progress`），没有 MMO 章节/位置/移动快照/事件状态/奖励/冷却
+  表或角色列；`src/`、`include/`、`tools/` 检索 `rpgmap/rpgmaps/map_event/
+  rpg_conversation/rpgicon/rpgtrainer/rpg_shield` 均无服务端解析代码；
+  `src/world.cpp` 未路由这 5 条，5 条均落 generated stub；`vertical_slice.py`、
+  `persistence_check.py` 对 `0x4331/0x4335/0x4337/0x4339/0x4340` 及
+  `0x433d/0x433e/0x433f` 零断言。缺口集中在：`map_event` 无章节归属且
+  `map_10001/10002` 仅遗留片段，缺少“type 819 打开哪一章、初始出生点/初始
+  激活事件、传送点与章节解锁/回城目标（含 0x2715 默认值）、事件一次性/刷新
+  周期/nextRefSec 语义、战斗 type30 敌方编成与胜负结算、奖励 type1/2 到背包
+  的映射与推送、移动路径与时间戳（startSec/macroSec/state）校验、整段状态
+  持久化”全部规则；客户端网格来自 CCB 节点而无法从 rpgmap XML 复现。
+  5 条构成 `info → chapter → move/do → chapter → back2city` 不可拆的单一
+  地图循环，单服单账号也无法在缺少上述任一规则时形成可验收的真实玩法，
+  故全部保留 generated stub、不写空 handler，登记
+  `M54_CLOSURE_SCOPE.md` §6 延期；无代码/schema 改动，基线维持
+  `vertical_slice` 577 / `persistence_check` 543 / `stub_report --no-log`
+  408 implemented + 848 stubs（仍 v86）。下一候选为 `PM_MatchManager`
+  （2 条）。
+
 ---
 
 ## 5. 缺口（下一刀）
