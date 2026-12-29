@@ -5208,6 +5208,136 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
   `TK_GroupData`（12 条）。
 
+## 4.63 组队系统冻结（M54 A3 切片 52）
+
+- `TK_GroupData` 在 `protocol.yaml:10249-10358` 共 12 条 owner 请求，但其中
+  `0x502A cs_generalteam_info → 0x502B`、`0x52D3 cs_doublematch_lineup →
+  0x52D4`、`0x52D8 cs_doublematch_update_lineup → 0x52D9` 已在切片 16 由
+  `World::OnGeneralTeamInfo` / `OnDoubleMatchLineup` /
+  `OnDoubleMatchUpdateLineup` 落地（`world.cpp:2292-2305`、`world.hpp:684-688`、
+  `frame.hpp:51`、`main.cpp:626-628`；`vertical_slice` 28z 与
+  `persistence_check` phase 137 覆盖的是 solo 队）。因此 `generated_handlers.cpp`
+  的 12 个 `Handle_TK_GroupData__*` 中，仍有 9 条落到 generated stub
+  （`14862-15040`，dispatcher `18691-18702`）：
+  - `0x5015 cs_generalteam_create → 0x5016 sc_generalteam_create`
+  - `0x5017 cs_generalteam_invite → 0x5018 sc_generalteam_invite`
+  - `0x501A cs_generalteam_invite_response → 0x501B sc_generalteam_invite_response`
+  - `0x501F cs_generalteam_leaveteam → 0x5020 sc_generalteam_leaveteam`
+  - `0x5021 cs_generalteam_disbandteam → 0x5022 sc_generalteam_disbandteam`
+  - `0x5023 cs_generalteam_kick → 0x5024 sc_generalteam_kick`
+  - `0x5025 cs_generalteam_change_authority → 0x5026 sc_generalteam_change_authority`
+  - `0x5027 cs_generalteam_talk → 0x5028 sc_generalteam_talk`
+  - `0x502C cs_generalteam_change_teamtype → 0x502D sc_generalteam_change_teamtype`
+  - 另有 `TK_GroupData::onServerMsgRecv` 注册而 `protocol.yaml` 未作为请求行的
+    三条独立推送：`0x5019 sc_generalteam_invite_request`、
+    `0x501D sc_update_generalteam_info`、`0x5029 sc_update_generalteam_talk`。
+    `protocol.yaml:11077` 的 `cs_generalteam_role_logout` owner 是 `TK_RoleData`
+    且 `cmd: null`，不属本 owner 请求。
+- 入口：组队界面不是 `xml/functions` 的普通功能项，而是 `PM_FunctionManager::init`
+  硬编码插入的功能 type `0x74`（`init.c:170-172`，`PM_GroupInterface::getFunctionType`
+  返回 `0x74`、`allowShow` 恒 1、`createEntryDialog` 创建
+  `PM_NodeGroupEntrance` 并 `setType(0x74)`，资源
+  `ccbfiles/gui_team_entrance.ccbi`）；`PM_GroupInterface::onEntryClicked` 先发
+  `cs_generalteam_info 0x502A`，`sc_generalteam_info` 回包后由
+  `PM_FunctionManager` 以 tag `0x7a` 打开 `PM_LayerGroupMain`
+  （`ccbfiles/gui_main_team.ccbi`）。邀请列表层 `PM_LayerGroupInvite`
+  使用 `ccbfiles/gui_team_addlist.ccbi`、好友行 `ccbfiles/obj_role_unit3.ccbi`
+  （`PM_NodeFriendInvite`），邀请条目使用 `ccbfiles/obj_team_invite.ccbi`
+  （`PM_NodeInvitedGroupUnit`）；聊天栏 `TK_LayerChatBoard::onToTeamClick`
+  也可从玩家/聊天对象发起组队。
+- 配表与入口门槛：`xml/functions:123` type 715「双排」65 级
+  （`courtmoudle:9`、restrict `functions:147`）与 `functions:132` type 838
+  「极限挑战」95 级（`courtmoudle:31`）；`function_rule:66`（718 双排布阵）
+  说明通过组队系统选择队友、默认创建者为队长、可移交队长、队长/队员布阵权限；
+  `function_rule:166`（838 极限挑战）说明必须邀请好友并在组队界面进入
+  【极限挑战模式】、两人一组且队长改阵。组队系统的真实状态门槛在
+  `PM_LayerGroupMain`：`OnDoubleClick`/`OnExtremeClick` 只有在
+  `ownUID == teamLeaderID` 且 `TK_GroupData` 成员数 `== 2` 时才分别发送
+  `cs_generalteam_change_teamtype(1,2)` / `(1,3)`，否则弹提示返回；
+  `OnExitDoubleClick`/`OnExitExtremeClick` 只允许 `2→1` / `3→1` 退出。
+  除 715/838 的规则与双打/极挑自身配表外，没有组队权限、成员上限、邀请有效期、
+  组队聊天或活跃类型专属配表。
+- 线序与客户端语义（均由 `reverse/code/readable/TK_GroupData/**` 反编译得到，
+  不采用 `protocol.yaml` 的 response_fields 推断）：
+  - `0x5015 cs_generalteam_create`：请求 `{u32 targetRoleID, u8 param=1}`，
+    调用点 `PM_NodeFriendInvite::onAddClicked` / `TK_LayerChatBoard::onToTeamClick`
+    在自身成员数 `< 2` 时传入好友或聊天对象 roleID；应答 `{u8 status}`。
+    `sc_generalteam_create` 在 status 1 时创建待响应 `TK_InvitedInfo`
+    （infoType 2、requestID 自增、activityName=invitedName）并弹文本
+    `60000027`，status 2/3/4 分别弹 `60000028/60000029/60000029`；
+    `PM_LayerGroupInvite::onServerMsgRecv` 也独立消费 0x5016（status 1 时把
+    选中好友的 localTime 设为服务器时间并刷新列表）。
+  - `0x5017 cs_generalteam_invite`：请求 `{u32 targetRoleID}`，调用点同上但自身
+    成员数 `>= 2` 时发送；应答 `{u8 status}`。`sc_generalteam_invite` 对
+    status 1/2/3/4/5 分别弹 `60000030/31/32/34/35`，status 6 成功时添加
+    infoType 2 的待响应条目并弹 `60000036`。
+  - `0x5019 sc_generalteam_invite_request`（推送）：布局为
+    `TK_GroupMember + u8 teamType + u8 teamStatus + u64 teamID + u64 endTime`
+    （`sc_generalteam_invite_request.c` 先 `TK_GroupMember::read` 再依次读
+    `u8,u8,u64,u64`），写入被邀请人的待处理列表；`PM_NodeInvitedGroupUnit`
+    的 `obj_team_invite.ccbi` 展示并由同意/拒绝按钮回包。
+  - `0x501A cs_generalteam_invite_response`：请求
+    `{u8 action(1 同意/2 拒绝), u64 teamID, u32 inviterRoleID, u8 teamType,
+    u8 teamStatus}`（`PM_NodeInvitedGroupUnit::OnAgreeClick` /
+    `OnFruseClick` 从 `TK_InvitedInfo` 取 teamID/member.roleID/teamType/
+    teamStatus）；应答 `{u8 status, u64, u32, TK_GroupMember}`（反编译先读
+    `u8,u64,u32`，随后无条件 `TK_GroupMember::read`，`protocol.yaml` 漏记该行）。
+    status 1 添加 infoType 3，2 添加 infoType 4，4/5/6 弹文本
+    `60000040/60000039/60000043`，status 3/7 仅无文本分支。
+  - `0x501F cs_generalteam_leaveteam`：空请求（`PM_LayerGroupMain::OnLeaveClick`）
+    → `{u8 status, u32 roleID}`。status 1 按 roleID 在本地成员表生成
+    infoType 5 并带离开者 name；若 roleID == 自身 UID 则清空
+    teamID/leader/type/flags/members 并重建自己的 solo `TK_GroupMember`；
+    status 2/3 弹文本 `60000042/60000041`。
+  - `0x5021 cs_generalteam_disbandteam`：空请求
+    （`PM_LayerGroupMain::OnFreeClick`）→ `{u8 status}`。`sc_generalteam_disbandteam`
+    置 `this+0x38=1`，status 1/2/3 仅弹对应提示；没有成员级清理/持久化。
+  - `0x5023 cs_generalteam_kick`：请求 `{u32 targetRoleID}`
+    （`PM_LayerGroupMain::OnTickClick` 取当前选中成员 roleID）→
+    `{u8 status, u32 operatorRoleID, u32 targetRoleID}`（`sc_generalteam_kick`
+    依次读 `u8,u32,u32`）。status 1 时：自身 UID == `operatorRoleID` 添加
+    infoType 6（`unActivityName`=targetRoleID 对应成员名、`activityName`=自身名）；
+    自身 UID == `targetRoleID` 添加 infoType 7 并把本地成员表重置为自己的 solo
+    成员；status 2..6 弹错误提示。
+  - `0x5025 cs_generalteam_change_authority`：请求
+    `{u8 action, u32 targetRoleID}`；`PM_LayerGroupMain::onChangeClick` 传
+    action 3（选中的成员），`OnRiseClick` 按选中成员是否在
+    `TK_GroupData+0x48` 权限/管理员 u32 列表（来自 `sc_generalteam_info` 的
+    flag 列表）内分别传 action 5 或 4；应答
+    `{u8 status, u8 action, u32 operatorRoleID, u32 targetRoleID}`。status 1 时
+    action 4/5 且自身是 target 添加 infoType 0xb/0xc；action 3 按自身与
+    operator/target 关系添加 infoType 0xd/0xe；status 2..8 弹错误提示。
+  - `0x5027 cs_generalteam_talk`：请求 `{String}`（`OnSendClick` 先 trim 并过
+    敏感词检查）→ `{u8 status}`；status 1 成功，2..5 弹提示。
+    `0x5029 sc_update_generalteam_talk`（推送）布局为
+    `TK_GroupMember + String`，写入 infoType 0x11（member.roleName +
+    聊天文本），说明组队聊天必须广播给其他成员。
+  - `0x502C cs_generalteam_change_teamtype`：请求 `{u8 oldType, u8 newType}`
+    （四个调用点只在队长且成员数==2 时发送 1↔2 或 1↔3）→
+    `{u8 status[, u8 teamType]}`。`sc_generalteam_change_teamtype` 先读 status，
+    仅 status 1 继续读新 teamType 并按 1→2/3、2/3→1 生成 infoType
+    0x12/0x13/0x14/0x15，最后 `setTeamType`；status 2..7 弹错误提示。
+  - `0x501D sc_update_generalteam_info`（推送）：`{u8 status[, u8 teamType,
+    u64 teamID, u32 leaderID, u16 flagCount + u32 ids, u16 memberCount +
+    TK_GroupMember rows]}`。status 1 清空并重建完整成员表；status 2/3 弹文本
+    `60000037/60000038` 并生成对应 infoType 0x14/0x15/0x12/0x13 的提示，
+    其他 status 直接结束。`TK_GroupMember::read` 行体仍为
+    `{u32 roleID, String name, u8 sex, u32 head, u8 title, u16 level,
+    u128 fightPower, u32 position}`（切片 16 已按此输出 solo 行）。
+- 服务端/冻结结论：schema v86 共 102 张表（末张 `medal_progress`），没有任何
+  组队/成员/邀请/权限/聊天表或角色列；`src/world.cpp` 只实现 0x502A/0x52D3/
+  0x52D8，未实现 9 条请求中的任何一条；`vertical_slice.py` 与
+  `persistence_check.py` 仅覆盖切片 16 的 solo `generalteam_info` / lineup，
+  对 9 条零断言。9 条全部依赖两名真实在线角色：邀请需要目标收到 `0x5019` 推送
+  并回 `0x501A`，成员/权限/踢人/离队依赖共享成员表与 `operatorRoleID/
+  targetRoleID`，聊天需要服务端向成员广播 `0x5029`，切模式被客户端硬门槛
+  `成员数==2` 拦截；单服单账号无法形成真实邀请、双成员、权限转移或聊天接收方，
+  也不能为 solo 队伪造 type 2/3 而破坏切片 16 的 solo 语义。因此 9 条保留
+  generated stub、不写空 handler，登记 `M54_CLOSURE_SCOPE.md` §6 延期；无代码/
+  schema 改动，基线维持 `vertical_slice` 577 / `persistence_check` 543 /
+  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
+  `PM_MMOCampaignManager`（5 条）。
+
 ---
 
 ## 5. 缺口（下一刀）
