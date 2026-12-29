@@ -460,6 +460,7 @@ CMD_BATTLE_STAR_REWARD = 0x27E9
 CMD_BATTLE_OBTAIN_BOSS_REWARD = 0x27F1
 CMD_BATTLE_RESET_DUNGEON = 0x27EB
 CMD_BATTLE_ELITE = 0x27FE
+SC_BATTLE_ELITE = 0x2800
 CMD_BATTLE_ELITE_GET = 0x2801
 CMD_BATTLE_ELITE_REFRESH = 0x2803
 CMD_BATTLE_DUNGEON_RAIDS = 0x27E6
@@ -2880,6 +2881,8 @@ triggered it, which is why call() can just buffer whatever is not its own
         # cs_carlos_self 0x39e4 and is pushed by a move), so the buffering below
         # must not swallow our own answer.
         reply_cmd = {0x28A1: 0x28BB,
+                     # 特殊副本列表 (M8): cs_battle_elite 0x27FE answers 0x2800.
+                     CMD_BATTLE_ELITE: SC_BATTLE_ELITE,
                      # Alpha-spirit bag list 0x48a9 answers 0x48ab (+2).
                      CMD_ALPHA_GER_BAG_LIST: SC_ALPHA_GER_BAG_LIST,
                      CMD_ALPHA_GER_UP_ENORMOUS_EXP:

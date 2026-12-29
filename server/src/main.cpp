@@ -554,6 +554,8 @@ int SelfTest() {
   // cs_ger_info is the one known pair the client waits for under a non-adjacent
   // id: request 0x28A1, registered reply 0x28BB.
   expect(pkq::ResponseCommandFor(0x28A1) == 0x28BB, "cs_ger_info reply is 0x28BB");
+  expect(pkq::ResponseCommandFor(0x27FE) == 0x2800,
+         "cs_battle_elite reply is 0x2800");
   expect(pkq::ResponseCommandFor(0x41A1) == 0x41A2,
          "cs_trainerRear_brief reply is 0x41A2");
   expect(pkq::ResponseCommandFor(0x41A3) == 0x41A4,

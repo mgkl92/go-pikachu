@@ -39,6 +39,9 @@ struct Frame {
 // scene's index counter) waiting forever.
 inline constexpr uint16_t ResponseCommandFor(uint16_t request_cmd) {
   if (request_cmd == 0x28A1) return 0x28BB;
+  // 特殊副本列表 (M8): PM_AbsolvedInterface::cs_battle_elite @0x11888c0 sends
+  // 0x27FE and registers 0x2800 (sc_battle_elite); 0x27FF is not a reply id.
+  if (request_cmd == 0x27FE) return 0x2800;
   // 宝典 (M20_GERBOOK.md) is the one family whose replies are not request+1: the
   // client's cs_/sc_ pairs skip ids it uses for other commands, so the table has
   // to be listed. Anything not in it keeps the generic +1.
