@@ -396,7 +396,7 @@ exp20/rank1、Star5 10502 吃两份→exp20/rank0（exp5 表）、再吃预置 e
 > `medal_progress(role_id,battle_damage)` 表 + v85→v86 迁移；phase 79 增加
 > `123456789` 累计伤害落库、SIGKILL 后 type 17/21 进度 `888`/`1` 与 reload
 > 断言、v85 回拨删表后重建进度归零、v54 旧库一并重建 `medal_progress`；
-> phase 81 在领 type 17/21 任务前先注入真实伤害。断言共 **539 条**；schema v86；`stub_report` 408-848（含测试钩子 0xF005）。
+> phase 81 在领 type 17/21 任务前先注入真实伤害。断言共 **539 条**；schema v86；`stub_report` 401-855（新口径仅统计 protocol 命令，测试钩子 0xF005 不计入）。
 
 > M54 A4 新增 phase 139（新号闭环 + SIGKILL 恢复，无 schema 改动）：fresh DB
 > 新账号 login → 免费箱抽精灵/装备 → 上阵 → 经验果 → 副本 30001/30002 → 星箱 →

@@ -663,7 +663,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 - 结论：客户端入口可达但核心数值/概率/产物/次数与成本服务端表全部缺失，无法形成
   真实闭环，7 条均冻结移入 `M54_CLOSURE_SCOPE.md` §6，不写空 handler；无代码、
   schema 改动，`vertical_slice` 547 / `persistence_check` 500 / `stub_report`
-  359/897 不变。
+  353/903 不变。
 
 ---
 
@@ -878,7 +878,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   三表并核对行字段、SIGKILL 保留喂养/属性/冒险状态；SQL 改 evolved_count=4 后
   0x5745 解锁场景 2 幂等、再次 SIGKILL 保留且重放旧持久字段一致；回拨 v79 删除
   三表迁移重建空表并重置 info，共 **521 PASS**）；`stub_report --no-log` 当前
-  **380 implemented / 876 stubs**。
+  **374 implemented / 882 stubs**。
 
 ## 4.16 队伍标签/图标（M54 A2 切片 13）
 
@@ -933,7 +933,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   共 **555 PASS**）；`persistence_check.py` 新增 phase 134 三条（会话行为并
   直查 SQLite 四表行与 `PRAGMA user_version=81`；SIGKILL 重载并 `change_tag`
   回放后二次 SIGKILL 保留；回拨 v80 删四表迁移重建空表并重置状态，共
-  **524 PASS**）；`stub_report --no-log` 当前 **385 implemented / 871 stubs**。
+  **524 PASS**）；`stub_report --no-log` 当前 **379 implemented / 877 stubs**。
 
 ---
 
@@ -977,7 +977,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   `persistence_check.py` 新增 phase 135 三条（直查 `role_ger_skin`/`ger.skin_id`/
   `item` 与 v82；SIGKILL 后 ownership/选择保留并再选 0→1052；回拨 v81 删表并
   DROP COLUMN `ger.skin_id` 启动迁移重建、所有 skin_id 归 0 且重新选择未拥有回 2，
-  共 **527 PASS**）；`stub_report --no-log` 当前 **387 implemented / 869 stubs**。
+  共 **527 PASS**）；`stub_report --no-log` 当前 **381 implemented / 875 stubs**。
 
 ## 4.18 精灵特训（M54 A3 切片 15）
 
@@ -1039,7 +1039,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   phase 136 五步（直查四表与 v83、SIGKILL 保留、SQL 置满熟练切终极教官
   10007/3 奖励、击杀落 `ultimate_available=0`、再次 SIGKILL 保留、回拨 v82 删表
   迁移重建空表，共 **532 PASS**）；`stub_report --no-log` 当前
-  **392 implemented / 864 stubs**。
+  **386 implemented / 870 stubs**。
 
 ## 4.19 双打联赛（M54 A3 切片 16）
 
@@ -1115,7 +1115,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   `persistence_check.py` 新增 phase 137 三条（直查三表与 `user_version=84`；
   SIGKILL 保留分数 60/次数 3/阵容/战报且 replay 可用、times_buy 扣 10000 金币；
   回拨 v83 删三表启动迁移重建空表并重置周期/战报，共 **535 PASS**）；
-  `stub_report --no-log` 当前 **402 implemented / 854 stubs**。
+  `stub_report --no-log` 当前 **396 implemented / 860 stubs**。
 
 ## 4.20 道馆系统冻结（M54 A3 切片 17）
 
@@ -1164,7 +1164,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   奖励/拜师状态均无配置与跨角色状态来源，且依赖未实现的联盟大赛赛季；无法形成
   真实可验收闭环，9 条全部不写空 handler，保留 generated stub 并登记
   `M54_CLOSURE_SCOPE.md` §6。无代码/schema 改动，`vertical_slice` 572 /
-  `persistence_check` 535 / `stub_report --no-log` 402/854 不变。
+  `persistence_check` 535 / `stub_report --no-log` 396/860 不变。
 
 ## 4.21 3V3 积分赛展示查询冻结（M54 A3 切片 18）
 
@@ -1227,7 +1227,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   `M54_CLOSURE_SCOPE.md` §6，不写空 handler、保留 generated stub；同 owner
   其余写接口（刷新/战斗/调序/自己战报/回放等）仍留在 A3b-core 待整体设计，本次
   不改动。无代码/schema 改动（仍 v84），`vertical_slice` 572 /
-  `persistence_check` 535 / `stub_report --no-log` 402/854 不变。
+  `persistence_check` 535 / `stub_report --no-log` 396/860 不变。
 
 ## 4.22 极限挑战与无尽之塔冻结（M54 A3 切片 19）
 
@@ -1338,7 +1338,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 
 两条 owner 共 17 条按切片 19 冻结，无代码/schema 改动（仍 v84），
 `vertical_slice` 572 / `persistence_check` 535 / `stub_report --no-log`
-402/854 不变。
+396/860 不变。
 
 ## 4.23 王者争霸（华丽大赛）余量冻结（M54 A3 切片 20）
 
@@ -1403,7 +1403,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 - 冻结结论：原 UI 入口 `createEntryDialog` 返回 0，余量 7 条均为跨服周赛的
   报名/对阵/竞猜/决赛操作且无赛程、奖励、赔率或玩家池配置；不写空 handler，
   登记延期。无代码/schema 改动（仍 v84），`vertical_slice` 572 /
-  `persistence_check` 535 / `stub_report --no-log` 402/854 不变。
+  `persistence_check` 535 / `stub_report --no-log` 396/860 不变。
 
 ## 4.24 赏金/史诗副本（M54 A3 切片 21）
 
@@ -1458,8 +1458,8 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   `vertical_slice.py` 新增 3 条（信息/购买/通关/领奖/解锁与推送形状），
   `persistence_check.py` 新增 Phase 138 三条（直查三表、SIGKILL 后保留、
   回拨 v84 删三表迁移重建并保留角色）；全量 `vertical_slice` **575 PASS**、
-  `persistence_check` **538 PASS**、`stub_report --no-log` **407 implemented /
-  849 stubs**（-5 桩）、schema v85。
+  `persistence_check` **538 PASS**、`stub_report --no-log` **401 implemented /
+  855 stubs**（-5 桩）、schema v85。
 - 注意：本项与既有“悬赏任务”大厅逻辑（`onBountryStart` / `home
   bounty_info` / `post_bounty` / `0x4eec`）是两套不同系统，勿混淆。
 
@@ -1539,7 +1539,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   10 条全部保留 generated stub。
 - 冻结结论：登记本切片延期（`M54_CLOSURE_SCOPE.md` §6）。无代码/schema
   改动（仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
-  `stub_report --no-log` 407/849 不变。
+  `stub_report --no-log` 401/855 不变。
 
 ## 4.26 挑战 Boss 冻结（M54 A3 切片 23）
 
@@ -1609,7 +1609,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   不写空 handler。
 - 冻结结论：登记本切片延期（`M54_CLOSURE_SCOPE.md` §6）。无代码/schema
   改动（仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
-  `stub_report --no-log` 407/849 不变。
+  `stub_report --no-log` 401/855 不变。
 
 ## 4.27 冒险/战役冻结（M54 A3 切片 24）
 
@@ -1714,7 +1714,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
     当前客户端无调用点；不写空 handler，14 条全部保留 generated stub。
 - 冻结结论：登记本切片延期（`M54_CLOSURE_SCOPE.md` §6）。无代码/schema
   改动（仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
-  `stub_report --no-log` 407/849 不变。
+  `stub_report --no-log` 401/855 不变。
 
 ## 4.28 保卫营地冻结（M54 A3 切片 25）
 
@@ -1804,7 +1804,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   - 9 条全部保留 generated stub，不写空 handler；登记
     `M54_CLOSURE_SCOPE.md` §6。无代码/schema 改动（仍 v85），
     `vertical_slice` 575 / `persistence_check` 538 /
-    `stub_report --no-log` 407/849 不变。
+    `stub_report --no-log` 401/855 不变。
 
 ## 4.29 究极之洞（迷宫）冻结（M54 A3 切片 26）
 
@@ -1945,7 +1945,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   - 10 条全部保留 generated stub，不写空 handler；登记
     `M54_CLOSURE_SCOPE.md` §6。无代码/schema 改动（仍 v85），
     `vertical_slice` 575 / `persistence_check` 538 /
-    `stub_report --no-log` 407/849 不变。
+    `stub_report --no-log` 401/855 不变。
 
 ## 4.30 双子副本冻结（M54 A3 切片 27）
 
@@ -2069,7 +2069,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   - 14 条全部保留 generated stub，不写空 handler；登记
     `M54_CLOSURE_SCOPE.md` §6。无代码/schema 改动（仍 v85），
     `vertical_slice` 575 / `persistence_check` 538 /
-    `stub_report --no-log` 407/849 不变。
+    `stub_report --no-log` 401/855 不变。
 
 ## 4.31 农场大作战（阵营战）冻结（M54 A3 切片 28）
 
@@ -2191,13 +2191,13 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   - 14 条全部保留 generated stub，不写空 handler；登记
     `M54_CLOSURE_SCOPE.md` §6。无代码/schema 改动（仍 v85），
     `vertical_slice` 575 / `persistence_check` 538 /
-    `stub_report --no-log` 407/849 不变。
+    `stub_report --no-log` 401/855 不变。
 
 ## 4.32 迷雾探索冻结（M54 A3 切片 29）
 
 - 结论：`PM_CrossFogManager` 14 条 `cs_planeExplore_*` 命令仅做协议/入口/配表取证后
   冻结，全部保留 generated stub，不写空 handler；无代码/schema 改动（仍 v85），
-  `vertical_slice` 575 / `persistence_check` 538 / `stub_report --no-log` 407/849
+  `vertical_slice` 575 / `persistence_check` 538 / `stub_report --no-log` 401/855
   不变，登记 `M54_CLOSURE_SCOPE.md` §6。
 - 14 组请求/应答（全部与请求连续 `+1`，`frame.hpp` 无需额外登记）：
   - `0x62d4 cs_planeExplore_is_open → 0x62d5`：应答 `u8 stage`（0 关闭/1 进行中/
@@ -2293,7 +2293,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 
 - 结论：`PM_EatKingManager` 10 条 `cs_foodie_*` 命令仅做协议/入口/配表/客户端状态机取证后
   冻结，全部保留 generated stub，不写空 handler；无代码/schema 改动（仍 v85），
-  `vertical_slice` 575 / `persistence_check` 538 / `stub_report --no-log` 407/849
+  `vertical_slice` 575 / `persistence_check` 538 / `stub_report --no-log` 401/855
   不变，登记 `M54_CLOSURE_SCOPE.md` §6。
 - 10 组请求/应答（无推送命令；`0x4b0b→0x4b0d`、`0x4b12→0x4b14`、
   `0x4b15→0x4b17` 三组应答不连续，`frame.hpp::ResponseCommandFor` 未登记、
@@ -2386,7 +2386,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 - 结论：`PM_FishingMatchManager` 5 条 `cs_fishingCompetition_*` 命令仅做协议/入口/
   配表/客户端状态机取证后冻结，全部保留 generated stub，不写空 handler；无代码/
   schema 改动（仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
-  `stub_report --no-log` 407/849 不变，登记 `M54_CLOSURE_SCOPE.md` §6。
+  `stub_report --no-log` 401/855 不变，登记 `M54_CLOSURE_SCOPE.md` §6。
 - 5 组请求/应答 + 1 条推送（`0x565b→0x565d`、`0x565f→0x5661` 两组应答
   不连续，`frame.hpp::ResponseCommandFor` 均未登记，generated 分派按 `request+1`
   会回 `0x565c/0x5660`；中间 `0x565e` 是推送而非应答）：
@@ -2483,7 +2483,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 - 结论：`PM_FriendshipCompetitionManager` 21 条 `cs_friendshipCompetition_*` 命令
   仅做协议/入口/配表/客户端状态机取证后冻结，全部保留 generated stub，不写空
   handler；无代码/schema 改动（仍 v85），`vertical_slice` 575 /
-  `persistence_check` 538 / `stub_report --no-log` 407/849 不变，登记
+  `persistence_check` 538 / `stub_report --no-log` 401/855 不变，登记
   `M54_CLOSURE_SCOPE.md` §6。
 - 21 组请求/应答 + 2 条推送（5 组应答不连续：`0x58ad→0x58b0` +3、
   `0x58b5→0x58b7` +2、`0x58c4→0x58c6` +2、`0x58c7→0x58c9` +2、
@@ -2686,7 +2686,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   硬编码 0）。玩法核心是跨玩家全服排行榜（按精灵类型主榜/分榜）+ 排行与每日
   奖励发放，而突破自身也缺全部数值配表；单玩家无法构造真实排行、奖励档位、
   发奖扣费闭环，故 7 条全部保留 generated stub，无代码/schema 改动（仍 v85），
-  `vertical_slice` 575 / `persistence_check` 538 / `stub_report` 407/849
+  `vertical_slice` 575 / `persistence_check` 538 / `stub_report` 401/855
   不变。
 
 ---
@@ -2838,7 +2838,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   玩法核心是跨玩家匹配 + 实时对局 + 每日最高分累加全服排行 + 排行/局后/
   任务/充值奖励，缺全部奖励与状态配表且单玩家无法构造真实对手/排行/发奖，
   故 14 条全部保留 generated stub，无代码/schema 改动（仍 v85），
-  `vertical_slice` 575 / `persistence_check` 538 / `stub_report` 407/849
+  `vertical_slice` 575 / `persistence_check` 538 / `stub_report` 401/855
   不变。
 
 ---
@@ -2997,7 +2997,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   缺失；核心数值/棋盘/战斗配表缺失且 `challenge_level` stub 阻断进图，单玩家
   无法用真实数据闭环，故 8 条全部保留 generated stub，无代码/schema 改动
   （仍 v85），`vertical_slice` 575 / `persistence_check` 538 / `stub_report`
-  407/849 不变。
+  401/855 不变。
 
 ## 4.39 宝可梦消消乐冻结（M54 A3 切片 36）
 
@@ -3164,7 +3164,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   奖励及每关全服排行，关键配表与全部状态缺失且连 `info`/`enter`/`check`
   应答都不成帧，单玩家无法用真实数据闭环；11 条保留 generated stub，无代码/
   schema 改动（仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
-  `stub_report` 407/849 不变。
+  `stub_report` 401/855 不变。
 
 ## 4.40 主题BOSS（王者Boss）冻结（M54 A3 切片 37）
 
@@ -3334,7 +3334,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   全服排行、历史/首杀与代金券钱包及支付核销，关键配表和全部状态缺失且多条
   应答不成帧，单玩家无法用真实数据闭环；13 条保留 generated stub，无代码/
   schema 改动（仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
-  `stub_report` 407-849 不变。
+  `stub_report` 401-855 不变。
 
 ## 4.41 世界地图/异兽入侵冻结（M54 A3 切片 38）
 
@@ -3476,7 +3476,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
   `world.hpp`/`frame.hpp`/`main.cpp`/`vertical_slice`/`persistence_check`
   零命中本玩法；9 条保留 generated stub，不写空 handler，无代码/schema 改动
   （仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
-  `stub_report` 407-849 不变。
+  `stub_report` 401-855 不变。
 
 ## 4.42 M46c-17：修养生息与 K.O 决斗强化（37141/37139/47138/47139）
 
@@ -3516,7 +3516,7 @@ u16 命格行数 (+ n×TK_ZItemAttribute::Read)
 `{100,110,120,130,140,140,140,140}`、1002 满血复活仅一次、1007/1009
 128 seed 均值、1010 HP 与 17348/27348 必杀后叠层增伤。未改 schema，
 `--self-test` 全通过；`vertical_slice` 575 / `persistence_check` 538 /
-`stub_report` 407-849 保持不变。
+`stub_report` 401-855 保持不变。
 
 ## 4.44 M46g 收口：0x4D61 奖章任务真实进度与 schema v86
 
@@ -3550,7 +3550,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
 验证：`vertical_slice.py` 576 PASS（新增 0x4D61 真实进度/拆档/0x4D61 推送
 断言并把奖章任务初始进度改为 0）、`persistence_check.py` 539 PASS（phase 79
 增加 `medal_progress` 持久化、v85→v86 迁移与 v54 旧库 fixture，phase 81 补
-伤害后领奖）；`stub_report` 408-848（新增测试钩子 0xF005 计入 implemented，无客户端协议变化）。
+伤害后领奖）；`stub_report` 401-855（新口径仅统计 protocol 命令，测试钩子 0xF005 不计入 implemented；无客户端协议变化）。
 
 
 ## 4.45 M46j：mirror/shadow 奖章穿戴约束
@@ -3729,7 +3729,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   拒绝，`src/world.cpp:3379` 的队伍精灵字段恒 0；`vertical_slice` 与
   `persistence_check` 零命中。18 条保留 generated stub，无代码/schema 改动，
   基线维持 `vertical_slice` 577 / `persistence_check` 543 /
-  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。
+  `stub_report --no-log` 401 implemented + 855 stubs（仍 v86）。
 
 ## 4.51 符文争夺战冻结（M54 A3 切片 40）
 
@@ -3792,7 +3792,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   `vertical_slice`/`persistence_check` 仅 M40/M70 的默认 info 断言，其余零命中。
   8 条保留 generated stub 并移入延期；无代码/schema 改动，基线维持
   `vertical_slice` 577 / `persistence_check` 543 /
-  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。
+  `stub_report --no-log` 401 implemented + 855 stubs（仍 v86）。
 
 ---
 
@@ -3926,7 +3926,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   与 `persistence_check` 对 `hron/huarong` 零命中。13 个请求（含未登记 0x2c73）
   保留现状不写空 handler，登记入 §6 延期；无代码/schema 改动，基线维持
   `vertical_slice` 577 / `persistence_check` 543 /
-  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。
+  `stub_report --no-log` 401 implemented + 855 stubs（仍 v86）。
 
 ---
 
@@ -4000,7 +4000,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   与跨玩家排名/防守/赛季状态，单服单玩家无法形成“进入→刷新对手→战斗→积分→
   领奖/商店”的真实闭环；12 条保留现状并移入 §6，不写空 handler。基线维持
   `vertical_slice` 577 / `persistence_check` 543 /
-  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。
+  `stub_report --no-log` 401 implemented + 855 stubs（仍 v86）。
 
 ---
 
@@ -4137,7 +4137,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   跨服公会战受 ≥20 人公会与跨服匹配/赛季状态阻断，均无法在单服单玩家形成
   真实闭环；17 条保留现状并移入 §6，不写空 handler。基线维持
   `vertical_slice` 577 / `persistence_check` 543 /
-  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。
+  `stub_report --no-log` 401 implemented + 855 stubs（仍 v86）。
 
 ---
 
@@ -4274,7 +4274,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   每周赛季重置，并依赖跨战区排名和至尊杯/竞猜，单服单玩家无法形成真实闭环；
   19 条保留现状并移入 §6，不写空 handler。基线维持
   `vertical_slice` 577 / `persistence_check` 543 /
-  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。
+  `stub_report --no-log` 401 implemented + 855 stubs（仍 v86）。
 
 ---
 
@@ -4333,7 +4333,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   12 条已登记 `cs_race_*`（外加 2 条 null cmd）全部保留 generated stub，
   不写空 handler、不做无意义接线；与切片 20 的 `PM_LayerKingRaceInterface`
   余量冻结合并登记到 §6。无代码/schema 改动；基线维持 `vertical_slice` 577 /
-  `persistence_check` 543 / `stub_report --no-log` 408 implemented + 848
+  `persistence_check` 543 / `stub_report --no-log` 401 implemented + 855
   stubs（仍 v86）。
 
 ---
@@ -4440,7 +4440,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   7 条保留 generated stub、不写空 handler，与切片 18 的 3 条展示查询合并
   登记到 `M54_CLOSURE_SCOPE.md` §6 延期；无代码/schema 改动，基线维持
   `vertical_slice` 577 / `persistence_check` 543 / `stub_report --no-log`
-  408 implemented + 848 stubs（仍 v86）。
+  401 implemented + 855 stubs（仍 v86）。
 
 
 ---
@@ -4576,7 +4576,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
 - 冻结结论：`PM_PVP8RanksManager` 10 条全部保留 generated stub，不写空
   handler、不接线；连同 `0x4144` 死协议一并登记 `M54_CLOSURE_SCOPE.md` §6
   延期。无代码/schema 改动，基线维持 `vertical_slice` 577 /
-  `persistence_check` 543 / `stub_report --no-log` 408 implemented + 848
+  `persistence_check` 543 / `stub_report --no-log` 401 implemented + 855
   stubs（仍 v86）。下一候选为独立 owner `PM_WorldPVP8RanksManager`（type 817
   跨服竞技场，11 条 0x4165..0x417b，含 `world_eight_pvpranks_reward` 8 领域
   奖励/奖金池/月末排行与赛季时钟，需另行取证）。
@@ -4729,7 +4729,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   闭环。11 条全部保留 generated stub、不写空 handler，登记
   `M54_CLOSURE_SCOPE.md` §6 延期；无代码/schema 改动，基线维持
   `vertical_slice` 577 / `persistence_check` 543 / `stub_report --no-log`
-  408 implemented + 848 stubs（仍 v86）。下一候选为 `PM_LastAlienWarDataManager`
+  401 implemented + 855 stubs（仍 v86）。下一候选为 `PM_LastAlienWarDataManager`
   （7 条，0x354f..0x355c）。
 
 ---
@@ -4857,7 +4857,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   账号只能返回空列表或伪造战报/资格。7 条全部保留 generated stub、不写空
   handler，登记 `M54_CLOSURE_SCOPE.md` §6 延期；无代码/schema 改动，基线
   维持 `vertical_slice` 577 / `persistence_check` 543 /
-  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
+  `stub_report --no-log` 401 implemented + 855 stubs（仍 v86）。下一候选为
   `PM_LeagueContestManager`（13 条）。
 
 ---
@@ -5010,7 +5010,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   形成真实状态、扣费、战斗与发奖闭环，13 条全部保留 generated stub、不写
   空 handler，登记 `M54_CLOSURE_SCOPE.md` §6 延期；无代码/schema 改动，基线
   维持 `vertical_slice` 577 / `persistence_check` 543 /
-  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
+  `stub_report --no-log` 401 implemented + 855 stubs（仍 v86）。下一候选为
   `PM_AlubsManager`（28 条）。
 
 ## 4.62 阿努比斯之门冻结（M54 A3 切片 51）
@@ -5205,7 +5205,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   结算闭环，28 条全部保留 generated stub、不写空 handler，登记
   `M54_CLOSURE_SCOPE.md` §6 延期；无代码/schema 改动，基线维持
   `vertical_slice` 577 / `persistence_check` 543 /
-  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
+  `stub_report --no-log` 401 implemented + 855 stubs（仍 v86）。下一候选为
   `TK_GroupData`（12 条）。
 
 ## 4.63 组队系统冻结（M54 A3 切片 52）
@@ -5335,7 +5335,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   也不能为 solo 队伪造 type 2/3 而破坏切片 16 的 solo 语义。因此 9 条保留
   generated stub、不写空 handler，登记 `M54_CLOSURE_SCOPE.md` §6 延期；无代码/
   schema 改动，基线维持 `vertical_slice` 577 / `persistence_check` 543 /
-  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
+  `stub_report --no-log` 401 implemented + 855 stubs（仍 v86）。下一候选为
   `PM_MMOCampaignManager`（5 条）。
 
 ## 4.64 新世界/迷宫（`PM_MMOCampaignManager`）冻结（M54 A3 切片 53）
@@ -5493,7 +5493,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   故全部保留 generated stub、不写空 handler，登记
   `M54_CLOSURE_SCOPE.md` §6 延期；无代码/schema 改动，基线维持
   `vertical_slice` 577 / `persistence_check` 543 / `stub_report --no-log`
-  408 implemented + 848 stubs（仍 v86）。下一候选为 `PM_MatchManager`
+  401 implemented + 855 stubs（仍 v86）。下一候选为 `PM_MatchManager`
   （2 条）。
 
 ## 4.65 卡洛斯/巨龙遗迹/卡拉狄加/双子匹配准备室（`PM_MatchManager`）冻结（M54 A3 切片 54）
@@ -5611,7 +5611,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   只会返回无法被客户端房间状态消费的数据，属于空 handler。故 2 条保留
   generated stub，登记 §6 延期；无代码/schema 改动，基线维持
   `vertical_slice` 577 / `persistence_check` 543 / `stub_report --no-log`
-  408 implemented + 848 stubs（仍 v86）。下一候选为 `PM_GuideFightManager`
+  401 implemented + 855 stubs（仍 v86）。下一候选为 `PM_GuideFightManager`
   （1 条）。
 
 ## 4.66 登录页演示战/新手引导（`PM_GuideFightManager`）冻结（M54 A3 切片 55）
@@ -5722,7 +5722,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   `PM_LayerDoubleBattle` 的本地演示而非带状态/奖励的独立协议闭环。按规则
   1 条保留 generated stub、登记 §6，不写空 handler；无代码/schema 改动，
   基线维持 `vertical_slice` 577 / `persistence_check` 543 /
-  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
+  `stub_report --no-log` 401 implemented + 855 stubs（仍 v86）。下一候选为
   `PM_LayerDungeonUnit`（1 条）。
 
 ## 4.67 冒险（`xml/functions` type 303「冒险」，内部类 `PM_LayerDungeonUnit`）冻结（M54 A3 切片 56）
@@ -5799,7 +5799,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   均无奖励闭环；`protocol.yaml` 把请求与应答都误记为空并导致空体 `0x27E1`
   应答。按规则 1 条保留 generated stub、登记 §6，不写空 handler；无代码/schema
   改动，基线维持 `vertical_slice` 577 / `persistence_check` 543 /
-  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
+  `stub_report --no-log` 401 implemented + 855 stubs（仍 v86）。下一候选为
   `PM_DojangManager`（4 条）。
 
 ## 4.68 冒险 Boss 奖励信息（`xml/functions` type 303「冒险」，内部类 `PM_AbsolvedInterface`）冻结（M54 A3 切片 57）
@@ -5857,7 +5857,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   `0x27da` 下发，现有 `chapter_reward.boss_claimed` 与 `boss_reward` 配表已
   支撑真实领取闭环；保留 generated stub、登记 §6，不写空 handler。无代码/
   schema 改动，基线维持 `vertical_slice` 577 / `persistence_check` 543 /
-  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
+  `stub_report --no-log` 401 implemented + 855 stubs（仍 v86）。下一候选为
   `PM_ConquestManager`（19 条）。
 
 ## 4.69 征服之岛（`xml/functions` type 728「征服之岛」，内部类 `PM_ConquestManager`）冻结（M54 A3 切片 58）
@@ -5963,7 +5963,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   角色列或内存结构，`src/world.cpp` 无 `0x53FD..0x542E` 任何路由/推送，
   `include/pkq/world.hpp` 无相关常量；`tools/vertical_slice.py` 与
   `tools/persistence_check.py` 零命中；`stub_report --no-log` 中该 owner 19 条
-  全部为 stub（总基线 1256 命令 / 408 implemented / 848 stubs）。跨服 10V10
+  全部为 stub（总基线 1256 命令 / 401 implemented / 855 stubs）。跨服 10V10
   需要匹配服、两个 10 人阵营、共享据点/双方 BOSS 血量与 30 分钟计时、实时
   移动/攻击/占领/技能同步与赛后邮件，单服单账号无法构造可信对手/队友或权威
   战场状态；写空 handler 也只能返回伪造数据。
@@ -5972,7 +5972,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   信息，但战场状态由跨服推送 `0x5418/0x542a..0x542d` 驱动）。按 A 口径不实现
   跨服玩法，19 条保留 generated stub 并登记 §6；无代码/schema 改动，基线维持
   `vertical_slice` 577 / `persistence_check` 543 / `stub_report --no-log`
-  408 implemented + 848 stubs（仍 v86）。下一候选为 `PM_GalacticaManager`
+  401 implemented + 855 stubs（仍 v86）。下一候选为 `PM_GalacticaManager`
   （18 条）。
 
 ## 4.70 卡拉狄加（`xml/functions` type 707「卡拉狄加」，内部类 `PM_GalacticaManager`）冻结（M54 A3 切片 59）
@@ -6100,7 +6100,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   角色列或内存结构，`src/world.cpp` 无 `0x3C8D..0x3CC6` 任何路由/推送，
   `include/pkq/world.hpp` 仅注释提及；`tools/vertical_slice.py` 与
   `tools/persistence_check.py` 零命中；`stub_report --no-log` 中该 owner 18 条
-  全部为 stub（总基线 1256 命令 / 408 implemented / 848 stubs），对应
+  全部为 stub（总基线 1256 命令 / 401 implemented / 855 stubs），对应
   `generated_handlers.cpp:5255-5442`、注册表 `:17984-18001`。跨服 10V10 需要
   匹配服（准备室 `0x520a/0x520e/0x5214` 在切片 54 已冻结）、两个 10 人阵营、
   共享资源舰实例/归属/登舰人数/停机坪/移动与战斗同步、30 分钟计时、500 分
@@ -6114,7 +6114,7 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   已实现的单机 `PM_KarosManager` 卡洛斯状态，不能拿卡洛斯状态冒充 10V10。
   按 A 口径不实现跨服玩法，18 条保留 generated stub 并登记 §6；无代码/schema
   改动，基线维持 `vertical_slice` 577 / `persistence_check` 543 /
-  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。A3b 跨服/登记项
+  `stub_report --no-log` 401 implemented + 855 stubs（仍 v86）。A3b 跨服/登记项
   剩余 owner 清零，A 口径内无下一候选 owner。
 
 ---

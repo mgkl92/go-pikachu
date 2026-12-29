@@ -75,7 +75,7 @@
 > phase 92 切片 6 四条、phase 93 切片 7 五条、phase 94 切片 8 三条、
 > phase 95 切片 9 三条、phase 96 切片 10 三条、phase 97 切片 11 三条、
 > phase 98 切片 12 四条、phase 99 切片 13 三条、phase 100 切片 14 五条、phase 101 切片 15 五条、phase 102 切片 16 五条、phase 103 切片 17 四条、phase 104 切片 18 三条、phase 105 切片 19 两条、phase 106 切片 20 三条、phase 107 切片 21 四条、phase 108 切片 22 两条、phase 109 切片 23 五条、phase 110 切片 24 七条、phase 111 切片 25 七条、phase 112 切片 26 六条、phase 113 切片 28 五条、phase 114 切片 30 四条、phase 115 切片 31 两条、phase 116 切片 32 三条、phase 117 切片 33 三条、phase 118 切片 34 两条）、
-> `stub_report --no-log` **344 implemented / 912 stubs**；
+> `stub_report --no-log` **338 implemented / 918 stubs**；
 > build / `--self-test` / ctest 1/1 全绿。
 
 ---
@@ -188,7 +188,7 @@
     公会名截断碰撞会导致与 M41 无关的膜拜用例失败）。
 - `tools/persistence_check.py`：**259 PASS**（M41 净 +4；phase 71 五条，`SCHEMA_VERSION=52`）。
 - `python3 tools/stub_report.py --no-log`：
-  **255 implemented / 1001 stubs**（本轮 +2 implemented / −2 stubs）。
+  **249 implemented / 1007 stubs**（本轮 +2 implemented / −2 stubs）。
 
 ---
 
@@ -1379,8 +1379,8 @@
     自足、无服务端状态可覆盖的协议。两项均不写空 handler，保持既有 generated
     stub 并登记到 `M54_CLOSURE_SCOPE.md` §6 延期/不可达/死协议清单。
   - 无代码改动、无 schema 迁移、无状态写入，`vertical_slice` 仍 **524 PASS**、
-    `persistence_check` 仍 **422 PASS**、`stub_report --no-log` 仍 **335 implemented /
-    921 stubs**；参见 `M7_PERSISTENCE.md`。
+    `persistence_check` 仍 **422 PASS**、`stub_report --no-log` 仍 **329 implemented /
+    927 stubs**；参见 `M7_PERSISTENCE.md`。
 
 ## 33. 切片 28：Alpha 精灵（`cs_alphaGer_bagList 0x48A9` / `cs_alphaGer_attr 0x48AD` / `cs_alphaGer_up_fight 0x48B1` / `cs_alphaGer_down_fight 0x48B3`）
 
@@ -1425,7 +1425,7 @@
   - `persistence_check.py` 新增 phase 113（共 427 PASS，5 条）：拒绝路径不落库、
     上阵槽 2 写 `role_formation`、SIGKILL 保 uid/属性/槽 2 与换槽 1 顶替、
     再 SIGKILL 下阵删行且二次下阵回 2、最终 SIGKILL 保留 38010 且 schema 仍 v71。
-  - `stub_report --no-log`：**339 implemented / 917 stubs**（较切片 27 减少 4 条）；
+  - `stub_report --no-log`：**333 implemented / 923 stubs**（较切片 27 减少 4 条）；
     build / `--self-test` / ctest 全绿。
 
 ## 34. 切片 29：Alpha 精灵升级取证与冻结（`cs_alphaGer_level_up 0x48B5`）
@@ -1451,8 +1451,8 @@
   - `0x48B5` 属于无调用点、无入口、响应无状态效果的残留死协议；不写空 handler，
     保持既有 generated stub 并登记到 `M54_CLOSURE_SCOPE.md` §6。
   - 无代码改动、无 schema 迁移、无状态写入，`vertical_slice` 仍 **528 PASS**、
-    `persistence_check` 仍 **427 PASS**、`stub_report --no-log` 仍 **339 implemented /
-    917 stubs**；参见 `M7_PERSISTENCE.md`。
+    `persistence_check` 仍 **427 PASS**、`stub_report --no-log` 仍 **333 implemented /
+    923 stubs**；参见 `M7_PERSISTENCE.md`。
 
 ## 35. 切片 30：Alpha 精灵巨化经验（`cs_alphaGer_up_enormous_exp 0x48C7`）
 
@@ -1516,7 +1516,7 @@
     后 1000/2 保留且最后 33115 归零删行；2024×33117 封顶并二次/三次 SIGKILL
     保留、再升回 3；回拨 v71 `ger` fixture 无三列启动自动迁移到 v72 且旧行读回
     0/0/0。
-  - `stub_report --no-log`：**340 implemented / 916 stubs**（较切片 29 减少 1 条）；
+  - `stub_report --no-log`：**334 implemented / 922 stubs**（较切片 29 减少 1 条）；
     build / `--self-test` / ctest 全绿。
 - 参见 `M7_PERSISTENCE.md`（v72 `ger` 三列与迁移）。
 
@@ -1560,7 +1560,7 @@
     钻石/Alpha 阶位/魂/迷你尾部全 0 且帧恰好耗尽。
   - `persistence_check.py` phase 115（2 条，共 433 PASS）：验证背包 3 件神装返回行与
     `item` 持久化行；SIGKILL 后 `0x4910` 仍返回同样 3 行与属性且 schema 保持 v72。
-  - `stub_report --no-log`：**341 implemented / 915 stubs**（较切片 30 减少 1 条）；
+  - `stub_report --no-log`：**335 implemented / 921 stubs**（较切片 30 减少 1 条）；
     build / `--self-test` / ctest 1/1 / `skill_coverage --no-aux --self-check` 全绿。
 - 参见 `M7_PERSISTENCE.md`（phase 115，无 schema 变更）。
 
@@ -1633,7 +1633,7 @@
   断言自动迁移重建空表、`item` 行仍保留、`0x4910` 回 4 件无芯片。
 - `src/main.cpp` self-test 增加 `ResponseCommandFor(0x4913)==0x4914` 断言与
   `xml/diamond_choose` 六行 fixture，并断言六个映射与未知 Type 返回 0。
-- `stub_report --no-log`：**342 implemented / 914 stubs**（较切片 31 减少 1 条）。
+- `stub_report --no-log`：**336 implemented / 920 stubs**（较切片 31 减少 1 条）。
 
 - 参见 `M7_PERSISTENCE.md`（v73 `item_alpha_diamond`、phase 116）。
 
@@ -1695,7 +1695,7 @@
   `item_equip` 测试物品行数为 0；成功落库 `item_equip` 四行（17101@0x41、
   23517@0x31、40003@0x28、40007@0x27）且老 40001 行删除、`0x4910` 回显；SIGKILL
   后 `0x296D`/`0x4910` 与 DB 四行保留、schema 保持 v73。
-- `stub_report --no-log`：**343 implemented / 913 stubs**（较切片 32 减少 1 条）。
+- `stub_report --no-log`：**337 implemented / 919 stubs**（较切片 32 减少 1 条）。
 
 - 参见 `M7_PERSISTENCE.md`（无 schema 变更、phase 117）。
 
@@ -1740,7 +1740,7 @@
   schema v73。
 - `src/main.cpp` self-test 增加 `ResponseCommandFor(0x4917)==0x491A`、fixture
   `xml/item/diamond_quality` 五条解析与成本 helper 断言。
-- `stub_report --no-log`：**344 implemented / 912 stubs**（较切片 33 减少 1 条）。
+- `stub_report --no-log`：**338 implemented / 918 stubs**（较切片 33 减少 1 条）。
 
 - 参见 `M7_PERSISTENCE.md`（无 schema 变更、phase 118）。
 
@@ -1791,7 +1791,7 @@
   （余 50）与 10 级封顶回 2 不扣料，再次 SIGKILL 保留 `item_level`/`item`/
   schema v73。
 - `src/main.cpp` self-test 增加 `ResponseCommandFor(0x491B)==0x491C`。
-- `stub_report --no-log`：**345 implemented / 911 stubs**（较切片 34 减少 1 条）。
+- `stub_report --no-log`：**339 implemented / 917 stubs**（较切片 34 减少 1 条）。
 
 ## 41. 切片 36：Alpha 神装精炼阶位（`cs_alphaEquip_alphaRank 0x491E → 0x491F`、`cs_alphaEquip_alphaRankUp 0x4920 → 0x4921`）
 
@@ -1856,7 +1856,7 @@
   升 0→2 落 `item_alpha_rank` 与 `item` 行、SIGKILL 保留、roll 失败消耗 30 保
   rank 后升 3、选卷轴提升到 9900 升 4 并耗 1 卷、v73 删表回拨迁移重建空表且
   保留物品、持久化 rank20 的满阶查询/0x4910 双倍模板属性与 rankUp 拒绝。
-- schema **v74**、`stub_report --no-log`：**347 implemented / 909 stubs**。
+- schema **v74**、`stub_report --no-log`：**341 implemented / 915 stubs**。
 
 ## 42. 切片 37：Alpha 神装卸下（`cs_alphaEquip_down_equip_pos 0x4922 → 0x4923`）
 
@@ -1899,7 +1899,7 @@
   四件神装落 `item_equip`，卸剑后 DB 只删剑行且 SIGKILL 保留，mode 2 不改状态，
   再卸盾/图腾/迷你后 `item_equip` 仅余基线行、五件物品仍在 `item` 表、
   schema 保持 v74。
-- `stub_report --no-log`：**348 implemented / 908 stubs**。
+- `stub_report --no-log`：**342 implemented / 914 stubs**。
 
 ## 43. 切片 38：Alpha 神装洗灵（`cs_alphaEquip_spirit 0x4925 → 0x4926`）
 
@@ -1972,7 +1972,7 @@
   用 42004 覆盖剑精魄并消费材料；再次 SIGKILL 保留；删除 `item_alpha_soul`
   并回拨 `user_version=74` 后启动自动迁移到 v75、表为空、`item` 行不变且
   `0x4910` 无精魄。
-- `stub_report --no-log`：**349 implemented / 907 stubs**。
+- `stub_report --no-log`：**343 implemented / 913 stubs**。
 
 ## 44. 遗留 / 待办
 

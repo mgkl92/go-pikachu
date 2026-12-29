@@ -727,7 +727,7 @@ python3 tools/skill_coverage.py --self-check
   `SELF-CHECK PASSED: 20 representatives, 20 families covered`。
 - `persistence_check.py --port 12388 --db /tmp/pkq_m46_pc.db` 通过
   `ALL CHECKS PASSED`（266 PASS）；`stub_report.py --no-log` 为
-  `259 implemented / 997 stubs`。
+  `253 implemented / 1003 stubs`。
 - `vertical_slice.py` 在临时端口/临时 DB 上复跑时观察到既有失败：
   第一账号运行中日签随机抽到 20001（精灵球），导致后面
   “无货币抽卡应 status=5”的 2 条断言失败；同库第二账号又因前次账号残留
@@ -1179,7 +1179,7 @@ python3 tools/vertical_slice.py 12392 z46c1z
   与 `--cpp` 输出逐字节一致；
 - `persistence_check.py`：`ALL CHECKS PASSED`（269 PASS，schema 仍为 v53，无迁移）；
 - `vertical_slice.py`：`ALL CHECKS PASSED`（419 PASS ×2），临时服务/DB 已清理，
-  未触碰 12381/12380；`stub_report.py --no-log` 保持 `262 implemented / 994 stubs`。
+  未触碰 12381/12380；`stub_report.py --no-log` 保持 `256 implemented / 1000 stubs`。
 
 ### 8.9 M46c-2：查克拉资源与鬼影标记
 
@@ -2787,7 +2787,7 @@ python3 tools/vertical_slice.py 23693 m46fb
   1001 选后 SIGKILL 保留 `role_trainer`、clear 后删行并跨重启保持、v56→v57 幂等迁移）
   与 `vertical_slice.py` 1 条协议切片（435→436 PASS）；`--self-test` 补 111000..114000
   四树同系全额/异系折半/无专精不生效、四组系别映射、空专精同 seed 日志完全一致。
-- `stub_report.py --no-log`：285 implemented / 971 stubs；`--self-test`、ctest 1/1、
+- `stub_report.py --no-log`：279 implemented / 977 stubs；`--self-test`、ctest 1/1、
   `git diff --check` 全绿；测试仅使用临时端口与临时库，未触碰 12381/12380。
 
 ### 8.32 M46g 复核与真机取证：槽位/状态码/任务行已修正，剩余未知项
@@ -2974,7 +2974,7 @@ M46g 当时验证基线（临时高端口 + `/tmp` 新库）：`vertical_slice.p
   补 128-seed 均值与一次性复活断言。
 
 均无协议/schema 改动；`--self-test`、ctest 全部通过；`vertical_slice` 575、
-`persistence_check` 538、`stub_report` 407-849 不变。
+`persistence_check` 538、`stub_report` 401-855 不变。
 
 ### 8.36 M46g 收口：0x4D61 真实触发源（type 17/21 战斗累计，schema v86）
 
@@ -2993,7 +2993,7 @@ M46g 当时验证基线（临时高端口 + `/tmp` 新库）：`vertical_slice.p
 充值/捕捉/消消乐/友谊等），按冻结规则保留合成 `need` 并登记
 `M54_CLOSURE_SCOPE.md` §6。测试：`vertical_slice` 576 PASS，
 `persistence_check` 539 PASS（phase 79/81 + v85→v86 fixture），`stub_report`
-408-848（测试钩子 0xF005 计入 implemented）。
+401-855（新口径仅统计 protocol 命令，测试钩子 0xF005 不计入 implemented）。
 
 ### 8.37 M46j：mirror/shadow 奖章穿戴约束（无 schema 改动）
 

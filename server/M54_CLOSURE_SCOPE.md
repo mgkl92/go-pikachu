@@ -3,7 +3,7 @@
 > 目标：在进入服务器/客户端代码整理前，把“主流程可进入的养成 + 核心战斗 + 经济闭环”
 > 全部做成真实协议、真实状态与持久化断言；其它活动/跨服/排行长尾只登记，不阻塞冻结。
 > 基线（当前）：schema **v86**，`vertical_slice` **577 PASS**，`persistence_check` **543 PASS**,
-> `stub_report --no-log` **408 implemented / 848 stubs**。
+> `stub_report --no-log` **401 implemented / 855 stubs**。
 >
 > 说明：`callers` 来自 `reverse/code/readable/<owner>/<name>.c` 的静态调用数量，
 > 只表示客户端调用点数量，不代表入口一定可达；逐条开工仍需按既有流程做反编译与入口确认。
@@ -145,13 +145,13 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 
 > 注：`TK_NodeHuLao` 是客户端历史内部类名，`PM_LLTowerInterface`（type 202「铃铃塔」）仅是受 `getIsHulaoOnLine` 控制的旧限时活动入口，`function_rule` 无对应规则、当前服务端也无活动状态，属于当前《去吧皮卡丘》不可进入的残留，直接忽略。另一组内部类 `TK_LayerHuaRong` / `TK_NodeHuaRong` 对应 type 203 当前玩法「无尽深渊」（`function_rule` 705 与 `huarong_*` 配表），不按旧名「华容道」处理。
 
-- **A3b 进展**：切片 59 已完成卡拉狄加（`xml/functions:120` type 707「卡拉狄加」、`xml/courtmoudle:65`，内部类 `PM_GalacticaManager`）18 条请求取证冻结（`0x3c8d info`/`0x3c8f sign`/`0x3c91 buy`/`0x3c9e war_base_info`/`0x3ca0 self`/`0x3ca2 mov`/`0x3ca4 attack`/`0x3ca9 dtl`/`0x3cab replay`/`0x3cad mov_stop`/`0x3cb2 talk`/`0x3cb3 get_talk`/`0x3cb5 get_rank`/`0x3cb9 reborn`/`0x3cbb unrequest`/`0x3cbd mov_in`/`0x3cbf use_plane_skill`/`0x3cc5 use_plane_laser`；跨服 10V10 匹配/双 10 人战场/资源舰，规则 `xml/function_rule:48`，`xml/item/galacticamine` 仅 14 终点 + 3 舰型贴图/速度，缺资源舰实例/得分/复活/奖励/赛季表，schema v86 无相关表，18 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.70），叠加此前切片 58 已完成（`xml/functions:124` type 728「征服之岛」、`xml/courtmoudle:67`，内部类 `PM_ConquestManager`）19 条请求取证冻结（`0x53fd sign`/`0x53ff buy`/`0x5401 info`/`0x5403 unrequest`/`0x5406 war_base_info`/`0x5408 role_dtl`/`0x540a move`/`0x540c stop`/`0x540e centre_dtl`/`0x5410 attack`/`0x5412 centre_occupy`/`0x5414 reborn`/`0x5416 replay`/`0x541e self`/`0x5420 get_rank`/`0x5423 talk`/`0x5424 get_talk`/`0x5428 use_plane_skill`/`0x542e use_plane_laser`，应答 `0x53fe/0x5400/0x5402/0x5404/0x5407/0x5409/0x540b/0x540d/0x540f/0x5411/0x5413/0x5415/0x5417/0x541f/0x5421/0x5425/0x5427/0x5429/0x542f`；入口 `PM_LayerUnionPlaneSign::onConquestClick` 只发 `info+war_base_info`，战场依赖 10V10 跨服匹配与 `0x5418/0x542a..0x542d` 等推送，单服单账号无入口与状态源；`war_base_info/self/update_war` 是含玩家/据点/BOSS/炸弹数组的变量长结构，`protocol.yaml:1659-1830` 多处误记 `signed char`/漏数组/空激光请求，且 `0x5423→0x5427` 非 +1 未映射到 `ResponseCommandFor`，generated 19 条 stub 只写零、部分不读入参；配表仅 `xml/item/conquerisland` 7 据点美术、规则 728 文案、`email_system` 1138-1141 战报与 `item` 20040 荣誉货币，缺匹配/阵营/据点坐标/BOSS 数值/奖励赛季表，schema v86 无相关表，19 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.69），叠加此前切片 57 已完成冒险 Boss 奖励信息（`xml/functions:90` type 303「冒险」，内部类 `PM_AbsolvedInterface`）1 条请求取证冻结（`0x27f3 cs_battle_get_boss_reward_info` → `0x27f4` 读 `u8 status,u8 skipped,u16 chapterId`，status 4/5/6 匹配当前章时改 `PM_NodeAbsolvedIland+0x288` 按钮状态；发送函数 `callers=[]` 全库零调用，`xml/chapter/boss_reward` 190 章/765 奖励已由 `0x27d9→0x27da` 下发 4/5/6、`0x27f1→0x27f2` 领取并落 `chapter_reward.boss_claimed`，`protocol.yaml:444-449` 记空应答且 generated 会发空体 `0x27f4`；1 条保留 generated stub 并登记 §6；另复核切片 56 记录的下一候选 `PM_DojangManager` 4 条已由 M11 全部落地、当前无桩；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.68），叠加此前切片 56 已完成冒险（`xml/functions:90` type 303「冒险」，内部类 `PM_LayerDungeonUnit`）1 条请求取证冻结（`0x27e0 cs_battle_perfect_reward` → `0x27e1 sc_battlt_perfect_reward` 读 `u8 status`，status 1 调空函数 `showReward` + `PM_BattleInfo::setPerfect`；发送函数 `callers=[]` 且不在 CCB selector，`getPerfect` 零读取且 `0x27dc sc_battle_info` 已下发 `ChapterPerfect` 标志，配表无 perfect 条件/奖励，`protocol.yaml:4827-4831` 误记空请求/空应答，generated 空响应盲读；1 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.67），叠加此前切片 55 已完成登录页演示战/新手引导（无 `xml/functions` 类型，内部类 `PM_GuideFightManager`）1 条请求取证冻结（`0x2722 cs_account_demo`，请求 u8/u8/u16 固定 `(1,0,0)`，期望 `0x2723` 为裸 `sc_fight_request` 回放，客户端覆写 `sc_fight+0x1c=0x17` 后进入 `PM_LayerDoubleBattle` 演示战；唯一发送点 `TK_LayerFirstLogin::toShowDemo` 仅由 `AnimationCompletedCallback` 调用，后者 `callers=[]` 且 `TK_LayerFirstLogin` 无 `setAnimationCompletedCallback` 注册、`+0x200` 从未赋值，当前构建不可达；配表仅 `trspecail`/`trspecail_character`/`ger_choice`，无任何演示战编成/动作脚本，`protocol.yaml:4062-4066` 只记 3 个请求字段且 `response_fields: []`，generated 空响应会被 `structDatas` 盲读；1 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.66），叠加此前切片 54 已完成卡洛斯/巨龙遗迹/卡拉狄加/双子匹配准备室（`xml/functions:118-121` type 703/704/707/709，内部类 `PM_MatchManager`）2 条请求取证冻结（`0x5211 cs_match_room_ready`、`0x5213 cs_match_room_exit`，客户端期望应答 `0x520b/0x520e`，generated 的 `0x5212/0x5214` 未注册/与关闭推送冲突；房间由未收录的服务端推送 `0x520a sc_match_room_init` 建立，另有 `0x520b/0x520e/0x5214`，`protocol.yaml:5655-5669` 两行均误记应答 cmd 且 exit 漏成员数组；四模式均为跨服 5-10 人匹配，单服单账号无 `0x520a` 房间来源，schema v86 无房间/成员表，2 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.65），叠加此前切片 53 已完成新世界/迷宫（`xml/functions:53` type 819「新世界」/`xml/courtmoudle:28` type 819「迷宫」，内部类 `PM_MMOCampaignManager`）5 条请求取证冻结（`0x4331 cs_mbattle_info`、`0x4335 cs_mbattle_move`、`0x4337 cs_mbattle_do`、`0x4339 cs_mbattle_chapter`、`0x4340 cs_mbattle_back2city`，应答 `0x4332/0x4336/0x4338/0x433a` 且 `back2city` 实际期望 `0x4332`，客户端另注册推送 `0x433d/0x433e/0x433f`；入口 `PM_FunctionManager::init` 硬编码 type `0x333`(819) 的 `PM_MMOCampaignInterface` → `PM_LayerMMoBigMap`（`gui_main_mmo.ccbi`）；`protocol.yaml` 漏记 `cs_mbattle_move` 的完整移动快照请求、误记 `back2city` 请求 int 且漏 `0x4332` 应答、对 info/chapter/do 只记录单字段；客户端读 `xml/rpgmap` 六表（101 章/2053 事件/22 对话/170 图标/437 训练师/5 盾章），schema v86 无 MMO 状态且服务端无 rpgmap 解析与初始章节/事件刷新/移动校验证据，5 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.64），叠加此前切片 52 已完成组队系统（内部类 `TK_GroupData`，`protocol.yaml:10249-10358` 共 12 条 owner 请求，其中切片 16 已落地 `0x502A cs_generalteam_info`、`0x52D3 cs_doublematch_lineup`、`0x52D8 cs_doublematch_update_lineup` 三条 solo 入口，余 9 条取证冻结：`0x5015 create`、`0x5017 invite`、`0x501A invite_response`、`0x501F leaveteam`、`0x5021 disbandteam`、`0x5023 kick`、`0x5025 change_authority`、`0x5027 talk`、`0x502C change_teamtype`，应答均为对应 +1 的 `0x5016/0x5018/0x501B/0x5020/0x5022/0x5024/0x5026/0x5028/0x502D`，另有独立推送 `0x5019 sc_generalteam_invite_request`、`0x501D sc_update_generalteam_info`、`0x5029 sc_update_generalteam_talk`；入口为 `PM_FunctionManager::init` 硬编码 type `0x74` 的 `PM_GroupInterface`（资源 `gui_team_entrance.ccbi` → `gui_main_team.ccbi`），双排 type 715/规则 718、极限挑战 type 838/规则 838 均要求 2 人组队，`PM_LayerGroupMain::OnDoubleClick/OnExtremeClick` 以队长且成员数==2 为硬门槛；9 条请求/推送线序与错误码已从反编译逐条记录（create/invite 依赖目标玩家与 `0x5019` 邀请推送，invite_response 应答含 `TK_GroupMember`，kick/authority/leave 依赖共享成员/权限表并重置/广播，talk 需广播 `0x5029`，change_teamtype 只在 2 人队切换 1↔2/3）；schema v86 无组队表或角色列，单服单账号无法形成双成员/邀请/权限/聊天闭环，9 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.63），叠加此前切片 51 已完成阿努比斯之门（`xml/functions:23` type 726「阿努比斯之门」，入口挂公会主面板 `PM_NodeAblusEntry`，内部类 `PM_AlubsManager` / `familycross` 前缀）28 条请求取证冻结（`0x3e1d info`、`0x3e1f sign`、`0x3e23 display`、`0x3e25 displayinfo`、`0x3e28 player_fly`、`0x3e3b war_info`、`0x3e3d self_info`、`0x3e3f drive_car`、`0x3e41 move`、`0x3e43 attack`、`0x3e45 city_dtl`、`0x3e47 site_dtl`、`0x3e49 fly_dtl`、`0x3e4f be_driver`、`0x3e52 drive_car_stop`、`0x3e54 mov_stop`、`0x3e56 mov_back`、`0x3e58 reborn`、`0x3e5b replay`、`0x3e5e own_site`、`0x3e60 season_rank`、`0x3e63 seasoninfo`、`0x3e65 familyrank`、`0x3e6c battle_get_rank`、`0x3e6f be_driver2`、`0x3e71 self_car`、`0x3e73 use_plane_skill`、`0x3e79 use_plane_laser`，应答为对应 +1 的 `0x3e1e..0x3e74`，`0x3e79` 期望 `0x3e7a` 但 manager 未注册；另有独立推送 `0x3e4b map_update`、`0x3e4c city_update`、`0x3e4d site_update`、`0x3e5d attack_update`、`0x3e69` 三族 Head_des 更新、`0x3e75 transport_effect`、`0x3e76 bomb_invalid`、`0x3e77 bomb_new`、`0x3e78` 光柱效果及 `0x3e6e` 战场结算；规则 `function_rule:80` 为每 2 天 1 轮、5 阶段、首日 0:00~24:00 报名、次日 20:30~21:00 开战、三方公会 7 传送门驯化资源精灵、10000 资源或 30 分钟资源多者胜、月度赛季、击杀/贡献与公会全服排名；配表仅 `reward` 726 三 mark×14 档（20425/90/55/20044/20007/20006/21071）、`email_system` 1130..1136 文案、`ablusboat` 1 条滑翔机（speed60/maxmember4/升级 20007×5000000+20008×1000）、`alubsiland` 7 mine×4 land 纯美术且 born0..2/sborn0..2 缺失、`airplane_skill` 60 条共用技能仅 id/name/icon/cd/skillcx，缺母舰解锁/编队/地图坐标/资源数值/赛季匹配与发奖附件；schema v86 无相关表，28 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.62）；切片 50 已完成联盟大赛（`xml/function_rule:310` functionType 857 排位赛 / :324 functionType 858 联盟争霸战，入口为大地图动态事件 ID 0x358(856) 的 `PM_LeagueContestManager::tryShowFunction`，内部类 `PM_LeagueContestManager`）13 条请求取证冻结（`0x5e89 info/0x5e8b hall/0x5e8e score/0x5e90 score_fight/0x5e92 score_refresh/0x5e94 score_clear/0x5e96 score_rank/0x5e98 score_reward/0x5e9a final/0x5e9d fight_record/0x5e9f season_rank/0x5ea3 exchange_info/0x5ea5 exchange`，应答 `0x5e8a/0x5e8d/0x5e8f/0x5e91/0x5e93/0x5e95/0x5e97/0x5e99/0x5e9b/0x5e9e/0x5ea2/0x5ea4/0x5ea6`；`info` 回 u8 压缩 stage(>0x8c 按 (int8)raw+0x75 拆 stage/sub)+u32 stageEnd+u32+u32+u8 prepPhase+u8 scorePhase 并置 stage 变化标志，`hall/final/score/score_rank/season_rank` 行体为 `PM_LeagueContestPlayer`(u16 rank,String name,u32 serverID,u32 +0x2c,u8 sex,u16 level,u32 roleUID,u128 fightPower,u32,u32)，`score` 带 score/cdEnd/u16×3 与 4 对手，`score_fight` 内嵌 sc_fight_request，`score_reward` 行带 PM_RewardInfo，`season_rank` 两层分组循环，`exchange_info` 行带 cost/reward 两个 PM_RewardInfo，`exchange` 尾段带 PM_RewardInfo 且由冠军排位赛 UI 消费，`fight_record` 由决赛层独立解析 status+sc_fight_request+两段 String；协议 owner 同时承载冠军排位赛赛季兑换（+0x95/+0x98），config `initConfig` 直接 return 1；配表仅规则文本 `function_rule` 857/858、`halls` 8 条道馆展示、`email_system` 1210..1215/1240 文案、`item` 20430 联盟金币/20006 徽章/9231/9235..9241 头像框，`reward` 无 857/858 档，缺两周赛程/stage 表、1000 分/匹配/连胜/CD 清费、排名与参与/赛季奖、前 8 晋级与争霸战 3 阶段自动战斗/换位、8 道馆占位与每日收益倍率、徽章激活、兑换清单与回放存储；schema v86 无相关表，13 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.61），叠加此前切片 49 已完成至尊杯（异星战场决赛，`xml/function_rule:11` functionType 702 / `function_rule:16` 与 `xml/functions:81` type 207「异星战场」，内部类 `PM_LastAlienWarDataManager`，由 `PM_WorldKingInterface+0x70` 持有）7 条请求取证冻结（`0x354f records` / `0x3552 list` / `0x3554 guess` / `0x3556 fight_replay` / `0x3558 info` / `0x355a stake_list` / `0x355c self_info`，应答为对应 +1 的 `0x3550/0x3553/0x3555/0x3557/0x3559/0x355b/0x355d`；`sc_alien_finals_info` 回 `u8 status,u8 round,u32 endTime` 并预取 self_info 与各轮小组列表，`sc_alien_finals_records` 为 `u8 type,u8 group,u16 count+count×p_alien_finals_round_record`（轮次=u8 round,u16 count+record 行：两段 String+u32 与 u8 isAtkWin,u64 replayUID），`sc_alien_finals_list` 复用 `PM_RaceFighter`（u32 roleID,String name,u128 fightPower,u16 level,u8 isMale,u8 title,u32 head,u8 vip），`sc_alien_finals_guess` 仅 1 字节 status 且 0 时续发 self_info，`sc_alien_finals_fight_replay` 直接回 `sc_fight_request` 回放帧，`sc_alien_finals_stake_list` 为 u16 cap3 + count×u32 押注额，`sc_alien_finals_self_info` 为 u32 roleID + u8 rank(<4) + u8 group(<9)；依赖跨战区至尊杯 8 组小组赛/淘汰赛/竞猜/战报回放与 207 每周三榜资格，配表仅 `worldekill` 20 档称号、`reward` 702 四档排名（1/2/3-4/5-8 的 21008/20007/32142）、`email_system` 1080..1088 文案与 207 三榜，缺赛程/分组/对阵/押注档与赔率/奖励附件表；schema v86 无 finals 状态，7 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.60），叠加此前切片 48 已完成跨服竞技场（`xml/courtmoudle:12` type 817「跨服竞技场」/ `function_rule` 817，80 级，内部类 `PM_WorldPVP8RanksInterface` / `PM_WorldPVP8RanksManager`）11 条请求取证冻结（`0x4165 info` / `0x4167 rank` / `0x4169 buy` / `0x416c refresh_enemy` / `0x416e select_ger_type` / `0x4170 fight` / `0x4172 replay_list` / `0x4174 replay_detail` / `0x4177 ger_view_other` / `0x4179 self_rank` / `0x417b top_replay_list→0x417c`；`world_eight_pvpranks_reward` 8 rewardicon+85 accumulate+200 rewardpool+85 reward，`xml/item/item` 20085..20100 为 Type 19 飞机钥匙 `effect=""`，依赖 8 领域跨服排行榜/奖金池/月末跨区结算/战报回放/限时与永久飞机钥匙，客户端入口带 2017+season1 硬编码，schema v86 无 pvp8 状态，11 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.59），叠加此前切片 47 已完成领域大师赛（道馆竞技 `xml/courtmoudle:11` type 815「道馆竞技」/ `function_rule` 815「领域大师赛」，80 级，内部类 `PM_PVP8RanksInterface` / `PM_PVP8RanksManager`）10 条请求取证冻结（`0x413d info` / `0x413f rank` / `0x4141 buy` / `0x4144 save_pos` / `0x4146 select_ger_type` / `0x4148 fight` / `0x414a replay_list` / `0x414c replay_detail` / `0x414f view_other` / `0x4151 self_rank`；9 条有 UI 入口而 `0x4144 save_pos` 零调用且请求 2×u32/应答读 3×u32 不一致；与 type 813 道馆 `PM_DojangManager`、type 817 跨服竞技场 `PM_WorldPVP8RanksManager`、切片 17 `PM_MapHallsManager` 均不同；依赖 8 领域跨玩家排行榜、共享次数与购买价格、22:00 邮件结算、战报回放及客户端硬编码挑战资格，`dojang_rank_reward` 8 图标+148 档奖励缺物品绑定，8 个领域徽章物品 32058..32065/32068..32075 无 `effect`，schema v86 无 pvp8 状态，10 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.58），叠加此前切片 46 已完成 3V3 积分赛余量（`xml/functions:80` / `xml/courtmoudle:6` type 206「3v3」45 级，内部类 `PM_3v3MatchInterface` / `PM_3v3ReportUnit`）7 条请求取证冻结（`0x34c1 cs_team_refresh` / `0x34c3 cs_team_fight` / `0x34cc cs_team_self_record` / `0x34cf cs_team_move` / `0x34db cs_team_new_status` / `0x34d3 cs_team_fight_replay` / `0x34d5 cs_team_self_fight_replay`，连同切片 18 的 3 条展示查询合并；入口 45 级可达但缺跨玩家赛季/3 人 KOF 匹配/战报回放存储与刷新/购买/积分公式，`reward` type 206 的 16 档排名奖励及 `union_technology` 108000..108100 Addbuff Type 8 阶梯已补记但仍无发奖/公式映射，7 条保留 generated stub 并移入 §6；无代码/schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.57），叠加此前切片 45 已完成华丽大赛旧实现 `PM_PerfectRaceInterface`（`xml/functions`
+- **A3b 进展**：切片 59 已完成卡拉狄加（`xml/functions:120` type 707「卡拉狄加」、`xml/courtmoudle:65`，内部类 `PM_GalacticaManager`）18 条请求取证冻结（`0x3c8d info`/`0x3c8f sign`/`0x3c91 buy`/`0x3c9e war_base_info`/`0x3ca0 self`/`0x3ca2 mov`/`0x3ca4 attack`/`0x3ca9 dtl`/`0x3cab replay`/`0x3cad mov_stop`/`0x3cb2 talk`/`0x3cb3 get_talk`/`0x3cb5 get_rank`/`0x3cb9 reborn`/`0x3cbb unrequest`/`0x3cbd mov_in`/`0x3cbf use_plane_skill`/`0x3cc5 use_plane_laser`；跨服 10V10 匹配/双 10 人战场/资源舰，规则 `xml/function_rule:48`，`xml/item/galacticamine` 仅 14 终点 + 3 舰型贴图/速度，缺资源舰实例/得分/复活/奖励/赛季表，schema v86 无相关表，18 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/401-855 不变，见 `M18_GROWTH.md` §4.70），叠加此前切片 58 已完成（`xml/functions:124` type 728「征服之岛」、`xml/courtmoudle:67`，内部类 `PM_ConquestManager`）19 条请求取证冻结（`0x53fd sign`/`0x53ff buy`/`0x5401 info`/`0x5403 unrequest`/`0x5406 war_base_info`/`0x5408 role_dtl`/`0x540a move`/`0x540c stop`/`0x540e centre_dtl`/`0x5410 attack`/`0x5412 centre_occupy`/`0x5414 reborn`/`0x5416 replay`/`0x541e self`/`0x5420 get_rank`/`0x5423 talk`/`0x5424 get_talk`/`0x5428 use_plane_skill`/`0x542e use_plane_laser`，应答 `0x53fe/0x5400/0x5402/0x5404/0x5407/0x5409/0x540b/0x540d/0x540f/0x5411/0x5413/0x5415/0x5417/0x541f/0x5421/0x5425/0x5427/0x5429/0x542f`；入口 `PM_LayerUnionPlaneSign::onConquestClick` 只发 `info+war_base_info`，战场依赖 10V10 跨服匹配与 `0x5418/0x542a..0x542d` 等推送，单服单账号无入口与状态源；`war_base_info/self/update_war` 是含玩家/据点/BOSS/炸弹数组的变量长结构，`protocol.yaml:1659-1830` 多处误记 `signed char`/漏数组/空激光请求，且 `0x5423→0x5427` 非 +1 未映射到 `ResponseCommandFor`，generated 19 条 stub 只写零、部分不读入参；配表仅 `xml/item/conquerisland` 7 据点美术、规则 728 文案、`email_system` 1138-1141 战报与 `item` 20040 荣誉货币，缺匹配/阵营/据点坐标/BOSS 数值/奖励赛季表，schema v86 无相关表，19 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/401-855 不变，见 `M18_GROWTH.md` §4.69），叠加此前切片 57 已完成冒险 Boss 奖励信息（`xml/functions:90` type 303「冒险」，内部类 `PM_AbsolvedInterface`）1 条请求取证冻结（`0x27f3 cs_battle_get_boss_reward_info` → `0x27f4` 读 `u8 status,u8 skipped,u16 chapterId`，status 4/5/6 匹配当前章时改 `PM_NodeAbsolvedIland+0x288` 按钮状态；发送函数 `callers=[]` 全库零调用，`xml/chapter/boss_reward` 190 章/765 奖励已由 `0x27d9→0x27da` 下发 4/5/6、`0x27f1→0x27f2` 领取并落 `chapter_reward.boss_claimed`，`protocol.yaml:444-449` 记空应答且 generated 会发空体 `0x27f4`；1 条保留 generated stub 并登记 §6；另复核切片 56 记录的下一候选 `PM_DojangManager` 4 条已由 M11 全部落地、当前无桩；无代码/schema 改动，基线 577/543/401-855 不变，见 `M18_GROWTH.md` §4.68），叠加此前切片 56 已完成冒险（`xml/functions:90` type 303「冒险」，内部类 `PM_LayerDungeonUnit`）1 条请求取证冻结（`0x27e0 cs_battle_perfect_reward` → `0x27e1 sc_battlt_perfect_reward` 读 `u8 status`，status 1 调空函数 `showReward` + `PM_BattleInfo::setPerfect`；发送函数 `callers=[]` 且不在 CCB selector，`getPerfect` 零读取且 `0x27dc sc_battle_info` 已下发 `ChapterPerfect` 标志，配表无 perfect 条件/奖励，`protocol.yaml:4827-4831` 误记空请求/空应答，generated 空响应盲读；1 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/401-855 不变，见 `M18_GROWTH.md` §4.67），叠加此前切片 55 已完成登录页演示战/新手引导（无 `xml/functions` 类型，内部类 `PM_GuideFightManager`）1 条请求取证冻结（`0x2722 cs_account_demo`，请求 u8/u8/u16 固定 `(1,0,0)`，期望 `0x2723` 为裸 `sc_fight_request` 回放，客户端覆写 `sc_fight+0x1c=0x17` 后进入 `PM_LayerDoubleBattle` 演示战；唯一发送点 `TK_LayerFirstLogin::toShowDemo` 仅由 `AnimationCompletedCallback` 调用，后者 `callers=[]` 且 `TK_LayerFirstLogin` 无 `setAnimationCompletedCallback` 注册、`+0x200` 从未赋值，当前构建不可达；配表仅 `trspecail`/`trspecail_character`/`ger_choice`，无任何演示战编成/动作脚本，`protocol.yaml:4062-4066` 只记 3 个请求字段且 `response_fields: []`，generated 空响应会被 `structDatas` 盲读；1 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/401-855 不变，见 `M18_GROWTH.md` §4.66），叠加此前切片 54 已完成卡洛斯/巨龙遗迹/卡拉狄加/双子匹配准备室（`xml/functions:118-121` type 703/704/707/709，内部类 `PM_MatchManager`）2 条请求取证冻结（`0x5211 cs_match_room_ready`、`0x5213 cs_match_room_exit`，客户端期望应答 `0x520b/0x520e`，generated 的 `0x5212/0x5214` 未注册/与关闭推送冲突；房间由未收录的服务端推送 `0x520a sc_match_room_init` 建立，另有 `0x520b/0x520e/0x5214`，`protocol.yaml:5655-5669` 两行均误记应答 cmd 且 exit 漏成员数组；四模式均为跨服 5-10 人匹配，单服单账号无 `0x520a` 房间来源，schema v86 无房间/成员表，2 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/401-855 不变，见 `M18_GROWTH.md` §4.65），叠加此前切片 53 已完成新世界/迷宫（`xml/functions:53` type 819「新世界」/`xml/courtmoudle:28` type 819「迷宫」，内部类 `PM_MMOCampaignManager`）5 条请求取证冻结（`0x4331 cs_mbattle_info`、`0x4335 cs_mbattle_move`、`0x4337 cs_mbattle_do`、`0x4339 cs_mbattle_chapter`、`0x4340 cs_mbattle_back2city`，应答 `0x4332/0x4336/0x4338/0x433a` 且 `back2city` 实际期望 `0x4332`，客户端另注册推送 `0x433d/0x433e/0x433f`；入口 `PM_FunctionManager::init` 硬编码 type `0x333`(819) 的 `PM_MMOCampaignInterface` → `PM_LayerMMoBigMap`（`gui_main_mmo.ccbi`）；`protocol.yaml` 漏记 `cs_mbattle_move` 的完整移动快照请求、误记 `back2city` 请求 int 且漏 `0x4332` 应答、对 info/chapter/do 只记录单字段；客户端读 `xml/rpgmap` 六表（101 章/2053 事件/22 对话/170 图标/437 训练师/5 盾章），schema v86 无 MMO 状态且服务端无 rpgmap 解析与初始章节/事件刷新/移动校验证据，5 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/401-855 不变，见 `M18_GROWTH.md` §4.64），叠加此前切片 52 已完成组队系统（内部类 `TK_GroupData`，`protocol.yaml:10249-10358` 共 12 条 owner 请求，其中切片 16 已落地 `0x502A cs_generalteam_info`、`0x52D3 cs_doublematch_lineup`、`0x52D8 cs_doublematch_update_lineup` 三条 solo 入口，余 9 条取证冻结：`0x5015 create`、`0x5017 invite`、`0x501A invite_response`、`0x501F leaveteam`、`0x5021 disbandteam`、`0x5023 kick`、`0x5025 change_authority`、`0x5027 talk`、`0x502C change_teamtype`，应答均为对应 +1 的 `0x5016/0x5018/0x501B/0x5020/0x5022/0x5024/0x5026/0x5028/0x502D`，另有独立推送 `0x5019 sc_generalteam_invite_request`、`0x501D sc_update_generalteam_info`、`0x5029 sc_update_generalteam_talk`；入口为 `PM_FunctionManager::init` 硬编码 type `0x74` 的 `PM_GroupInterface`（资源 `gui_team_entrance.ccbi` → `gui_main_team.ccbi`），双排 type 715/规则 718、极限挑战 type 838/规则 838 均要求 2 人组队，`PM_LayerGroupMain::OnDoubleClick/OnExtremeClick` 以队长且成员数==2 为硬门槛；9 条请求/推送线序与错误码已从反编译逐条记录（create/invite 依赖目标玩家与 `0x5019` 邀请推送，invite_response 应答含 `TK_GroupMember`，kick/authority/leave 依赖共享成员/权限表并重置/广播，talk 需广播 `0x5029`，change_teamtype 只在 2 人队切换 1↔2/3）；schema v86 无组队表或角色列，单服单账号无法形成双成员/邀请/权限/聊天闭环，9 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/401-855 不变，见 `M18_GROWTH.md` §4.63），叠加此前切片 51 已完成阿努比斯之门（`xml/functions:23` type 726「阿努比斯之门」，入口挂公会主面板 `PM_NodeAblusEntry`，内部类 `PM_AlubsManager` / `familycross` 前缀）28 条请求取证冻结（`0x3e1d info`、`0x3e1f sign`、`0x3e23 display`、`0x3e25 displayinfo`、`0x3e28 player_fly`、`0x3e3b war_info`、`0x3e3d self_info`、`0x3e3f drive_car`、`0x3e41 move`、`0x3e43 attack`、`0x3e45 city_dtl`、`0x3e47 site_dtl`、`0x3e49 fly_dtl`、`0x3e4f be_driver`、`0x3e52 drive_car_stop`、`0x3e54 mov_stop`、`0x3e56 mov_back`、`0x3e58 reborn`、`0x3e5b replay`、`0x3e5e own_site`、`0x3e60 season_rank`、`0x3e63 seasoninfo`、`0x3e65 familyrank`、`0x3e6c battle_get_rank`、`0x3e6f be_driver2`、`0x3e71 self_car`、`0x3e73 use_plane_skill`、`0x3e79 use_plane_laser`，应答为对应 +1 的 `0x3e1e..0x3e74`，`0x3e79` 期望 `0x3e7a` 但 manager 未注册；另有独立推送 `0x3e4b map_update`、`0x3e4c city_update`、`0x3e4d site_update`、`0x3e5d attack_update`、`0x3e69` 三族 Head_des 更新、`0x3e75 transport_effect`、`0x3e76 bomb_invalid`、`0x3e77 bomb_new`、`0x3e78` 光柱效果及 `0x3e6e` 战场结算；规则 `function_rule:80` 为每 2 天 1 轮、5 阶段、首日 0:00~24:00 报名、次日 20:30~21:00 开战、三方公会 7 传送门驯化资源精灵、10000 资源或 30 分钟资源多者胜、月度赛季、击杀/贡献与公会全服排名；配表仅 `reward` 726 三 mark×14 档（20425/90/55/20044/20007/20006/21071）、`email_system` 1130..1136 文案、`ablusboat` 1 条滑翔机（speed60/maxmember4/升级 20007×5000000+20008×1000）、`alubsiland` 7 mine×4 land 纯美术且 born0..2/sborn0..2 缺失、`airplane_skill` 60 条共用技能仅 id/name/icon/cd/skillcx，缺母舰解锁/编队/地图坐标/资源数值/赛季匹配与发奖附件；schema v86 无相关表，28 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/401-855 不变，见 `M18_GROWTH.md` §4.62）；切片 50 已完成联盟大赛（`xml/function_rule:310` functionType 857 排位赛 / :324 functionType 858 联盟争霸战，入口为大地图动态事件 ID 0x358(856) 的 `PM_LeagueContestManager::tryShowFunction`，内部类 `PM_LeagueContestManager`）13 条请求取证冻结（`0x5e89 info/0x5e8b hall/0x5e8e score/0x5e90 score_fight/0x5e92 score_refresh/0x5e94 score_clear/0x5e96 score_rank/0x5e98 score_reward/0x5e9a final/0x5e9d fight_record/0x5e9f season_rank/0x5ea3 exchange_info/0x5ea5 exchange`，应答 `0x5e8a/0x5e8d/0x5e8f/0x5e91/0x5e93/0x5e95/0x5e97/0x5e99/0x5e9b/0x5e9e/0x5ea2/0x5ea4/0x5ea6`；`info` 回 u8 压缩 stage(>0x8c 按 (int8)raw+0x75 拆 stage/sub)+u32 stageEnd+u32+u32+u8 prepPhase+u8 scorePhase 并置 stage 变化标志，`hall/final/score/score_rank/season_rank` 行体为 `PM_LeagueContestPlayer`(u16 rank,String name,u32 serverID,u32 +0x2c,u8 sex,u16 level,u32 roleUID,u128 fightPower,u32,u32)，`score` 带 score/cdEnd/u16×3 与 4 对手，`score_fight` 内嵌 sc_fight_request，`score_reward` 行带 PM_RewardInfo，`season_rank` 两层分组循环，`exchange_info` 行带 cost/reward 两个 PM_RewardInfo，`exchange` 尾段带 PM_RewardInfo 且由冠军排位赛 UI 消费，`fight_record` 由决赛层独立解析 status+sc_fight_request+两段 String；协议 owner 同时承载冠军排位赛赛季兑换（+0x95/+0x98），config `initConfig` 直接 return 1；配表仅规则文本 `function_rule` 857/858、`halls` 8 条道馆展示、`email_system` 1210..1215/1240 文案、`item` 20430 联盟金币/20006 徽章/9231/9235..9241 头像框，`reward` 无 857/858 档，缺两周赛程/stage 表、1000 分/匹配/连胜/CD 清费、排名与参与/赛季奖、前 8 晋级与争霸战 3 阶段自动战斗/换位、8 道馆占位与每日收益倍率、徽章激活、兑换清单与回放存储；schema v86 无相关表，13 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/401-855 不变，见 `M18_GROWTH.md` §4.61），叠加此前切片 49 已完成至尊杯（异星战场决赛，`xml/function_rule:11` functionType 702 / `function_rule:16` 与 `xml/functions:81` type 207「异星战场」，内部类 `PM_LastAlienWarDataManager`，由 `PM_WorldKingInterface+0x70` 持有）7 条请求取证冻结（`0x354f records` / `0x3552 list` / `0x3554 guess` / `0x3556 fight_replay` / `0x3558 info` / `0x355a stake_list` / `0x355c self_info`，应答为对应 +1 的 `0x3550/0x3553/0x3555/0x3557/0x3559/0x355b/0x355d`；`sc_alien_finals_info` 回 `u8 status,u8 round,u32 endTime` 并预取 self_info 与各轮小组列表，`sc_alien_finals_records` 为 `u8 type,u8 group,u16 count+count×p_alien_finals_round_record`（轮次=u8 round,u16 count+record 行：两段 String+u32 与 u8 isAtkWin,u64 replayUID），`sc_alien_finals_list` 复用 `PM_RaceFighter`（u32 roleID,String name,u128 fightPower,u16 level,u8 isMale,u8 title,u32 head,u8 vip），`sc_alien_finals_guess` 仅 1 字节 status 且 0 时续发 self_info，`sc_alien_finals_fight_replay` 直接回 `sc_fight_request` 回放帧，`sc_alien_finals_stake_list` 为 u16 cap3 + count×u32 押注额，`sc_alien_finals_self_info` 为 u32 roleID + u8 rank(<4) + u8 group(<9)；依赖跨战区至尊杯 8 组小组赛/淘汰赛/竞猜/战报回放与 207 每周三榜资格，配表仅 `worldekill` 20 档称号、`reward` 702 四档排名（1/2/3-4/5-8 的 21008/20007/32142）、`email_system` 1080..1088 文案与 207 三榜，缺赛程/分组/对阵/押注档与赔率/奖励附件表；schema v86 无 finals 状态，7 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/401-855 不变，见 `M18_GROWTH.md` §4.60），叠加此前切片 48 已完成跨服竞技场（`xml/courtmoudle:12` type 817「跨服竞技场」/ `function_rule` 817，80 级，内部类 `PM_WorldPVP8RanksInterface` / `PM_WorldPVP8RanksManager`）11 条请求取证冻结（`0x4165 info` / `0x4167 rank` / `0x4169 buy` / `0x416c refresh_enemy` / `0x416e select_ger_type` / `0x4170 fight` / `0x4172 replay_list` / `0x4174 replay_detail` / `0x4177 ger_view_other` / `0x4179 self_rank` / `0x417b top_replay_list→0x417c`；`world_eight_pvpranks_reward` 8 rewardicon+85 accumulate+200 rewardpool+85 reward，`xml/item/item` 20085..20100 为 Type 19 飞机钥匙 `effect=""`，依赖 8 领域跨服排行榜/奖金池/月末跨区结算/战报回放/限时与永久飞机钥匙，客户端入口带 2017+season1 硬编码，schema v86 无 pvp8 状态，11 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/401-855 不变，见 `M18_GROWTH.md` §4.59），叠加此前切片 47 已完成领域大师赛（道馆竞技 `xml/courtmoudle:11` type 815「道馆竞技」/ `function_rule` 815「领域大师赛」，80 级，内部类 `PM_PVP8RanksInterface` / `PM_PVP8RanksManager`）10 条请求取证冻结（`0x413d info` / `0x413f rank` / `0x4141 buy` / `0x4144 save_pos` / `0x4146 select_ger_type` / `0x4148 fight` / `0x414a replay_list` / `0x414c replay_detail` / `0x414f view_other` / `0x4151 self_rank`；9 条有 UI 入口而 `0x4144 save_pos` 零调用且请求 2×u32/应答读 3×u32 不一致；与 type 813 道馆 `PM_DojangManager`、type 817 跨服竞技场 `PM_WorldPVP8RanksManager`、切片 17 `PM_MapHallsManager` 均不同；依赖 8 领域跨玩家排行榜、共享次数与购买价格、22:00 邮件结算、战报回放及客户端硬编码挑战资格，`dojang_rank_reward` 8 图标+148 档奖励缺物品绑定，8 个领域徽章物品 32058..32065/32068..32075 无 `effect`，schema v86 无 pvp8 状态，10 条保留 generated stub 并登记 §6；无代码/schema 改动，基线 577/543/401-855 不变，见 `M18_GROWTH.md` §4.58），叠加此前切片 46 已完成 3V3 积分赛余量（`xml/functions:80` / `xml/courtmoudle:6` type 206「3v3」45 级，内部类 `PM_3v3MatchInterface` / `PM_3v3ReportUnit`）7 条请求取证冻结（`0x34c1 cs_team_refresh` / `0x34c3 cs_team_fight` / `0x34cc cs_team_self_record` / `0x34cf cs_team_move` / `0x34db cs_team_new_status` / `0x34d3 cs_team_fight_replay` / `0x34d5 cs_team_self_fight_replay`，连同切片 18 的 3 条展示查询合并；入口 45 级可达但缺跨玩家赛季/3 人 KOF 匹配/战报回放存储与刷新/购买/积分公式，`reward` type 206 的 16 档排名奖励及 `union_technology` 108000..108100 Addbuff Type 8 阶梯已补记但仍无发奖/公式映射，7 条保留 generated stub 并移入 §6；无代码/schema 改动，基线 577/543/401-855 不变，见 `M18_GROWTH.md` §4.57），叠加此前切片 45 已完成华丽大赛旧实现 `PM_PerfectRaceInterface`（`xml/functions`
   type 208「华丽大赛」旧并行实现，协议前缀 `cs_race_*`，12 条已登记 + 2 条
   `cmd:null`）取证冻结（当前 `PM_FunctionManager::init` 对 type 0xd0 只实例化
   `PM_LayerKingRaceInterface`，旧类零构造调用点、入口/刷新/规则回调都只查
   `PM_LayerKingRaceInterface` 并注册 `0x3482`，旧 UI 层均不可达；旧协议线序、
   共用 `xml/race`/规则 208/`reward` 208 与状态缺口已记录，12 条保留 generated
-  stub 并移入 §6；无代码/schema 改动，基线 577/543/408-848 不变，见
+  stub 并移入 §6；无代码/schema 改动，基线 577/543/401-855 不变，见
   `M18_GROWTH.md` §4.56），叠加此前切片 44 已完成异星战场（`xml/functions` type 207「异星战场」，
   规则 207，内部类 `PM_WorldKingInterface` / `PM_WorldKing*` /
   `PM_LayerWorldKing*`）19 条请求取证冻结（`0x3521 info/0x3524
@@ -165,7 +165,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `worldekill` 20 档称号与 `reward` type 207 三榜 48 条；依赖多玩家战榜/
   挑战换位/血量继承/15 秒保护/三榜/连胜竞猜/每周赛季与跨战区至尊杯，schema
   v86 无状态，19 条保留 generated stub 并移入 §6；无代码/schema 改动，基线
-  577/543/408-848 不变，见 `M18_GROWTH.md` §4.55），叠加此前切片 43 已完成跨服公会战（`xml/functions` type 405，规则文本称
+  577/543/401-855 不变，见 `M18_GROWTH.md` §4.55），叠加此前切片 43 已完成跨服公会战（`xml/functions` type 405，规则文本称
   「最强公会赛」，内部类 `TK_UnionWarDataManager` / `TK_LayerUnionWar` /
   `TK_LayerUnionWarMain`）与公会副本（`xml/functions` type 408，内部类
   `TK_UnionChapterData` / `TK_UnionChapterConfig` /
@@ -183,7 +183,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `unionwar_report_richbox`，缺次数/价格/奖励/Boss 数值与公会战赛季/匹配/
   排行/战报表；schema v86 仅有基础 `guild`/`guild_member` 无任何副本或公会战
   状态，17 条保留 generated stub，移入 §6；无代码/schema 改动，基线
-  577/543/408-848 不变，见 `M18_GROWTH.md` §4.54），叠加此前切片 42 已完成暗影竞技场（`xml/function_rule` 规则 10001；
+  577/543/401-855 不变，见 `M18_GROWTH.md` §4.54），叠加此前切片 42 已完成暗影竞技场（`xml/function_rule` 规则 10001；
   当前 `xml/functions`/`courtmoudle` 无入口，客户端内部类
   `PM_ShadowPvpManager` / `PM_ShadowPvpMain`）取证冻结（12 个已登记
   `cs_mirageRank_*` 请求命令 = 12 条 generated stub 记录；请求
@@ -196,7 +196,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   暗影水晶，规则 10001 仅文本（前 1000 名每日 20:00 结算、14 天赛季清空数据
   与水晶、排行榜 5000），缺排名/任务奖励、商店、次数与积分规则及跨玩家防守
   状态；schema v86 无任何相关状态，12 条保留 generated stub，移入 §6；无代码/
-  schema 改动，基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.53），叠加此前切片 41 已完成无尽深渊（type 203，客户端内部类
+  schema 改动，基线 577/543/401-855 不变，见 `M18_GROWTH.md` §4.53），叠加此前切片 41 已完成无尽深渊（type 203，客户端内部类
   `TK_LayerHuaRong` / `TK_NodeHuaRong`）取证冻结（12 个已登记请求命令 =
   18 条 generated stub 记录，另有 `TK_NodeHuaRong::onSweepClick` 内联发出的
   `0x2c73` 未进 protocol.yaml/stub_report；请求
@@ -214,21 +214,21 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   扫荡奖励内容、鼓舞上限与次数恢复、自动战斗门槛、跨玩家当前/上期排行与
   每日/赛季结算、称号 needtype 6 进度；schema v86 无任何 hron 状态，12 条
   命令保留 generated stub（`0x2c73` 未注册），移入 §6；无代码/schema 改动，
-  基线 577/543/408-848 不变，见 `M18_GROWTH.md` §4.52），叠加此前切片 40 已完成符文争夺战（StoneWar）剩余 8 条请求取证冻结
+  基线 577/543/401-855 不变，见 `M18_GROWTH.md` §4.52），叠加此前切片 40 已完成符文争夺战（StoneWar）剩余 8 条请求取证冻结
   （`PM_StoneWarData` / `PM_LayerStoneWarFight` / `TK_RoleData`：请求
   `0x2ab6 compose/0x2ab8 get_target/0x2abb fight/0x2abd use_protect/
   0x2abf buy_attacktime/0x2ac2 fight_ten/0x2ac7 multi_compose/0x2ac5
   plunder_protecttime`，应答 `0x2ab7/0x2ab9/0x2abc/0x2abe/0x2ac0/0x2ac3/
   0x2ac8/0x2ac6` 及推送 `0x2ac1`；入口 type 205「符文争夺战」60 级；依赖
   跨玩家碎片/掠夺战斗/免战与次数恢复，服务端 schema v86 无 StoneWar 状态，
-  8 条保留 generated stub，移入 §6；无代码/schema 改动，基线 577/543/408-848
+  8 条保留 generated stub，移入 §6；无代码/schema 改动，基线 577/543/401-855
   不变，见 `M18_GROWTH.md` §4.51），叠加此前切片 39 已完成 `PM_WorldRankMatchManager` 冠军排位赛 18 条
   请求取证冻结（17 个命令号，解析入口 type 832 `PM_WorldRankMatchInterface`
   120 级 VIP1，`onEntryClicked`/`TK_SceneLoading` 发 `0x4651/0x465a/0x4665`；
   仅加载 `worldrankmatch_reward` 30 行排名奖励表，缺赛季/匹配/三队布阵/
   装备独立槽/积分升降级/每日结算/购买刷新价格与跨服排行状态，服务端 mode 2
   明确未建模；18 条保留 generated stub，移入 §6；无代码/schema 改动，基线
-  577/543/408-848 不变，见 `M18_GROWTH.md` §4.50），叠加此前切片 38
+  577/543/401-855 不变，见 `M18_GROWTH.md` §4.50），叠加此前切片 38
   已完成 `PM_ZoomMapManager` 世界地图/异兽入侵 9 条
   请求 + 3 推送取证冻结（请求 `0x5e25 time/0x5e27 info/0x5e2a boss_info/
   0x5e2d refresh_info/0x5e30 fight/0x5e32 evilEye/0x5e34 rank/
@@ -241,7 +241,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   Boss 刷点与数值/战斗与奖励/雷达/全服排行与奖励/地图位置持久化；服务端 9 条
   全为 generated stub（`12970–13143` 注册 `18555–18563`）且 time 全 0、info
   空列表阻断异兽玩法，9 条保留 generated stub，移入 §6，无代码/schema 改动，
-  基线 575/538/407-849 不变，见 `M18_GROWTH.md` §4.41），叠加此前切片 37
+  基线 575/538/401-855 不变，见 `M18_GROWTH.md` §4.41），叠加此前切片 37
   已完成 `PM_ThemeBossManager` 主题BOSS/王者Boss 14 条
   请求取证冻结（请求 `0x4845 info/0x4849 donate/0x484b qte/0x484d reward/
   0x484f welcome/0x4851 process_reward_info/0x4853 world_rank/0x4855 log/
@@ -257,7 +257,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   缺活动开放与进度/BOSS 血量/QTE 次数/阶段与排行奖励/历史与首杀/全服排行/
   代金券钱包与核销；服务端 13 条为 generated stub（`11642–11872` 注册
   `18450–18463`），`discount_ticket_info` 沿用 M44 空列表实现，13 条保留
-  generated stub，移入 §6，无代码/schema 改动，基线 575/538/407-849 不变，
+  generated stub，移入 §6，无代码/schema 改动，基线 575/538/401-855 不变，
   见 `M18_GROWTH.md` §4.40），叠加此前切片 36 已完成 `PM_PuzzleManager` 宝可梦消消乐 11 条请求
   取证冻结（请求 `0x59d9 info/0x59df fight_dungeon/0x59e1 enter_dungeon/
   0x59e3 buy_count/0x59e5 buy_step/0x59e7 cube_move/0x59e9 cube_fight/
@@ -268,7 +268,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `block` 14 行方块展示/音效，缺盘面生成/权重/积分与奖励数值/守卫阵容/次数与
   能量价格/排行奖励，服务端 11 条全为 generated stub（`9914–10054` 注册
   `18331–18341`）且 info state=0 阻断进图，11 条保留 generated stub，移入 §6，
-  无代码/schema 改动，基线 575/538/407-849 不变，见 `M18_GROWTH.md` §4.39），
+  无代码/schema 改动，基线 575/538/401-855 不变，见 `M18_GROWTH.md` §4.39），
   叠加此前切片 35 已完成 `PM_PracticelandManager` 修行之地 8 条请求 + 推送
   `0x56bc sc_role_update_practice_score` 取证冻结（请求 `0x56b9 info/0x56bd buy/
   0x56bf challenge_level/0x56c2 mapinfo/0x56c4 step_buy/0x56c6 move/0x56c8 fight/
@@ -278,7 +278,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `shop 61000` 9 行积分商品，缺棋盘布局/事件效果/积分与奖励/怪物阵容/次数与
   步数状态，服务端 8 条全为 generated stub（`9724–9831` 注册 `18318–18325`）且
   `challenge_level` 回 0 阻断进图，8 条保留 generated stub，移入 §6，无代码/
-  schema 改动，基线 575/538/407-849 不变，见 `M18_GROWTH.md` §4.38），叠加此前
+  schema 改动，基线 575/538/401-855 不变，见 `M18_GROWTH.md` §4.38），叠加此前
   切片 34 已完成 `PM_GoldenMinerManager` 技巧大师赛（黄金矿工）14 条 + 3 推送 + 充值回调
   `0x29ed` 取证冻结（请求 `0x4b65 time/0x4b67 info/0x4b69 exchange/0x4b6b startmatch/
   0x4b6f cancelmatch/0x4b72 gameinfo/0x4b75 catch/0x4b78 task/0x4b7b commit_task/
@@ -291,7 +291,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `technic_match_recharge` 7 行充值档位，缺活动时钟/匹配对手/每日次数与兑换/成就
   任务/局后与排行奖励/充值到账/邮件发奖，服务端 14 条全为 generated stub
   （`5870–6022` 注册 `18028–18041`），14 条保留 generated stub，移入 §6，无代码/
-  schema 改动，基线 575/538/407-849 不变，见 `M18_GROWTH.md` §4.37），叠加此前
+  schema 改动，基线 575/538/401-855 不变，见 `M18_GROWTH.md` §4.37），叠加此前
   切片 33 已完成 `PM_GodSpBreakUpManager` 神兽突破/放生 7 条取证冻结
   （请求 `0x48b7 breakInfo/0x48b9 break/0x48bb breakRankTop/0x48bd breakRank/
   0x48bf breakRank_rewardPreview/0x48c2 breakRank_reward/0x48c4
@@ -305,7 +305,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   主分榜奖励档位/每日奖励区间/发奖状态；服务端 7 条全为 generated stub
   （`5772–5869` 注册 `18021–18027`）且 `ger` 无 breakLevel/突破属性列，
   排行领奖依赖跨玩家全服数据，单玩家无法闭环，7 条保留 generated stub，
-  移入 §6，无代码/schema 改动，基线 575/538/407-849 不变，见
+  移入 §6，无代码/schema 改动，基线 575/538/401-855 不变，见
   `M18_GROWTH.md` §4.36），叠加此前切片 32 已完成 `PM_FriendshipCompetitionManager` 友谊比拼 21 条
   取证冻结（请求 `0x58ad/0x58b1/0x58b5/0x58b8/0x58ba/0x58bc/0x58be/0x58c1/
   0x58c4/0x58c7/0x58ca/0x58cc/0x58ce/0x58d1/0x58d3/0x58d5/0x58d7/0x58d9/
@@ -326,7 +326,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `PM_FriendshipCampManager` 17 条、`Proto_campDefense` 9 条也全是 stub，
   Role/Catalog/repository 无团队/Boss/赛季状态，21 条保留 generated stub，
   移入 `M54_CLOSURE_SCOPE.md` §6，无代码/schema 改动，基线
-  575/538/407-849 不变，见 `M18_GROWTH.md` §4.35），叠加此前 M54 A3 切片 31 已完成 `PM_FishingMatchManager` 钓鱼大赛 5 条取证冻结
+  575/538/401-855 不变，见 `M18_GROWTH.md` §4.35），叠加此前 M54 A3 切片 31 已完成 `PM_FishingMatchManager` 钓鱼大赛 5 条取证冻结
   （`0x5655 cs_fishingCompetition_info→0x5656`、
   `0x5657 cs_fishingCompetition_rod_open→0x5658`、
   `0x5659 cs_fishingCompetition_rod_close→0x565a`、
@@ -342,7 +342,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `rod_close` 回 status=0 伪成功，普通钓鱼 `PM_FishManager` 9 条也全为
   generated stub，Role/Catalog/repository 无钓鱼与比赛状态，2 组非连续应答
   及 `0x565e` 推送未登记，5 条保留 generated stub，移入
-  `M54_CLOSURE_SCOPE.md` §6，无代码/schema 改动，基线 575/538/407-849
+  `M54_CLOSURE_SCOPE.md` §6，无代码/schema 改动，基线 575/538/401-855
   不变，见 `M18_GROWTH.md` §4.34），叠加此前 M54 A3 切片 30 已完成 `PM_EatKingManager` 干饭王 10 条取证冻结
   （`0x4b01 cs_foodie_time→0x4b02`、`0x4b03 cs_foodie_info→0x4b04`、
   `0x4b05 cs_foodie_start→0x4b06`、`0x4b07 cs_foodie_eat→0x4b08`、
@@ -356,7 +356,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   60000 排行门槛，缺活动时钟、完整 VIP 与购买价格、食物正负分/加倍/中毒概率、
   任务进度来源与全服排行奖励/邮件发奖状态；服务端 10 条 stub 只回全 0 或空表，
   3 组非连续应答未登记且 Role/Catalog/repository 无状态，10 条保留 generated stub，
-  移入 `M54_CLOSURE_SCOPE.md` §6，无代码/schema 改动，基线 575/538/407-849
+  移入 `M54_CLOSURE_SCOPE.md` §6，无代码/schema 改动，基线 575/538/401-855
   不变，见 `M18_GROWTH.md` §4.33），叠加此前 M54 A3 切片 29 已完成 `PM_CrossFogManager` 迷雾探索 14 条取证冻结
   （`0x62d4/0x62d6/0x62d8/0x62da/0x62dd/0x62e0/0x62e3/0x62e6/0x62e8/0x62ea/
   0x62ec/0x62ee/0x62f2/0x62f5`，应答 `0x62d5/0x62d7/0x62d9/0x62db/0x62de/
@@ -370,7 +370,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   生成落物且 `initConfig` 只读 4 表；服务端 14 条 stub 多不写应答或只回全 0
   占位，`0x62ee` 空列表、`is_open` 无 stage、`info` 全 0，且 Role/Catalog/
   repository 无 crossfog 状态，14 条保留 generated stub，移入
-  `M54_CLOSURE_SCOPE.md` §6，无代码/schema 改动，基线 575/538/407-849
+  `M54_CLOSURE_SCOPE.md` §6，无代码/schema 改动，基线 575/538/401-855
   不变，见 `M18_GROWTH.md` §4.32），叠加此前 M54 A3 切片 28 已完成 `PM_FarmerBattleManager` 农场大作战 14 条取证冻结
   （`0x4a39/0x4a3b/0x4a3d/0x4a3f/0x4a41/0x4a43/0x4a45/0x4a47/0x4a49/0x4a4c/
   0x4a4f/0x4a51/0x4a55/0x4a57`，应答 `0x4a3a/0x4a3c/0x4a3e/0x4a40/0x4a42/
@@ -381,7 +381,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   贡献榜/战报/8 组领奖/活动时钟数值，服务端 `0x62ee` 空列表、`0x29ec` 无
   `0x29ed`、`0x4a3a` 全 0 窗口且三组非连续应答/两 push 未登记，双阵营共享
   状态与 Role 状态全无，14 条保留 generated stub，移入 `M54_CLOSURE_SCOPE.md`
-  §6，无代码/schema 改动，基线 575/538/407-849 不变，见 `M18_GROWTH.md`
+  §6，无代码/schema 改动，基线 575/538/401-855 不变，见 `M18_GROWTH.md`
   §4.31），叠加此前切片 27 已完成 `PM_TwinsManager` 双子副本 14 条取证冻结
   （`0x3c29/0x3c2b/0x3c2d/0x3c38/0x3c3a/0x3c3c/0x3c3e/0x3c40/0x3c45/0x3c49/
   0x3c4e/0x3c4f/0x3c51/0x3c56`，应答 `0x3c2a/0x3c2c/0x3c2e/0x3c39/0x3c3b/
@@ -392,7 +392,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `initDragonBoxTemplete` 均为 `return 1` 空实现、无 `xml/twins*` 配表、
   战场/矿点/玩家/伤害榜/奖励全部由服务端下发，Role 无任何双子状态，14 条
   保留 generated stub，移入 `M54_CLOSURE_SCOPE.md` §6，无代码/schema 改动，
-  基线 575/538/407-849 不变，见 `M18_GROWTH.md` §4.30）。切片 26 已完成 `Proto_maze` 究极之洞（迷宫）10 条取证冻结
+  基线 575/538/401-855 不变，见 `M18_GROWTH.md` §4.30）。切片 26 已完成 `Proto_maze` 究极之洞（迷宫）10 条取证冻结
   （`0x61a9/0x61ab/0x61ad/0x61b1/0x61b3/0x61b9/0x61bb/0x61bd/0x61c1/0x61c4`
   对应应答 `0x61aa/0x61ac/0x61ae/0x61b2/0x61b4/0x61ba/0x61bc/0x61be/0x61c2/
   0x61c5` 及 push `0x61b5/0x61b6/0x61b7/0x61b8/0x61bf/0x61c0/0x61c3`；入口为
@@ -401,13 +401,13 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `xml/maze` 6 表仅 210 张 15×25 静态地形/摆件模板与文案资源，缺层数/mapID
   生成、怪物/Boss/宝箱/商店/对话/生存计步与周榜奖励数值，Role 无迷宫状态，
   10 条保留 generated stub，移入 `M54_CLOSURE_SCOPE.md` §6，无代码/schema
-  改动，基线 575/538/407-849 不变，见 `M18_GROWTH.md` §4.29）。切片 25 已完成 `Proto_campDefense` 保卫营地 9 条取证冻结
+  改动，基线 575/538/401-855 不变，见 `M18_GROWTH.md` §4.29）。切片 25 已完成 `Proto_campDefense` 保卫营地 9 条取证冻结
   （`0x6271/0x6278/0x627a/0x627c/0x6280/0x6282/0x6285/0x6287/0x628a`，应答
   `0x6277/0x6279/0x627b/0x627d/0x6281/0x6283/0x6286/0x6289/0x628b` 及 push
   `0x627e/0x627f`；入口挂在未实现的友谊竞赛面板，依赖 `0x58b0` 活动窗口/
   营地/营地币；缺 Boss 属性/阶段时钟/技能触发数值/奖励与营地币经济，9 条
   状态全由服务器驱动且需营地成员共享 Boss，9 条保留 generated stub，移入
-  `M54_CLOSURE_SCOPE.md` §6，无代码/schema 改动，基线 575/538/407-849 不变，
+  `M54_CLOSURE_SCOPE.md` §6，无代码/schema 改动，基线 575/538/401-855 不变，
   见 `M18_GROWTH.md` §4.28）。切片 24 已完成 `PM_CampaignManager` 冒险/战役 14 条取证冻结
   （`0x3fad/0x3faf/0x3fb1/0x3fb3/0x3fb6/0x3fb8/0x3fba/0x3fbc/0x3fbe/0x3fc1/
   0x3fc4/0x3fc6/0x400e/0x400f`，另推 `0x3fb5`；入口 type 303 1 级可达，但
@@ -415,17 +415,17 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   空实现，`campaign_chapter` 无 boss/coin/exp 行，缺失挂机速率/上限/tri 事件/
   quick 价格/elixir 公式/raid 规则/rank 赛季奖励且 Role 无战役状态，14 条保留
   generated stub，移入 `M54_CLOSURE_SCOPE.md` §6，无代码/schema 改动，基线
-  575/538/407-849 不变，见 `M18_GROWTH.md` §4.27）。切片 23 已完成 `PM_AdvBossMananger` 挑战 Boss 7 条取证冻结
+  575/538/401-855 不变，见 `M18_GROWTH.md` §4.27）。切片 23 已完成 `PM_AdvBossMananger` 挑战 Boss 7 条取证冻结
   （`0x3f49/0x3f4e/0x3f50/0x3f52/0x3f55/0x3f57/0x3f59`，另推 `0x3f54`；入口
   type 304/15 级可达，协议与 function_rule 304 规则可读，但无任何 Boss 轮换/
   血量/伤害片段/碎片奖励/VIP 购买配置表，客户端 `21000112` 本地化 JSON 缺失，
   Role 无挑战状态；7 条保留 generated stub，无代码/schema 改动，基线
-  575/538/407-849 不变，见 `M18_GROWTH.md` §4.26）。切片 22 已完成 `PM_DimensionSpaceManager` 次元空间 10 条取证冻结
+  575/538/401-855 不变，见 `M18_GROWTH.md` §4.26）。切片 22 已完成 `PM_DimensionSpaceManager` 次元空间 10 条取证冻结
   （`0x5d5d/0x5d5f/0x5d61/0x5d63/0x5d65/0x5d68/0x5d6a/0x5d6d/0x5d6f/0x5d71`，
   入口 type 851 20 级但 `createEntryDialog` 返回 0；全部配表只有
   `xml/function_rule` 851 中文规则，无难度/怪物/强化/奖励池/刷新/扫荡/
   排行榜数据，Role 无次元空间状态与跨玩家排行；10 条保留 generated stub，
-  无代码/schema 改动，基线 575/538/407-849 不变，见 `M18_GROWTH.md` §4.25）。
+  无代码/schema 改动，基线 575/538/401-855 不变，见 `M18_GROWTH.md` §4.25）。
   切片 21 已完成赏金/史诗副本 `PM_BountyManager` 5 条真实实现
   （`0x3bc7 cs_bounty_self_info → 0x3bc8`、`0x3bca cs_bounty_changllenge →
   0x3bcb`、`0x3bcc cs_bounty_buy_times → 0x3bcd`、`0x3bce
@@ -434,19 +434,19 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   30 个 boss 与 `xml/bounty/bountyrreward` 30 组奖励，复用章节 boss 副本
   走标准战斗管线；schema v85 的 `role_bounty_state`/`role_bounty_tier`/
   `role_bounty_unit` 三表 + v84→v85 迁移，`vertical_slice` 3 步 +
-  `persistence_check` phase 138 三条；基线升至 575/538/407-849，见
+  `persistence_check` phase 138 三条；基线升至 575/538/401-855，见
   `M18_GROWTH.md` §4.24）。切片 20 已完成王者争霸（华丽大赛）`PM_LayerKingRaceInterface`
   余量 7 条取证冻结（`0x3483/0x3487/0x3489/0x348d/0x348f/0x3491/0x3498`；
   `createEntryDialog` 恒返回 0 原 UI 不可达，`xml/race` 与 `function_rule` 208
   规则互相矛盾且无赛程/报名/分组/竞猜赔率/邮件奖励配表，服务端仅 M36 空赛季
   与演示淘汰赛，余 7 条保留 generated stub；无代码/schema 改动，基线
-  572/535/402-854 不变，见 `M18_GROWTH.md` §4.23）。切片 19 已完成极限挑战 `PM_ExtremeFightManager` 7 条与无尽之塔
+  572/535/396-860 不变，见 `M18_GROWTH.md` §4.23）。切片 19 已完成极限挑战 `PM_ExtremeFightManager` 7 条与无尽之塔
   `PM_EndlessTowerManager` 10 条取证冻结（极限挑战入口 type 838/95 级可达，有
   `xml/exchapter` 50 关与 `xml/exchapterreward` 两榜 19 档，但依赖双人组队/镜像
   与双榜排行，缺赛季周期、每日重置、初始/购买次数与价格、镜像刷新、助战奖励
   池及排行发奖规则；无尽之塔仅规则 849 且 `initConfig` 空实现、无任何配表，
   全服累计/个人排行/商店/增益/次数全依赖协议与服务器状态；17 条均保留
-  generated stub，无代码/schema 改动，基线 572/535/402-854 不变，见
+  generated stub，无代码/schema 改动，基线 572/535/396-860 不变，见
   `M18_GROWTH.md` §4.22）。切片 18 已完成 `PM_3v3MatchInterface` 三条展示查询取证冻结
   （`0x34bd cs_team_pk_info → 0x34c0 sc_team_pk_close` + push `0x34be
   sc_team_pk_open`、`0x34c6 → 0x34c7 cs_team_rank`、`0x34c9 → 0x34ca
@@ -454,7 +454,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   积分金币经验公式、排名奖励与购买价格配置，且 `role_info` 字段 48..50 恒 0、
   `0x27b0/0x27b1/0x27b2` 与同 owner 写接口全部未实现，只能返回空表或编造数据，
   移入 §6 延期冻结（无代码/schema 改动，`vertical_slice` 572 /
-  `persistence_check` 535 / `stub_report` 402/854 不变，见 `M18_GROWTH.md`
+  `persistence_check` 535 / `stub_report` 396/860 不变，见 `M18_GROWTH.md`
   §4.21）。切片 17 已完成 `PM_MapHallsManager` 道馆系统 9 条取证冻结
   （`0x5eec/0x5eed`、`0x5eee/0x5eef`、`0x5ef0/0x5ef1`、`0x5ef2/0x5ef3`、
   `0x5ef4/0x5ef5`、`0x5ef6/0x5ef7`、`0x5ef8→0x28cb`、`0x5ef9/0x5efa`、
@@ -462,7 +462,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   首席弟子/学徒跨角色占位、挑战与每日收益数值、战斗门槛/强化队伍及
   `PM_LeagueContestManager` 赛季前置（该 owner 全部仍是 generated stub），无法
   形成真实状态/扣费/奖励闭环，移入 §6 延期冻结（无代码/schema 改动，
-  `vertical_slice` 572 / `persistence_check` 535 / `stub_report` 402/854 不变，
+  `vertical_slice` 572 / `persistence_check` 535 / `stub_report` 396/860 不变，
   见 `M18_GROWTH.md` §4.20）。切片 16 已完成 `PM_DoubleBattleManager` 双打联赛 10 条
   （`0x502a/0x52d3/0x52d8/0x52db/0x52dd/0x52df/0x52e1/0x52e3/0x52e7/0x52e9`
   与 sign 后推送 `0x52ec`，解析 `xml/doublebattle` 7 段位，schema v84 三表 +
@@ -639,7 +639,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     仅注释，schema v86（102 表）无 galactica 表/列，`vertical_slice.py` 与
     `persistence_check.py` 零命中；`generated_handlers.cpp:5255-5442` 18 条
     全为 printf/写零 stub（`info/dtl/get_rank` 不写 out），注册
-    `:17984-18001`，总基线 1256/408/848；10V10 跨服匹配、双 10 人阵营、资源舰
+    `:17984-18001`，总基线 1256/401/855；10V10 跨服匹配、双 10 人阵营、资源舰
     归属/停机坪/人数驱动移动/实时战斗同步与赛后荣誉邮件无单机单账号权威来源，
     `PM_Carlos_*` 为共享线结构而非已实现的 `PM_KarosManager`，18 条保留
     generated stub 登记本清单，不写空 handler。
@@ -703,7 +703,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     `medal_progress`）；无 conquest 表/角色列，`world.cpp` 无 0x53FD..0x542E
     路由与任何推送，`world.hpp` 无相关常量，`vertical_slice.py`/
     `persistence_check.py` 零命中；19 条全部 generated stub（总基线 1256 命令 /
-    408 implemented / 848 stubs）。跨服 10V10 需匹配服、双 10 人阵营、共享据点/
+    401 implemented / 855 stubs）。跨服 10V10 需匹配服、双 10 人阵营、共享据点/
     双方 BOSS 血量/30 分钟计时、实时移动/攻击/占领/技能同步与赛后邮件，单服
     单账号无法构造权威状态；19 条保留 generated stub，不写空 handler。
   - 注：`PM_ConquestManager` 复用的 `PM_Carlos_*` 只是跨服战场通用线序/表现对象，
@@ -1046,7 +1046,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   - 冻结结论：入口虽可达，但缺少数值/概率/产物/次数配表与成本服务端表，无法形成
     可验收的真实扣费与产出闭环；7 条全部不写空 handler，保留 generated stub 并
     登记延期。无代码改动、无 schema 迁移（仍 v77），`vertical_slice` 仍 547 PASS、
-    `persistence_check` 仍 500 PASS、`stub_report --no-log` 仍 359/897。
+    `persistence_check` 仍 500 PASS、`stub_report --no-log` 仍 353/903。
 
 - `PM_MapHallsManager` 道馆系统 9 条（`0x5eec cs_halls_badge → 0x5eed
   sc_halls_badge`、`0x5eee cs_halls_main_info → 0x5eef sc_halls_main_info`、
@@ -1097,7 +1097,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     来源，且前置依赖未实现的联盟大赛赛季；无法形成真实状态/扣费/奖励闭环。9 条
     全部不写空 handler，保留 generated stub；无代码/schema 改动（仍 v84），
     `vertical_slice` 仍 572 PASS、`persistence_check` 仍 535 PASS、
-    `stub_report --no-log` 仍 402/854。
+    `stub_report --no-log` 仍 396/860。
 
 - `PM_3v3MatchInterface` 三条展示查询（`0x34bd cs_team_pk_info → 0x34c0
   sc_team_pk_close`（另 push `0x34be sc_team_pk_open`）、`0x34c6 cs_team_rank →
@@ -1142,7 +1142,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     空表或编造数据，无法形成真实闭环；按规则不写空 handler，保留 generated
     stub 并登记延期。同 owner 其余 7 条写接口已在切片 46 一并冻结（见下条）。
     无代码/schema 改动（仍 v84），`vertical_slice` 572 / `persistence_check` 535 /
-    `stub_report --no-log` 402/854 不变。
+    `stub_report --no-log` 396/860 不变。
 
 - `PM_3v3MatchInterface` / `PM_3v3ReportUnit` 余量 7 条（`0x34c1
   cs_team_refresh → 0x34c2 sc_team_refresh`、`0x34c3 cs_team_fight →
@@ -1227,7 +1227,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     17673-17700）。跨服三方公会战报名/匹配/实时移动战斗与资源争夺/赛季跨服
     公会榜/贡献排名发奖无法在单服单账号形成真实状态与结算闭环，28 条保留
     generated stub、不写空 handler，移入延期；无代码/schema 改动，基线
-    577/543/408-848 不变（仍 v86）。
+    577/543/401-855 不变（仍 v86）。
 
 - `PM_LeagueContestManager` 联盟大赛 13 条（`0x5e89 cs_leagueContest_info`、`0x5e8b cs_hall`、`0x5e8e cs_score`、`0x5e90 cs_score_fight`、`0x5e92 cs_score_refresh`、`0x5e94 cs_score_clear`、`0x5e96 cs_score_rank`、`0x5e98 cs_score_reward`、`0x5e9a cs_final`、`0x5e9d cs_fight_record`、`0x5e9f cs_season_rank`、`0x5ea3 cs_exchange_info`、`0x5ea5 cs_exchange`，应答 `0x5e8a/0x5e8d/0x5e8f/0x5e91/0x5e93/0x5e95/0x5e97/0x5e99/0x5e9b/0x5e9e/0x5ea2/0x5ea4/0x5ea6`，切片 50 冻结）：
   - 入口：`xml/function_rule:310` functionType **857**「联盟大赛：排位赛」
@@ -1330,7 +1330,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     （`generated_handlers.cpp:6933-7012`，注册 18114-18120），依赖跨战区小组赛/
     淘汰赛/竞猜/回放与异星战场每周资格，单服单账号无法形成真实赛程或结算。
     7 条保留 stub 不写空 handler，移入延期；无代码/schema 改动，基线
-    577/543/408-848 不变（仍 v86）。
+    577/543/401-855 不变（仍 v86）。
 
 - `PM_WorldPVP8RanksManager` 跨服竞技场 11 条（`0x4165 cs_dojangrank_world_info → 0x4166`、`0x4167 cs_dojangrank_world_rank → 0x4168`、`0x4169 cs_dojangrank_world_buy → 0x416a`、`0x416c cs_dojangrank_world_refresh_enemy → 0x416d`、`0x416e cs_dojangrank_world_select_ger_type → 0x416f`、`0x4170 cs_dojangrank_world_fight → 0x4171`、`0x4172 cs_dojangrank_world_replay_list → 0x4173`、`0x4174 cs_dojangrank_world_replay_detail → 0x4175`、`0x4177 cs_dojangrank_world_ger_view_other → 0x4178`、`0x4179 cs_dojangrank_world_self_rank → 0x417a`、`0x417b cs_dojangrank_world_top_replay_list → 0x417c`，切片 48 冻结）：
   - 入口：`xml/courtmoudle:12` type 817「跨服竞技场」`unlocklv=80`，
@@ -1382,7 +1382,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     generated stub（`generated_handlers.cpp:12504-12663`，注册 18522-18532），
     vertical_slice/persistence_check 零命中；依赖跨玩家 8 领域排行/跨区发奖/
     战报回放/飞机钥匙，单服单账号只能返回空榜或伪造数据，11 条保留 stub
-    不写空 handler，移入延期；无代码/schema 改动，基线 577/543/408-848
+    不写空 handler，移入延期；无代码/schema 改动，基线 577/543/401-855
     不变（仍 v86）。
 
 - `PM_PVP8RanksManager` 领域大师赛（道馆竞技）10 条（`0x413d cs_dojangrank_info → 0x413e`、`0x413f cs_dojangrank_rank → 0x4140`、`0x4141 cs_dojangrank_buy → 0x4142`、`0x4144 cs_dojangrank_save_pos → 0x4145`、`0x4146 cs_dojangrank_select_ger_type → 0x4147`、`0x4148 cs_dojangrank_fight → 0x4149`、`0x414a cs_dojangrank_replay_list → 0x414b`、`0x414c cs_dojangrank_replay_detail → 0x414d`、`0x414f cs_dojangrank_view_other → 0x4150`、`0x4151 cs_dojangrank_self_rank → 0x4152`，切片 47 冻结）：
@@ -1432,7 +1432,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     返回空榜或伪造数据，10 条全为 generated stub（`generated_handlers.cpp:
     9027-9155`，注册 18263-18272），vertical_slice/persistence_check 零命中。
     10 条保留 generated stub 不写空 handler，移入延期；无代码/schema 改动，
-    基线 577/543/408-848 不变（仍 v86）。
+    基线 577/543/401-855 不变（仍 v86）。
 
 - `PM_ExtremeFightManager` 极限挑战 7 条（`0x57e5 cs_extremeFight_info → 0x57e8
   sc_extremeFight_info`、`0x57e9 cs_extremeFight_mirrorList → 0x57ea`、
@@ -1488,7 +1488,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     repository 无塔层数、次数、勋章、库存、增益、排行或领奖状态；全服累计与
     排行属跨服展示；10 条全 stub，按规则冻结。
 - 切片 19 无代码/schema 改动（仍 v84），基线 `vertical_slice` 572 /
-  `persistence_check` 535 / `stub_report --no-log` 402/854 不变。
+  `persistence_check` 535 / `stub_report --no-log` 396/860 不变。
 
 - `PM_LayerKingRaceInterface` 王者争霸（华丽大赛）余量 7 条（`0x3483
   cs_race2_sign → 0x3484`、`0x3487 cs_race2_arena_fighter → 0x3488`、
@@ -1525,7 +1525,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     阵、竞猜下注、战报/骰子、荣耀殿堂或发奖状态；7 条均 generated stub，单账号
     只能返回空表或编造跨服淘汰赛数据；不写空 handler，保留 stub 并登记延期。
   - 切片 20 无代码/schema 改动（仍 v84），`vertical_slice` 572 /
-    `persistence_check` 535 / `stub_report --no-log` 402/854 不变。
+    `persistence_check` 535 / `stub_report --no-log` 396/860 不变。
 
 - `PM_DimensionSpaceManager` 次元空间 10 条（`0x5d5d cs_DimensionSpace_info →
   0x5d5e`、`0x5d5f cs_DimensionSpace_select → 0x5d60`、`0x5d61
@@ -1572,7 +1572,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     服务端下发字段与排行，无法在不编造活动经济/怪物/排行数据的前提下实现真实
     闭环，10 条全部保留 generated stub。无代码/schema 改动（仍 v85），
     `vertical_slice` 575 / `persistence_check` 538 / `stub_report --no-log`
-    407/849 不变。
+    401/855 不变。
 
 - `PM_AdvBossMananger` 挑战 Boss 7 条（`0x3f49 cs_exboss_get_info → 0x3f4a`、
   `0x3f4e cs_exboss_hit → 0x3f4f`、`0x3f50 cs_exboss_buy_times → 0x3f51`、
@@ -1612,7 +1612,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     服务端下发数据，无法在不编造 Boss/伤害/碎片奖励/VIP 经济的前提下形成真实
     扣费/发奖闭环。7 条全部保留 generated stub，不写空 handler；无代码/schema
     改动（仍 v85），`vertical_slice` 575 / `persistence_check` 538 /
-    `stub_report --no-log` 407/849 不变。
+    `stub_report --no-log` 401/855 不变。
 - `PM_CampaignManager` 冒险/战役 14 条（`0x3fad/0x3faf/0x3fb1/0x3fb3/0x3fb6/
   0x3fb8/0x3fba/0x3fbc/0x3fbe/0x3fc1/0x3fc4/0x3fc6/0x400e/0x400f`，另推
   `0x3fb5`，切片 24 冻结）：
@@ -1649,7 +1649,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   - 状态缺口：Role/repository/catalog 无 chapter/progress、pass 状态、
     buyQuick 计数/冷却、offlineSec/triCount/raidTimes/coin/exp、boss 与 rank
     状态；关键写命令无客户端调用点，不编造挂机经济与跨玩家排行，14 条全部
-    保留 generated stub；无代码/schema 改动（仍 v85），575/538/407-849
+    保留 generated stub；无代码/schema 改动（仍 v85），575/538/401-855
     不变。
 - `Proto_campDefense` 保卫营地 9 条（`0x6271/0x6278/0x627a/0x627c/0x6280/
   0x6282/0x6285/0x6287/0x628a`，切片 25 冻结）：
@@ -1681,7 +1681,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   - Role/repository/catalog 无任何保卫营地状态，且核心循环为同一营地多人
     共享 Boss、队长布阵与成员派遣，无法在不编造 Boss/奖励/共享状态的前提
     下实现单人闭环；9 条全部保留 generated stub，无代码/schema 改动
-    （仍 v85），575/538/407-849 不变。
+    （仍 v85），575/538/401-855 不变。
 
 - `Proto_maze` 究极之洞（迷宫）10 条（`0x61a9/0x61ab/0x61ad/0x61b1/0x61b3/
   0x61b9/0x61bb/0x61bd/0x61c1/0x61c4`，应答 `0x61aa/0x61ac/0x61ae/0x61b2/
@@ -1722,7 +1722,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     价格/限购/折扣、对话/公告内容、生存体力计步/计分、每周排行赛季与奖励表
     （`p_maze_rank`/`p_maze_reward` 只是线序 DTO，email tid 1222 仅邮件文案）；
     Role/repository/catalog 无任何迷宫状态。10 条保留 generated stub，无代码/
-    schema 改动（仍 v85），575/538/407-849 不变。
+    schema 改动（仍 v85），575/538/401-855 不变。
 
 - `PM_TwinsManager` 双子副本 14 条（`0x3c29/0x3c2b/0x3c2d/0x3c38/0x3c3a/
   0x3c3c/0x3c3e/0x3c40/0x3c45/0x3c49/0x3c4e/0x3c4f/0x3c51/0x3c56`，应答
@@ -1767,7 +1767,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     是 10 人跨服岛屿场景 + 4+2 首领 + 飞机/矿点 + 排名宝箱，服务端必须完整
     生成并同步所有玩家状态，无法在不编造全部数值与跨服状态的前提下实现；
     14 条全部保留 generated stub，无代码/schema 改动（仍 v85），
-    575/538/407-849 不变。
+    575/538/401-855 不变。
 
 - `PM_FarmerBattleManager` 农场大作战（阵营战）14 条（`0x4a39/0x4a3b/0x4a3d/
   0x4a3f/0x4a41/0x4a43/0x4a45/0x4a47/0x4a49/0x4a4c/0x4a4f/0x4a51/0x4a55/
@@ -1794,7 +1794,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     `0x4a4c→0x4a4e`/`0x4a57→0x4a59` 三组非连续应答与 `0x4a54/0x4a5a`
     推送都未在 `frame.hpp` 登记；双阵营共享的 3 区计数、太阳、玩家数、
     贡献榜、战报、领奖、充值到账与 Role 状态均不存在。14 条全部保留
-    generated stub，无代码/schema 改动（仍 v85），575/538/407-849 不变。
+    generated stub，无代码/schema 改动（仍 v85），575/538/401-855 不变。
 
 - `PM_CrossFogManager` 迷雾探索 14 条（`0x62d4/0x62d6/0x62d8/0x62da/0x62dd/0x62e0/
   0x62e3/0x62e6/0x62e8/0x62ea/0x62ec/0x62ee/0x62f2/0x62f5`，应答 `0x62d5/0x62d7/
@@ -1836,7 +1836,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     （`mini_game_show` 空列表、`is_open` 无 stage、`info` 全 0，`achieve_reward`/
     `start` 等长度与客户端读取不一致），且 Catalog/Role/repository 无 crossfog
     状态。14 条保留 generated stub，无代码/schema 改动（仍 v85），
-    575/538/407-849 不变。
+    575/538/401-855 不变。
 
 - `PM_EatKingManager` 干饭王 10 条（`0x4b01 cs_foodie_time → 0x4b02`、
   `0x4b03 cs_foodie_info → 0x4b04`、`0x4b05 cs_foodie_start → 0x4b06`、
@@ -1898,7 +1898,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     修行之地/跨服竞技场）与领取去重、全服排行/60000 门槛/赛季结算/排行奖励/
     称号/邮件发奖；Catalog/Role/repository 无任何 foodie 状态。属于全服排行
     与多系统任务进度玩法，且关键数值与奖励表缺失，10 条保留 generated stub，
-    无代码/schema 改动（仍 v85），575/538/407-849 不变。
+    无代码/schema 改动（仍 v85），575/538/401-855 不变。
 
 - `PM_FishingMatchManager` 钓鱼大赛 5 条（`0x5655 cs_fishingCompetition_info →
   0x5656`、`0x5657 cs_fishingCompetition_rod_open → 0x5658`、
@@ -1965,7 +1965,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     校验、全服完成用时排行、11 档排名奖励道具与数量、邮件发奖与领取去重、
     跨局/赛季持久化；属于全服计时排行 + 活动赛季结算 + 邮件发奖玩法且关键
     奖励/目标配表缺失，5 条保留 generated stub，无代码/schema 改动（仍 v85），
-    575/538/407-849 不变。
+    575/538/401-855 不变。
 
 - `PM_FriendshipCompetitionManager` 友谊比拼 21 条（`0x58ad info→0x58b0`、
   `0x58b1 create→0x58b2`、`0x58b5 all_team→0x58b7`、`0x58b8 search→0x58b9`、
@@ -2054,7 +2054,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     Boss 数值/贡献/阵眼/次数赠送/宝箱、营地币经济、4 页签奖励档位、邮件附件
     与发奖去重及赛季持久化，且相邻营地 17 条、保卫营地 9 条也全是 stub，
     无法形成单玩家闭环；21 条保留 generated stub，无代码/schema 改动
-    （仍 v85），575/538/407-849 不变。
+    （仍 v85），575/538/401-855 不变。
 
 - `PM_GodSpBreakUpManager` 神兽突破/放生 7 条（`0x48b7 breakInfo→0x48b8`、
   `0x48b9 break→0x48ba`、`0x48bb breakRankTop→0x48bc`、
@@ -2113,7 +2113,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     v85 的 `ger` 无 `break_level`/突破属性列且 `WriteGerAlphaData` 硬编码 0。
     排行榜按精灵类型跨玩家、领奖需全服名次与发奖去重，且突破数值配表全部缺失，
     单玩家无闭环；7 条保留 generated stub，无代码/schema 改动（仍 v85），
-    575/538/407-849 不变。
+    575/538/401-855 不变。
 
 - `PM_GoldenMinerManager` 技巧大师赛（黄金矿工）14 条（请求 `0x4b65 time→0x4b66`、
   `0x4b67 info→0x4b68`、`0x4b69 exchange→0x4b6a`、`0x4b6b startmatch→0x4b6c`、
@@ -2195,7 +2195,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     Catalog/Role/repository/world.cpp 无技巧大师赛状态，schema v85 无活动/
     次数/排行/任务/奖励表。玩法是跨玩家匹配实时对战 + 全服每日最高分排行 +
     多类奖励发放，缺全部奖励与状态表且单玩家无闭环，14 条保留 generated stub，
-    无代码/schema 改动（仍 v85），575/538/407-849 不变。
+    无代码/schema 改动（仍 v85），575/538/401-855 不变。
 
 - `PM_PracticelandManager` 修行之地 8 条（请求 `0x56b9 info→0x56ba`、
   `0x56bd buy→0x56be`、`0x56bf challenge_level→0x56c0`、
@@ -2288,7 +2288,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     `OnShopBuy` 对 `kCurrencyPracticeland(14)` 已支持扣费/回推钱包，可读 shop
     61000 配置，但玩法本体数值/棋盘/战斗配表全部缺失且 `challenge_level` stub
     阻断进图，单玩家无法用真实数据闭环；8 条保留 generated stub，无代码/schema
-    改动（仍 v85），575/538/407-849 不变。
+    改动（仍 v85），575/538/401-855 不变。
 
 - `PM_PuzzleManager` 宝可梦消消乐 11 条（请求 `0x59d9 info→0x59de`、
   `0x59df fight_dungeon→0x59e0`、`0x59e1 enter_dungeon→0x59e2`、
@@ -2379,7 +2379,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     玩法由服务端生成盘面并校验移动/消除/合成/特殊块、持有次数与能量、守卫
     战与关卡解锁、积分与奖励结算及全服排行，关键配表和全部状态缺失且多条
     应答不成帧，单玩家无闭环；11 条保留 generated stub，无代码/schema 改动
-    （仍 v85），575/538/407-849 不变。
+    （仍 v85），575/538/401-855 不变。
 
 - `PM_ThemeBossManager` 主题BOSS/王者Boss 14 条（请求 `0x4845 info→0x4846`、
   `0x484f welcome→0x4850`、`0x4849 donate→0x484a`、`0x484b qte→0x484c`、
@@ -2484,7 +2484,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     血量、捐献校验扣除与积分、QTE 次数与分值、阶段/排行奖励、全服排行、历史/
     首杀与代金券钱包及充值核销，关键配表与全部状态缺失且多条应答不成帧，
     单玩家无闭环；13 条保留 generated stub，无代码/schema 改动（仍 v85），
-    575/538/407-849 不变。
+    575/538/401-855 不变。
 
 - `PM_ZoomMapManager` 世界地图/异兽入侵 9 条请求 + 3 推送（切片 38 冻结）：
   - 请求/应答：`0x5e25 time→0x5e26`、`0x5e27 info→0x5e29`、
@@ -2550,7 +2550,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     repository/schema v85 无地图位置/活动/Boss/击杀/荣誉/排行/奖励状态，
     `world.hpp`/`frame.hpp`/`main.cpp`/`vertical_slice`/`persistence_check`
     零命中；依赖多人共享 Boss/排行与完整活动战斗，单玩家无真实闭环；9 条保留
-    generated stub，无代码/schema 改动（仍 v85），575/538/407-849 不变。
+    generated stub，无代码/schema 改动（仍 v85），575/538/401-855 不变。
 
 - `PM_WorldRankMatchManager` 冠军排位赛 18 条（切片 39 冻结）：
   - 请求/应答：`0x4651 ger_pos_list→0x4652`、`0x4653 ger_stand_up→0x4654`、
@@ -2589,7 +2589,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     `include/pkq/world.hpp:231/296` 与 `src/world.cpp:27413/27498` 明确
     largefight 独立装备槽 mode 2 尚未建模并拒绝，`world.cpp:3379` 队伍精灵
     字段恒 0。18 条全为 generated stub，单服单玩家无法形成跨服匹配/排行/
-    结算闭环，保留 stub 并移入延期；无代码/schema 改动，基线 577/543/408-848
+    结算闭环，保留 stub 并移入延期；无代码/schema 改动，基线 577/543/401-855
     不变。
 
 - 符文争夺战（StoneWar）剩余 8 条（切片 40 冻结）：
@@ -2628,7 +2628,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     保护到期、开放时段及跨玩家战报状态；schema v86 无任何 StoneWar 表/字段，
     `world.cpp:17462` 仍固定输出全零 info 默认帧。8 条全为 generated stub 且
     依赖多于一名玩家的碎片/战斗闭环，保留 stub 并移入延期；无代码/schema 改动，
-    基线 577/543/408-848 不变。
+    基线 577/543/401-855 不变。
 
 - 无尽深渊（type 203，内部类 `TK_LayerHuaRong` / `TK_NodeHuaRong`；切片 41 冻结）：
   - 请求/应答：12 个已登记请求号——`0x2c25 cs_hron_info`（`TK_EventManager` /
@@ -2684,7 +2684,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     `0x2c6e` 状态、`cs_hron_fight` result=0），`0x2c73` 无注册；vertical_slice/
     persistence_check 零命中。缺关卡映射/敌人与奖励数据及跨玩家排行状态，
     无法形成真实战斗→推进→领奖→排行闭环；13 个请求（含 0x2c73）保留现状，
-    不写空 handler，移入延期；无代码/schema 改动，基线 577/543/408-848 不变。
+    不写空 handler，移入延期；无代码/schema 改动，基线 577/543/401-855 不变。
 
 - 暗影竞技场（`xml/function_rule` 规则 10001；无 `xml/functions`/`courtmoudle` 入口，
   客户端内部类 `PM_ShadowPvpManager` / `PM_ShadowPvpMain`；切片 42 冻结）：
@@ -2717,7 +2717,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     跨玩家防守阵容、每日/赛季结算状态；schema v86 无 shadow/mirageRank 状态，
     12 条全为 generated stub（`generated_handlers.cpp:10879-11046`，注册
     `18399-18410`），vertical_slice/persistence_check 零命中；12 条保留 stub
-    并移入延期，无代码/schema 改动，基线 577/543/408-848 不变。
+    并移入延期，无代码/schema 改动，基线 577/543/401-855 不变。
 
 - 华丽大赛旧实现 `PM_PerfectRaceInterface`（`cs_race_*` 12 条已登记 +
   `cs_race_auto_sign/auto_unsign` 2 条 null cmd；切片 45 冻结）：
@@ -2801,7 +2801,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     `18503-18521`），其中 info 桩空应答、fight/reset/view_other 线序不符、
     多条漏读 signed char 参数，vertical_slice/persistence_check 零命中；
     必须多玩家/跨战区与赛季结算，单服单玩家无法闭环，19 条保留 stub 并移入
-    延期，无代码/schema 改动，基线 577/543/408-848 不变。
+    延期，无代码/schema 改动，基线 577/543/401-855 不变。
 
 - 跨服公会战与公会副本（`xml/functions` type 405「跨服公会战」/ 规则 405
   「最强公会赛」与 type 408「公会副本」；内部类 `TK_UnionWarDataManager` /
@@ -2857,7 +2857,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     17 条全为 generated stub（`generated_handlers.cpp:16907-16987` 注册
     `18836-18842`、`17384-17544` 注册 `18878-18887`），vertical_slice/
     persistence_check 对 familyfight/unionchapter/unionwar 零命中；17 条保留
-    stub 并移入延期，无代码/schema 改动，基线 577/543/408-848 不变。
+    stub 并移入延期，无代码/schema 改动，基线 577/543/401-855 不变。
 
 - A3a 残留冻结（M46m，`M18_GROWTH.md` §4.48、`M46_BATTLE_SKILL_RESEARCH.md`
   §8.40）：
