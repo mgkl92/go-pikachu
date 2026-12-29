@@ -4734,6 +4734,134 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
 
 ---
 
+## 4.60 至尊杯（异星战场决赛）冻结（M54 A3 切片 49）
+
+- 入口与可达性：`xml/functions:81` type **207**「异星战场」（50 级 / VIP6，
+  `xml/courtmoudle:8` 同名入口 `unlocklv=50`）与 `xml/function_rule` 规则
+  **207**（`function_rule:16`）、规则 **702**「至尊杯」（`function_rule:11`）
+  共同描述异星战场每 7 天一轮、第 6 天诞生至尊杯决赛；`xml/functions` 与
+  `xml/courtmoudle` 无 702 独立入口，决赛层挂在 207 客户端内的
+  `PM_LayerWorldKingMain`。`PM_FunctionManager::init.c:292-294` 为 0xcf
+  实例化 `PM_WorldKingInterface`，其构造在 `this+0x70` 创建并持有
+  `PM_LastAlienWarDataManager`，同时为 7 个决赛应答
+  `0x3550/0x3553/0x3555/0x3557/0x3559/0x355b/0x355d` 注册
+  `PM_WorldKingInterface::onMsgDeliver`（0x3550 records / 0x3553 list /
+  0x3555 guess / 0x3557 fight_replay / 0x3559 info / 0x355b stake_list /
+  0x355d self_info）。`PM_LastAlienWar` 构造额外注册
+  `0x3550/0x3553/0x3557/0x3559/0x355b`，`PM_LayerLastAlienGuess` 构造注册
+  `0x3555`，`PM_LayerWorldKingMain::init` 在 `addLastWarLayer` 失败时注册
+  `0x3559`。`PM_LayerWorldKingMain::addLastWarLayer` 读取
+  `getCurrentStatus/getCurrentRound`，在 `(status>1 || (round==0 &&
+  status==1))` 且 `PM_WorldKingInfo::getisOpen()==3` 时创建
+  `PM_LastAlienWar`（`gui_main_playoff.ccbi`）；`PM_LastAlienWar::addTitle/
+  setReplayBtn` 按 status 0..5 与 round 0/1 切换小组赛/淘汰赛与回放按钮；
+  `onGroupClicked` 按分组发 `cs_alien_finals_list`/`cs_alien_finals_records`，
+  `onRecordClicked` 发 `cs_alien_finals_records`，
+  `onGuessClicked` 先试 `showGuessWnd`（查 map key=2 的列表）否则发
+  `cs_alien_finals_stake_list`，`PM_LastAlienRecordDelegate::onRecrodRequest`
+  发 `cs_alien_finals_fight_replay`。与切片 44 的 19 条异星战场资格赛命令
+  共用 `PM_WorldKingInterface`/207 入口，但决赛状态与协议独立。
+- 本轮 owner `PM_LastAlienWarDataManager` 共 7 条已登记命令（全部为
+  generated stub，`src/generated_handlers.cpp:6933-7012`，注册
+  `18114-18120`）；`protocol.yaml` 在 `PM_LastAlienWarDataManager`
+  （4728-4788）与 `PM_WorldKingInterface`（8503-8562，`cmd:null`）两处重复
+  登记同一批字段。反编译线序（`p_alien_finals_round_record`/
+  `p_alien_finals_record`/`PM_RaceFighter::read`）如下，`protocol.yaml`
+  只记录了列表头部、缺少行体：
+  - `0x354f cs_alien_finals_records(type:u8, group:u8) → 0x3550
+    sc_alien_finals_records`：调用点 `PM_LastAlienWar::onRecordClicked`、
+    `onGroupClicked`。应答 `{u8 type, u8 group, u16 count,
+    count×p_alien_finals_round_record}`；每条 round record =
+    `{u8 round, u16 count, count×p_alien_finals_record}`，record =
+    `{String atkName, u32 atkRoleID, String defName, u32 defRoleID,
+    u8 isAtkWin, u64 replayUID}`。round==0 时读 1 个 u16（空数组标记）；
+    round!=0 时先插入一条仅含 round 的占位 record，再读 u16 count；count==0
+    时提示 40000063。客户端按 key=`type*10+group` 写入 `this+0x70` map（重复
+    key 替换旧数组），`PM_LastAlienWar::onServerMsgRecv` 仅当回包 type/group
+    匹配请求挂起值 `+0x3b0/+0x3b4` 才 `setRecordDataSource` 并打开战报层。
+  - `0x3552 cs_alien_finals_list(type:u8, group:u8) → 0x3553
+    sc_alien_finals_list`：调用点 `onGroupClicked`（发 `(1, group)`）、
+    `sc_alien_finals_info` 预取。应答 `{u8 type, u8 group, u16 count,
+    count×PM_RaceFighter}`；`PM_RaceFighter::read` =
+    `{u32 roleID, String roleName, u128 fightPower, u16 roleLevel,
+    u8 isMale, u8 title, u32 head, u8 vip}`（getter
+    `getRoleId/getRoleName/getFightPower/getRoleLevel/getIsMale/getTitle/
+    getHead/getVip` 确认），与 `PM_PerfectRaceInterface::sc_race_fight_list`
+    复用同一 reader。key=`type*10+group`（group==0 时客户端取 `type` 单值），
+    写入 `this+0x40` map；`onServerMsgRecv` 匹配挂起值 `+0x3a8/+0x3ac` 后
+    `setPlayerDataSource(key)` 并打开 `PM_LayerGroupInfo`，标题文本 40000060。
+  - `0x3554 cs_alien_finals_guess(roleID:u32, rank:u8) → 0x3555
+    sc_alien_finals_guess`：唯一请求点 `PM_LayerLastAlienGuess::onBetClick`
+    （要求已选玩家 1..8、押注档 1..3，roleID 取自选中 `PM_RaceFighter::
+    getRoleId`，rank 取自 `this+0x244`）。应答仅 `{u8 status}`；客户端
+    `PM_LastAlienWarDataManager::sc_alien_finals_guess` 读 status==0 时立即
+    续发 `cs_alien_finals_self_info`；`PM_LayerLastAlienGuess::onMsgDeliver`
+    也注册并消费 0x3555（读 UINT8 后清消息并取文本 `showMessage`，该 556B
+    函数在 readable 中被 8B non-virtual thunk 覆盖，文本号映射未完全还原，
+    不臆测分支）。
+  - `0x3556 cs_alien_finals_fight_replay(replayUID:u64) → 0x3557
+    sc_alien_finals_fight_replay`：调用点
+    `PM_LastAlienRecordDelegate::onRecrodRequest`（战报条目回放）与
+    `PM_LastAlienWar::setReplayBtn` 链路。应答无状态头，整帧即
+    `TK_NetStructFight::sc_fight_request`；客户端写入战斗结构 `+0x20`
+    回放代理、`+0x1c=7`、`+0x30=1`，`TK_SceneGame::scene` 推入战斗场景。
+    `protocol.yaml` 的 `response_fields: []` 明显失真。
+  - `0x3558 cs_alien_finals_info() → 0x3559 sc_alien_finals_info`：调用点
+    `PM_LayerWorldKingMain::init/onMsgDeliver`、`PM_LastAlienWar` 刷新。应答
+    `{u8 currentStatus(manager+0x30), u8 currentRound(+0x34),
+    u32 currentRoundEndTime(+0x38)}`；客户端读后若 status>0 则发
+    `cs_alien_finals_self_info`，并为旧 status+1..新 status-1 以及新轮次补发
+    `cs_alien_finals_list(type, 0)` 预取（round==0 分支的反编译调用参数有
+    丢失）；`PM_LayerWorldKingMain::onMsgDeliver` 收到 0x3559 后调
+    `addLastWarLayer`。
+  - `0x355a cs_alien_finals_stake_list() → 0x355b sc_alien_finals_stake_list`：
+    调用点 `PM_LastAlienWar::onGuessClicked`（首次打开竞猜无缓存时）与
+    `onServerMsgRecv`（0x355b 后 `showGuessWnd`）。应答
+    `{u16 count(客户端最多消费 3), count×u32 coin}`，写入 manager
+    `+0xb0/+0xb4/+0xb8` 三档押注额；`protocol.yaml` 只记
+    `ReadUINT16,ReadUINT32` 漏掉循环。
+  - `0x355c cs_alien_finals_self_info() → 0x355d sc_alien_finals_self_info`：
+    由 `sc_alien_finals_info`、`sc_alien_finals_guess(status==0)` 及入口触发。
+    应答 `{u32 selfGuessRoleID(+0x28), u8 selfGuessRank(+0x24, 须<4),
+    u8 selfGroupID(+0x20, 须<9)}`；manager 构造时三者初值均为 0xffffffff。
+    `showGuessWnd` 只有在 map key=2 列表存在且 `selfGuessRoleID!=0`、
+    `selfGuessRank+1<4` 且 coin 列表非空时才打开竞猜层，并用
+    `setGuessInfo(selfGuessRoleID, coin[selfGuessRank])` 锁定已选项。
+- 配表/数值缺口：`xml/worldekill` 仅根节点 `level=40 vip=6 Rule` 与 20 档
+  `<Title kill=10..1000 name kill_reward stop_reward>`（与 `functions` 207
+  的 50 级门槛冲突）；`xml/reward` 有 207 `reward_type=2` 战场三榜 48 档
+  （切片 44 已记）和 702 `reward_type=1`「排名奖励」4 档
+  （第1名 21008×50+20007×200000+32142×5，第2名 21008×20+32142×4，
+  第3～4名 21008×10+32142×3，第5～8名 21008×5+32142×2）；`xml/item/item`
+  中 21008=天神礼盒(Type24)、20007=金币(Type19)、32142=时光魂石碎片
+  (Type19)、20006=徽章、193=能源礼盒；`xml/email_system` 1080..1083 为
+  至尊杯小组赛第一/四强/亚军/冠军奖励文案，1084 普天同庆、1085 冠军押注
+  正确（2 倍徽章）、1086 押注错误（返还一半本金）、1087 战无不胜、
+  1088 至尊天下，均只有 `@(0)@` 等占位、无附件物品/数量映射。
+  `PM_WorldKingConfigure` 只加载 `worldekill`；`PM_LastAlienWarDataManager::
+  read` 直接 `return 1`，无决赛专用配置/模板加载。缺：207 三榜（战场/连胜/
+  胜利）前 3 名到 8 组至尊杯资格的映射与战区/分组规则、小组赛与淘汰赛的
+  轮次/时长/开赛时刻/复活或对阵表、竞猜三档押注额与赔率/限额/税务、
+  战报与回放存储、奖励邮件（1080..1088）与 702 排名档/物品的对应关系、
+  `worldcup` 只是足球世界杯国家表（无关）。缺表使决赛无法在本地复算赛程、
+  生成对手/小组、结算竞猜或发奖。
+- 服务端/冻结结论：schema v86 无至尊杯/异星战场决赛任何表、角色列或状态
+  （现有 `pvp_rank` 等为普通竞技场，`dojang_clear/dojang_daily` 属 type 813），
+  `world.cpp`/`repository.cpp` 无 `0x354f..0x355d` 处理，协议层的 7 个
+  handler 全部是 generated stub（`cs_alien_finals_guess` 未读 signed char
+  参数，`cs_alien_finals_info` 固定写 `u8,u8,u32`，`list/records` 只写
+  `u8,u8,u16` 缺行体，`stake_list` 只写 `u16,u32` 缺循环，`self_info`
+  固定写 `u32,u8,u8`，`fight_replay` 仅打印 u64 无回放帧）；
+  `vertical_slice`/`persistence_check` 对 7 个命令零命中。至尊杯依赖跨战区
+  8 组小组赛/淘汰赛、跨玩家战报/竞猜/结算与异星战场每周三榜资格，单服单
+  账号只能返回空列表或伪造战报/资格。7 条全部保留 generated stub、不写空
+  handler，登记 `M54_CLOSURE_SCOPE.md` §6 延期；无代码/schema 改动，基线
+  维持 `vertical_slice` 577 / `persistence_check` 543 /
+  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
+  `PM_LeagueContestManager`（13 条）。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。
