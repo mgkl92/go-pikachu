@@ -5725,6 +5725,83 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
   `PM_LayerDungeonUnit`（1 条）。
 
+## 4.67 冒险（`xml/functions` type 303「冒险」，内部类 `PM_LayerDungeonUnit`）冻结（M54 A3 切片 56）
+
+- 结论：取证冻结，不实现、不写空 handler。该 owner 只有 1 条协议请求
+  `0x27e0 cs_battle_perfect_reward`，期望应答 `0x27e1 sc_battlt_perfect_reward`
+  （客户端符号拼写如此）只读一个 `u8 status`。发送函数
+  `PM_LayerDungeonUnit::cs_battle_perfect_reward @0x0159a7b8` 在
+  `reverse/code/index.jsonl` 中 `callers=[]`，全库反编译代码无调用点，也不在
+  `PM_LayerDungeonUnit::onResolveCCBCCMenuItemSelector`（只解析
+  `onCloseClick/onBuyEnergeClick/onChargeClick/onBossBoxClick/onPreChapterClick/
+  onNextChapterClick/onPlotSkipClick`）或 `onResolveCCBCCControlSelector`（空实现）
+  中；`onGetRewardClicked` 只发 `cs_battle_star_reward`，`requestBattle`/`toFight`/
+  `sc_battle_challenge` 也不发 `0x27e0`，当前构建不存在发送路径。1 条保留
+  generated stub 并登记 `M54_CLOSURE_SCOPE.md` §6 延期。
+- owner 与生成桩：`protocol.yaml:4827-4831` 收录
+  `cs_battle_perfect_reward`（owner `PM_LayerDungeonUnit`、`cmd: 0x27e0`、
+  `request_params: []`、`response_fields: []`），把请求和应答字段都记成空；
+  按客户端反编译，请求实际写 `{u8 0,u16 0x27e0,u16 chapterId}`（`chapterId` 取
+  data source `PM_ChapterInterface::getChapterId` 的 `+0x2c`，与
+  `reverse/code/protocol.md:165-166`、`protocol.jsonl:154-155` 的 u16 → u8 一致）。
+  `src/generated_handlers.cpp:7013-7019` 的
+  `Handle_PM_LayerDungeonUnit__cs_battle_perfect_reward` 不读参数、不写 `out`，
+  直接返回 `true`，分发注册在 `:18121`；`src/world.cpp` 没有 `0x27E0` 路由、
+  也没有 `0x27E1` 推送。因 `ShouldAnswer` 默认放行，走 generated stub 时
+  transport 会发出**空体 `0x27E1`**，而客户端 `sc_battlt_perfect_reward`
+  直接盲读 `u8 status`；只是当前客户端不能发出该请求，空响应不会实际触达。
+- 入口与客户端链路：
+  - `xml/functions:90` 只有 type 303「冒险」`level=1`，`xml/courtmoudle` 无 303
+    入口，`xml/function_rule` 无 type 303 规则；`PM_FunctionManager::init` 把
+    type 303 注册为 `PM_AbsolvedInterface`，其 `createFunctionDialog` 构造
+    `PM_LayerAbsolvedIland`（现代章节岛界面），而非旧的 `PM_LayerDungeonUnit`。
+    章节节点 `PM_NodeAbsolvedIland::goAction` 经
+    `PM_ChapterInterface::onEntryClicked` 发 `0x27db cs_battle_info`，
+    `sc_battle_info` 后调用 `PM_ChapterInterface::enterChapter`，再经虚槽
+    `createFunctionDialog` 构造 `PM_LayerDungeonUnit`；即类本身可由章节点击
+    进入，但完美奖励命令仍无任何 UI/selector 触发点。
+  - `PM_LayerDungeonUnit::cs_battle_perfect_reward @0x0159a7b8` 先要求
+    `this+0x1c0` 可 `__dynamic_cast` 到 `PM_ChapterInterface`，随后注册响应对象
+    `0x27e1` 并写 `{u8 0,u16 0x27e0,u16 chapterId}`。
+    `sc_battlt_perfect_reward @0x0159d864`（`onServerMsgRecv.c:259 case 0x27e1`）
+    先注销 `0x27e1` 再读 `u8 status`：status 1 调用空的 `showReward`、对
+    `PM_BattleInfo::setPerfect(1)`（写 `+0x20`）并调用 `this+0x210` 虚槽
+    `+0x428`；status 2/3 仅按文本 id `10000175/10000176` 弹提示，最后
+    `goMessageShow`。
+  - `PM_LayerDungeonUnit::showReward @0x0159a904` 只有 4 字节 `return;`；
+    `PM_BattleInfo::setPerfect @0x015978c4` 写 `+0x20=1`，而
+    `PM_BattleInfo::getPerfect @0x01cc9684` 的 `callers=[]`、全库无读取者。
+    同时 `PM_BattleInfo::updateInfo @0x01cca0f8` 已从 `0x27dc sc_battle_info`
+    应答读取 `u8 perfect` 写入 `+0x20`；服务端 `World::OnBattleInfo`
+    （`src/world.cpp:9980`）也已经按 `ChapterPerfect` 下发该标志。该请求/应答
+    只是重复设置同一标志，既无奖励展示也无新状态。
+- 配表/数值缺口：`xml/chapter` 现有 `chapter_<id>` 副本参数
+  （`ID/Number/Name/costenergy/maxtimes/coin/exprole/expgeneral/dropitem1/
+  dropitem2/boss_postion/addMorale/dungeon_icon/dungeon_level`）、
+  `chapterlist`、`chapterreward`、`chapter_special`、`adventurelist`、
+  `boss_reward`（按 `chapterID/dungeonID` 的 boss 宝箱奖励）与 `dungeon_box`；
+  在 `reverse/work/decoded_xb/xml/chapter`、`functions`、`function_rule`、
+  `courtmoudle` 中检索 `perfect` 零命中。没有完美奖励条件（无死亡/回合/通关
+  约束）、奖励物品与数量、发奖次数或状态 2/3 的触发配置；客户端 `showReward`
+  本身为空，官方配表也不存在任何可结算数值，服务端即使按 `ChapterPerfect`
+  回 `status=1` 也只是重复 `0x27dc` 已给出的字节。
+- 服务端/schema 缺口：schema 仍 v86（`src/repository.cpp:75`，共 102 张
+  `CREATE TABLE IF NOT EXISTS`）；既有 `dungeon_clear(role_id,dungeon_id,stars,
+  best_rounds,updated_at)` 与 `dungeon_attempt(...)` 只记录副本通关星数/挑战次数，
+  `Role::dungeon_clears`/`dungeon_attempts` 与 `ChapterPerfect`
+  （`src/world.cpp:613`）仅用于 `0x27db` 的 perfect 标志，没有完美奖励领取状态。
+  `src/world.cpp` 无 `0x27E0` 处理与 `0x27E1` 推送，`tools/vertical_slice.py`、
+  `tools/persistence_check.py` 对两命令零断言；无可信单人单服奖励闭环，新增
+  handler 只能伪造或回显状态，不能产生任何持久化/奖励效果。
+- 冻结理由与边界：发送函数在全代码库零调用且不在任何 CCB selector；客户端
+  消费端 `showReward` 为空、`getPerfect` 零读取，且 `0x27dc` 已经携带同一
+  perfect 标志；配表没有 perfect 奖励条件、物品、数量或领取表，服务端/客户端
+  均无奖励闭环；`protocol.yaml` 把请求与应答都误记为空并导致空体 `0x27E1`
+  应答。按规则 1 条保留 generated stub、登记 §6，不写空 handler；无代码/schema
+  改动，基线维持 `vertical_slice` 577 / `persistence_check` 543 /
+  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
+  `PM_DojangManager`（4 条）。
+
 ---
 
 ## 5. 缺口（下一刀）
