@@ -32,15 +32,17 @@
 | **0** | 成长前置：资质预览 `0x2902`、升级 `0x28B6`、升星/进化 `0x28B8`、资质 `0x2900` | **完成**：`M18_GROWTH.md` |
 | **1** | 转生 `0x27B7/0x27B5` + 道馆 11–16 门槛 + 快照第 55 字段修正 | **完成**：`M19_TRANSMIGRATION.md` |
 | **2** | 图鉴切片：领取 `0x2D5B`/推送 `0x2D57`/`pokedex_reward`/schema v27 | **完成**：`M17_POKEDEX.md` |
-| **3** | 宝典 `0x5AA1..0x5ABD`（任务/排行/限时季/闪光能力） | **完成**：`M20_GERBOOK.md`；`0x5AAD/0x5AAC/0x5AB5` 不影响入口，未做 |
+| **3** | 宝典 `0x5AA1..0x5ABD`（任务/排行/限时季/闪光能力） | **完成**：`M20_GERBOOK.md`；切片 5 已补齐 `0x5AAD/0x5AAC/0x5AB5`（schema v36 `handbook_read`） |
 | **4** | 自建模块：家园主城/种植、龙穴、公会+飞机 | **完成**：`M21..M24`；后续补齐 M33 家园任务、`0x5145` 不可达已留证 |
 | **5** | 联机：真实竞技场、世界聊天、好友、飞机赛季榜 | **完成**：`M13/M25/M26`；主城无同屏，只做面板级 |
 | **6** | 整机回归、录屏、部署脚本 | **完成**：`tools/deploy.sh`、`m5_launch.sh`、`artifacts/c1_walkthrough_20261219.mp4`（不入库） |
 | **7** | 原 UI 验收与后续切片：109/103/115/404/114/110/家园收尾/好友/王者Boss/拳动等 | **完成（2026-12-22）**：可验项通过；`0x5145` 与 110 联系GM 不可达、M36/M40 客户端阻塞，均留证于 `ARM64_CHECKLIST.md` |
 | **8** | 剩余协议长尾桩 | **不做批量实施**：`stub_report` 仅登记（当前 1003 stubs）；按可达入口逐个评估 |
 
-当前基线（2026-12-22）：schema **v52**，`vertical_slice` **418×2**，
+当前基线（2026-12-22 快照）：schema **v52**，`vertical_slice` **418×2**，
 `persistence_check` **266**，`stub_report` 253 implemented / 1003 stubs。
+后续切片已推进到 schema **v86**，`vertical_slice` **577**、`persistence_check` **543**、
+`stub_report` 401 implemented / 855 stubs；实时基线以 `HANDOFF.md` 为准。
 
 ## 4. 退出判据与维护
 

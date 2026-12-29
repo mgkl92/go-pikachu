@@ -444,9 +444,11 @@ item_id<<16 | i`，上限 500 行），`ResolvePlaneItemUid` 在装备/合成时
 
 `Repository::Open` 现在走 `Migrate()`：
 
-- `PRAGMA user_version` 记架构版本（`kSchemaVersion = 2`），高于本二进制的库拒开；
-- v0 → v1：跑一遍幂等 DDL（建缺的表，旧库等于盖章）；
-- v1 → v2：`ALTER TABLE role ADD COLUMN energy_updated_at INTEGER NOT NULL DEFAULT 0`；
+- `PRAGMA user_version` 记架构版本（当前 `kSchemaVersion = 86`，见
+  `src/repository.cpp`），高于本二进制的库拒开；
+- v0 → v1：跑一遍幂等 DDL（建缺的表，旧库等于盖章）；P0-2 最初验收只有
+  v1 → v2（`ALTER TABLE role ADD COLUMN energy_updated_at ...`）；此后每次新表/新列
+  都沿用同一 `Migrate()` 链递增到 v86，逐版本证据见上方表格与 `M*.md`；
 - `journal_mode=WAL` 在文件里、`foreign_keys=ON` 是**每连接**设置，两者每次打开都执行。
 
 判据（已写进 `persistence_check` 阶段 6）：脚本用 v1 DDL 现场造一个旧库

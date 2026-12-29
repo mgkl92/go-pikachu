@@ -222,8 +222,9 @@ reward_item1, reward_item2}` + `dojang_unlock_chapter()`。
 
 ## 5. 缺口（按顺序）
 
-1. 转生后的 11–16 章（`lockdesc` 写「通关转生后…」）：服务端还没有转生系统，
-   这 6 章保持 state 1。要打开它们得先做转生（`cs_role_reborn*` 一族）。
+1. ~~转生后的 11–16 章~~ **已由 M19 解决**：`chapter.id >= 11` 用
+   `role.role_rank > 0` 判定（`kDojangFirstTransmigrationChapter`），未转生仍 state 1，
+   转生后按 `unlockchapterid` 链继续解锁；见 `M19_TRANSMIGRATION.md` §2.3。
 2. `dojang_buy` 的价格全部来自 `xml/allbuy` 第 1 行（200/400/600 钻石），
    服务端已经按表走；如果以后要调价改表即可，**不要**在 `world.cpp` 里写死。
 3. 打完一场后**只有被挑战那张卡会刷新**：

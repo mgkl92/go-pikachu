@@ -24,7 +24,7 @@
 
 | 功能 | 命令 | 原因 |
 |---|---|---|
-| 月奖的精灵 | `<rewardmouth gertypeid>` | 是 `supergeneral` id（37350），`xml/general` 里没有，等转生模块 |
+| 月奖的精灵 | `<rewardmouth gertypeid>` | `catalog` 已解析 `supergeneral`（37350 在 `xml/supergeneral`，M30/M18 兑换在用），但当前 `OnDSignMonthReward` 仍只发三件碎片并把 ger 记日志；接入需按奖励 type 7 发精灵并补断言 |
 | 切片 4 的 arm64 原 UI | `0x4212/0x4214/0x4216` | 抽奖池面板为死 UI；老虎机/兑换只做了协议 + 持久化断言，未跑原 UI 验收 |
 
 `sc_dSign_info` 的 `LeftDrawCount`/`PoolLv`/`PoolLvUpLeftTimes`/`ChipNum` 已由
@@ -381,8 +381,8 @@ CREATE TABLE IF NOT EXISTS daily_sign(
   >14 画 `0/10`（`0x1249f58` / `0x124a214` / `0x1249cdc`）；`rewardmouth` 行
   本身没有档位列，所以服务端只做「最低档」这一道闸，一次发该月三件碎片。
   `itemid/itemid1/itemid2` 是 `xml/item` 的碎片 id（11 月 = 4935 + 4931×2），
-  每列发 1 个；`gertypeid`（37350）是 `supergeneral`，`xml/general` 里没有，
-  暂时只记日志不发（转生模块的事）。
+  每列发 1 个；`gertypeid`（37350）是 `supergeneral`（`catalog` 现已解析，
+  但月奖仍未接入发精灵），当前只记日志不发。
 - **喂养**：`cs_dSign_mark_mon` 一天只记一次（`dsign_progress.feed_day`），
   回 status 1；当天第二次回 2。它只是「今天喂过」的上报，喂养本身的进度属于
   另一套（面板底部那条读的是 0x42CD 系列，本切片不碰）。
@@ -458,7 +458,9 @@ CREATE TABLE IF NOT EXISTS dsign_month(        -- 月奖
 ## 8. 还没做（下一刀候选）
 
 1. 切片 4 的 arm64 原 UI 验收（抽奖池面板是死 UI；老虎机/兑换入口尚未真机复验）。
-2. 月奖的精灵（`gertypeid` 37350，supergeneral）：等转生/超进化模块。
+2. 月奖的精灵（`gertypeid` 37350，supergeneral）：`catalog` 已解析超精灵，
+   但 `OnDSignMonthReward` 仍只发三件碎片；待接入 type 7 精灵奖励并补
+   `vertical_slice`/`persistence_check` 断言。
 3. 月奖的档位（2/7/15/25 天）：现在只按最低档发三件碎片；真游戏的档位差
    大概率体现在 `senvenreward`/`rewardmouth` 的其它列里，本客户端的 xml 没有，
    要做得先找别的版本的表对一下。

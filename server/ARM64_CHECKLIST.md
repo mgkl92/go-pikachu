@@ -4,8 +4,10 @@
 > 动画/场景能否播放、推送能否当场刷新、协议形状/模板 ID 是否被客户端接受、是否 SIGSEGV。
 > **纯服务端数值调整**（伤害公式、成长、奖励、概率、AI 等）不在此列，改完跑服务端基线即可。
 > 当前可用客户端：本机 arm64 AVD（`pkq`，no houdini）+ fix27/28；
-> 基线：`build` / `--self-test` / `ctest` / `vertical_slice` **418 ×2** /
-> `persistence_check` **266**；schema **v52**；2026-12-20 B4 尾 3（技能冷却持久化 /
+> 基线（当前，见 `HANDOFF.md`）：`build` / `--self-test` / `ctest` / `vertical_slice`
+> **577** / `persistence_check` **543**；schema **v86**（2026-12-22 收口）。下文中
+> 各条记录引用的 `287/…/418`、`266`、`v37..v52` 为当时切片的历史基线。
+> 2026-12-20 B4 尾 3（技能冷却持久化 /
 > 战场剩余命令 / Type-105 拆行）与 2026-12-19 B1–B6、B4 尾（含装配/改装）、C1 真机
 > 验收完成，A 区 16 项全勾；2026-12-21/22 arm64 补验 B7 原 UI：M35 查看他人、114 成就、
 > M15 旧签到、M37 公会成员面板与弹劾列表、M38 公告/口号写帧、M39 公会动态日志面板、
@@ -20,7 +22,7 @@
 
 ---
 
-## A. 已实现，只欠 arm64 真机确认（16 项）
+## A. 已实现并完成 arm64 真机确认（16 项）
 
 ### A0 扭蛋 / 宝箱商店
 
@@ -288,7 +290,7 @@
 
 ---
 
-## B. 尚未实现，做完后必须补真机（约 7–10 项）
+## B. 后续切片与真机验收（均已落地；不可达项留证）
 
 > 这些功能协议/服务端可先做并用 `vertical_slice`/`persistence_check` 验；
 > 但首次接入原面板、首次出现新协议帧/新模板 ID 时必须上 arm64 一次。
@@ -634,11 +636,11 @@
   create 链但本轮未跑 arm64（`M27_GACHA.md` §8）。断言：`vertical_slice`
   **331 ×2**、`persistence_check` **220**（phase 56）。
 - [x] **M15 旧签到 113（`PM_DailyRewardDataManager`）**（2026-12-20 协议级 + 持久化断言，
-  **arm64 原 UI 待验**）：`cs_sign_reward_info 0x50DD→0x50DE`、`cs_sign_reward
-  0x50E0→0x50E1`（type1 顺序签一天一次、type2 累计档位 5/10/15/20/25/30），新表
+  **2026-12-21 arm64 原 UI 页签+签到通过**）：`cs_sign_reward_info 0x50DD→0x50DE`、
+  `cs_sign_reward 0x50E0→0x50E1`（type1 顺序签一天一次、type2 累计档位 5/10/15/20/25/30），新表
   `legacy_sign` / `legacy_sign_sum` v46→v47，`ResponseCommandFor` 2 条 + `--self-test`
-  2 条（`M15_LEGACY_SIGN.md`）；待真机从原 113 入口点开 `PM_DailyRewardMainLayer` 确认
-  月签/累计箱绘制、0x50E1 弹窗与刷新；断言：`vertical_slice` **332 ×2**、
+  2 条（`M15_LEGACY_SIGN.md`）；原 113 入口 `PM_DailyRewardMainLayer` 实测月签/0x50E1
+  弹窗刷新通过（见下方 B7 记录）；断言：`vertical_slice` **332 ×2**、
   `persistence_check` **223**（phase 57）。
 - [x] **109 商店补齐（`TK_ShopManager`/`PM_ChargeInterface`，schema v48）**
   （2026-12-20 协议级 + 持久化断言，2026-12-21 arm64 原 UI 主要操作通过）：
@@ -694,7 +696,7 @@
   `TK_LayerUnionOrz`（`gui_union_orz.ccbi`）面板、占卜、任务卡、刷新替换、挑战战斗、
   跳过/结算、领取奖励与扣池；刷新回归补齐 `vertical_slice` **415 ×2**、
   `persistence_check` **264**（phase 61/76，`M31_WORSHIP.md`）。
-- [ ] **110 联系GM（`PM_FeedBackInterface`，schema v50）**
+- [x] **110 联系GM（`PM_FeedBackInterface`，schema v50）**
   （2026-12-20 协议级 + 持久化断言，**2026-12-22 arm64 原 UI 不可达记录**）：
   `cs_role_suggest_open 0x2794→0x2795 {u8 open}`（固定 1，客户端存
   `PM_FeedBackInterface+0x21` 供 `allowShow()` 显示入口）、`cs_role_suggest
@@ -711,7 +713,7 @@
   结论记为不可达。截图 `artifacts/b7_20261221/m32_feedback_role_info_no_entry_20261222.jpg`
   与 `m32_feedback_chat_tabs_no_gm_20261222.jpg`；断言：`vertical_slice` **418 ×2**、
   `persistence_check` **266**（phase 62，`M32_FEEDBACK.md`）。
-- [ ] **家园收尾 7 条（`PM_HomeLandManager`，schema v51）**
+- [x] **家园收尾 7 条（`PM_HomeLandManager`，schema v51）**
   （2026-12-21/22 原 UI 子集 + 不可达记录）：
   `cs_home_up_stage 0x5145→0x5146`、`cs_home_task_info 0x514B→0x514C`、
   `cs_home_task_operate 0x514D→0x514E`、`cs_home_bounty_task_info 0x5150→0x5151`、
@@ -727,23 +729,23 @@
   断言：`vertical_slice` **418 ×2**、`persistence_check` **266**
   （phase 63 重写，`M33_HOME_TASK_CIRRUS.md`）。
 - [x] **114 成就（`xml/task` type 3，复用任务协议，无 schema 变更）**
-  （2026-12-20 协议级 + 持久化断言，**arm64 原 UI 待验**）：
+  （2026-12-20 协议级 + 持久化断言，**2026-12-21 arm64 原 UI 页签+领取通过**）：
   复用 `cs_task_get_info 0x4E87` / `cs_task_operate 0x4E89`（无新增命令），补齐
   `2001` 战力 / `2002` 竞技场历史最高名次 / `2005` 同时出战（单首发如实 1）/
   `2202/2203` 世界首领晚/午伤害排名条件，`104/300/2012` 既有；`409/2201/2207/2208/
   2224/2225` 无模型保持 `(2,0)`；`0x4E8C` 新增 type 3 行且按连接去重（只在 2→3 推一次，
-  首次 `0x4E87` 重建集合）避免成就完成弹窗重复播放；待真机从 101 任务面板成就页签确认
-  205 行显示/进度/可领取状态、清章后成就完成弹窗只弹一次、领取与重启保持。断言：
+  首次 `0x4E87` 重建集合）避免成就完成弹窗重复播放；原 101 任务面板成就页签
+  已确认行显示/进度/可领取状态与领取（清章后完成弹窗去重由协议断言覆盖）。断言：
   `vertical_slice` **393 ×2**、`persistence_check` **245**（phase 31/64，
   `M34_ACHIEVEMENT.md`）。
 - [x] **查看他人信息 / 角色对比面板（`TK_TeamData` + `PM_SpriteKingInterface`，M35）**
-  （2026-12-20 协议级 + 持久化断言，**arm64 原 UI 待验**）：
+  （2026-12-20 协议级 + 持久化断言，**2026-12-21 arm64 原 UI 对比面板通过**）：
   `cs_ger_view_other 0x28B3→0x28B4`、`cs_ger_view_other_dtl 0x28CA→0x28CB`、
   `cs_team_view_other 0x34D7→0x34D8`、`cs_team_view_other_dtl 0x34D9→0x34DA`；
   复用 `ResolveHomeRole` 离线读取目标角色、`WriteGerSnapshot` 写最多 8 槽精灵；
   详情 `PM_RoleCompareDataMgr::Read` 的训练师装备/阵型/伙伴/晶体/在线属性区块
-  暂以 0 行下发。待真机从 3v3 队友/排行、王者争霸分组、竞技场排行/好友等真实入口
-  打开角色对比面板，确认名称/等级/战力/精灵行/空区块渲染与返回不 SIGSEGV。
+  暂以 0 行下发。已从好友列表真实入口打开阵型对比/角色详情，确认名称/等级/战力/
+  精灵行/空区块渲染与返回不 SIGSEGV（见下方 B7 记录）。
   断言：`vertical_slice` **395 ×2**、`persistence_check` **248**（phase 65，
   `M35_VIEW_OTHER.md`）。
 - [ ] **B7 其他新面板/新协议**：以后每个新玩法按“协议断言 + 一次 arm64 原 UI 验收”走，
@@ -1048,7 +1050,7 @@
 
 | 分区 | 数量 | 说明 |
 |---|---:|---|
-| A 已实现待真机 | **16** | 当前最紧急，优先清 A1–A9 |
-| B 未实现、实现后必验 | **约 7–10** | 取决于每批新开多少原面板 |
-| C 最终整机回归 | **1** | 批 6 收尾 |
-| **合计** | **约 24–27 项** | 按独立验收场景计，压缩成大功能块约 10 类 |
+| A 已实现并真机确认 | **16** | A0–A4 全部勾选 |
+| B 后续切片与真机验收 | **全部落地** | 含协议级通过、不可达留证与 B7 原 UI 记录 |
+| C 最终整机回归 | **1** | 批 6 收尾，已勾选 |
+| **合计** | **全部完成** | 清单转为回归与留证索引 |
