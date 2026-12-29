@@ -5013,6 +5013,201 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
   `PM_AlubsManager`（28 条）。
 
+## 4.62 阿努比斯之门冻结（M54 A3 切片 51）
+
+- 入口与定位：`xml/functions:23` type **726**「阿努比斯之门」（等级 30、VIP 1，
+  `openlable/closelable=name_union_triple.png`）是公会主面板内的入口，不是独立
+  场景系统；`TK_LayerUnionMain::init` 同时创建 `TK_NodeUnionWarEntry` /
+  `TK_NodeUnionTechnology` / `PM_UnionShopEntrance` / `TK_NodeUnionChapterEntry` /
+  `PM_NodeAblusEntry`，`PM_NodeAblusEntry` 继承 `TK_LayerWindow` 并加载
+  `ccbfiles/obj_function_entrance.ccbi`，`TK_LayerUnionMain::updateUioninfo`
+  以 `PM_FamilyInfo::getIsHasUnion` 与 `PM_FunctionOperator::queryFunctionByType`
+  控制显示。`xml/function_rule:80` functionType 726（richText=1）给出完整规则：
+  跨服三方公会战、每 2 天开启 1 轮、5 阶段（报名/匹配/等待/开战/结算）、首日
+  0:00~24:00 报名、次日 20:30~21:00 开战、会长/副会长可报名且报名期内成员变化
+  以截止时刻锁定、按公会等级/人数上限解锁不同数量浮空母舰、每舰 4 架飞机
+  （1 驾驶舱 + 3 停泊位）、会长/副会长须手动编排阵型否则不能进场、三方争夺
+  7 个传送门资源点、玩家脱离母舰驾驶自有飞机驯化资源精灵、率先达到 10000 资源
+  获胜或 30 分钟内资源多者胜、精灵 3 状态（无人/即将被驯化/已被驯化）、1 个月
+  1 赛季、公会内按击杀数排名、赛季中按公会表现给全服公会排名、每轮按贡献度
+  结算奖励且未参战成员有基础荣誉/公会币。客户端内部类/协议前缀/美术资源名
+  分别用 `PM_AlubsManager` / `familycross` / `union_triple`、`triple_*`，公开名
+  按当前配置 726 记作「阿努比斯之门」。
+- 配表与缺口：
+  - `xml/reward:555-857` function_type **726** / reward_type **2**，含 3 个
+    `<mark>`「全体奖励」「会长奖励」「副会长奖励」，每 mark 14 档排名共 42 档。
+    全体奖励发 `20425 极光星尘` / `90 传奇材料盒` / `55 五星精华符文盒` /
+    `20044 进阶石`（第 1 名 50/80/10/285，第 2 名 40/70/9/265，第 3 名
+    32/60/8/245，第 4~10 名 25/50/7/225，后续 11~20/21~50/51~100/101~200/
+    201~500/501~1000/1001~2000/2001~5000/5001~10000/10000 名以后递减至
+    1/10/1/25）；会长奖励发 20425/`20007 金币`/`20006 徽章`/`21071 键石碎片礼盒`
+    （第 1 名 300/80000000/10000/100，第 2 名 240/70000000/9000/90，逐档递减
+    至 15/5000000/1000/20）；副会长奖励同四物品（第 1 名 250/64000000/8000/80，
+    第 2 名 200/56000000/7200/70，逐档递减至 12/4000000/800/10）。缺发奖触发、
+    贡献度/击杀数排名算法、单轮与赛季奖励边界及邮件附件绑定。
+  - `xml/email_system:162-174` tid 1130..1136 仅为文案占位：1130..1132 单轮战报
+    （荣誉/公会币/公会积分，含两种参数顺序），1133 赛季结算公会奖励、1134 会长
+    职位奖励、1135 副会长职位奖励、1136 公会成员贡献度排名奖励；无发送时机与
+    附件表。
+  - `xml/item/ablusboat` 仅 1 条模板 `Id=1 滑翔机`（Desc 战场/副本通用交通工具、
+    Icon `obj_union_triple_carrier_unit_lv1.ccbi`、speed=60、nextid=2、
+    maxmember=4；`<updateneed>` 需 20007×5000000 + 20008×1000），无 lv2 模板、
+    无公会等级/人数上限→母舰数量解锁表与编队规则参数。
+  - `xml/item/alubsiland` 只有美术资源表：根节点 7 种起始/外观资源
+    （`resource=pic_dragon.plist`、`start_our/top/right`、`state_normal/ouring/
+    oured/toping/toped/righting/righted`），7 个 `<mine Id=1..7>` 各带
+    `resource`/`relive_our/top/right` 与 4 个 `<land Id=1..4>`（四系
+    `pic_dragon_island_*.png`、`car_ger/*.pvr.ccz`、`fight_bg`）；
+    `initMineTempLete` 还读根 `born0..2` 与 mine `sborn0..2` 出生点字符串，但当前
+    XML 无这些属性。缺传送门/母舰/资源点坐标与半径、资源价值、驯化/占领/复活
+    秒数、10000 资源与 30 分钟机读表。
+  - `xml/airplane_skill/airplane_skill` 60 条技能（1001..1015 / 2001..2015 /
+    3001..3015 / 4001..4015 四阶，客户端 `PM_KarosManager::initPlaneSkillXml` 读
+    `xml/airplane_skill/airplane_skill.xml`）仅有 id/name/icon/desc/passive/
+    bufftype/skillcx/skillcd，是 Karos/Galactica/Conquest/Alubs 共用飞机技能
+    定义；无伤害/射程/目标筛选/飞机装配与技能栏映射、炸弹/光束/激光数值表。
+    `xml/courtmoudle`、`activity` 等无 726 行；`initBoatTemplete`/`initMineTempLete`
+    只加载上述 `ablusboat`/`alubsiland` 两表。
+- 协议 owner 与入口分发：`protocol.yaml` 中 owner `PM_AlubsManager` 共 28 条
+  请求；客户端 `PM_AlubsManager` 构造注册应答分发 `onServerMsgRecv`。入口/界面
+  消费者可重叠：`PM_NodeAblusEntry::onServerMsgRecv` 处理 0x3e3c/0x3e64，
+  `PM_LayerAblusSign` 处理 0x3e1e/0x3e3c/0x3e61/0x3e66，`PM_LayerAblusRankList`
+  处理 0x3e61/0x3e66，`PM_LayerAblusRes` 处理 0x3e44/0x3e4a/0x3e4c/0x3e4d/
+  0x3e5c/0x3e5d/0x3e5f/0x3e69/0x3e6e/0x3e77/0x3e78，`PM_LayerAblusIland`
+  处理 0x3e48/0x3e4a/0x3e4b/0x3e4c/0x3e59/0x3e5c/0x3e5d/0x3e69/0x3e6e/0x3e75/
+  0x3e77/0x3e78，`PM_LayerAlubsGameMain` 处理 0x3e4b/0x3e69/0x3e6e/0x3e72，
+  `PM_LayerAblusCarrierIner` 处理 0x3e6e/0x3e72/0x3e4b，`PM_LayerAlubsChat`
+  处理 0x3e69/0x3e6d，即 owner 不是唯一消费者，实时战场层与 manager 并行解析
+  同一批推送。UI 链：`PM_LayerAblusSign::init` 载
+  `ccbfiles/gui_union_triple.ccbi` 并用 `getTimeSignEnd`/`SocketClient::
+  getServerTime`，`onFamilyRankClicked` 发 `cs_familycross_familyrank(currentID)`；
+  `PM_LayerAlubsOpen` 载 `gui_union_triple_cartoon_in.ccbi`；
+  `PM_LayerAlubsGameMain::tikctime` 将 `getTimeFightEnd() -
+  SocketClient::getServerTime()` 格式化为 `%02d:%02d:%02d`，`goInIland` 发
+  `cs_familycross_city_dtl`；`PM_NodeAlubsPlayer::onFightClick` 发
+  `cs_familycross_attack`。
+- 28 条请求/应答与线序（全部为 generated stub，`src/generated_handlers.cpp:
+  1021-1377`，dispatcher 注册 `17673-17700`；请求号与应答号均不连续）：
+  - `0x3e1d cs_familycross_info() → 0x3e1e`：`{u8 status, u16 flag; if flag>0:
+    u8×3 phase(+0x358..+0x35a，0x359==2 归一为0), u32×4 时间(+0x330/+0x334/
+    +0x33c/+0x344), u16 familyCount, familyCount×{u16 familyID, String
+    familyName} 存 +0x208}`；status=1 清状态，2/3... 弹 21000020/21 等。
+  - `0x3e1f cs_familycross_sign() → 0x3e20`：`u8 result`；result=1 置
+    +0x359=1 并弹 20000201，2..6 弹 21000020/23/24/25 等。
+  - `0x3e23 cs_familycross_display() → 0x3e24`：请求写 `u16 count(+0x374) +
+    count×{driverID,C1,C2,C3}`，应答 `u8 result`（1 清消息，2..6 弹提示）。
+  - `0x3e25 cs_familycross_displayinfo() → 0x3e26`：应答 `{u16 count,
+    count×{u32 driverID,u32 C1,u32 C2,u32 C3,u8 type,u8 cardID}}`，重写 4 个
+    `PM_AlubsCar`（`+0x1a8..+0x1f0`，cardID 1..4）。
+  - `0x3e28 cs_familycross_player_fly() → 0x3e29`：应答 `{u16 count,
+    count×{u32 roleID,u8 fly}}`，按成员表重建 +0x18 玩家列表。
+  - `0x3e3b cs_familycross_war_info() → 0x3e3c`：大包，起始读 u32 时间字段
+    （+0x33c 非 0 更新、+0x338 时长、+0x340=和、+0x354），随后
+    `PM_AlubsBoatData`/`PM_AlubsRes`/`PM_Alubs_Head_des`/`PM_Alubs_Rank_Dtl`
+    与家族列表等；`protocol.yaml` 将其压成超长平铺列表，具体嵌套以
+    `sc_familycross_war_info`(5176B) 为准。
+  - `0x3e3d cs_familycross_self_info() → 0x3e3e`：应答先给
+    `PM_AlubsPlayerAireData(SerBuffer)` 全量并替换 +0x2c8，再给 `u16
+    skillCount + skillCount×PM_Carlos_BaseSkill(SerBuffer)`，清 +0x2f0..+0x310
+    技能树并置 +0x2d0=1，必要时跳 `PM_LayerAlubsOpen`/`cs_familycross_city_dtl`。
+  - `0x3e3f cs_familycross_drive_car(signed char,signed char) → 0x3e40`：
+    `u8 outcome`（2/3/4/6 对应提示 21000030/34/32/20000604）；
+    `0x3e41 cs_familycross_move(signed char,signed char) → 0x3e42`：`u8 outcome`；
+    `0x3e43 cs_familycross_attack(signed char,signed char,int,int) → 0x3e44`：
+    应答由 `PM_LayerAblusRes` 读 `u8 outcome`，manager 侧仅清消息。
+  - `0x3e45 cs_familycross_city_dtl(signed char) → 0x3e46`：`{u8 cityID,
+    u32 posX/10, u32 posY/10, u16 boatCount, boatCount×{u8 boatNumber,u8
+    boatType}, u16 playerCount, playerCount×PM_AlubsPlayerAireData(0xc0),
+    u16 resCount, resCount×PM_AlubsRes(SerBuffer) 全量, u16 bornCount,
+    bornCount×{u8 ?,u8 ownerType,u32 x/10,u32 y/10}}`。
+  - `0x3e47 cs_familycross_site_dtl(signed char,signed char) → 0x3e48`：
+    `{u8 resID,u8 ignored,u32 posX/10,u32 posY/10,u16 playerCount,
+    playerCount×PM_AlubsPlayerAireData, u8 ownerType,u32 ownSec}`，对
+    `PM_AlubsIland::getResByID(resID)` 重写位置/3 组归属玩家数组/归属状态。
+  - `0x3e49 cs_familycross_fly_dtl(int,int) → 0x3e4a`：`PM_AlubsPlayerAireData`
+    全量（0xc0），manager 侧 no-op，由 `PM_LayerAblusRes` 解析并更新玩家节点。
+  - `0x3e4f cs_familycross_be_driver(signed char,signed char) → 0x3e50`：`u8`；
+    `0x3e52 cs_familycross_drive_car_stop(signed char) → 0x3e53`：`u8`；
+    `0x3e54 cs_familycross_mov_stop(signed char,signed char) → 0x3e55`：`u8`；
+    `0x3e56 cs_familycross_mov_back(signed char,signed char) → 0x3e57`：`u8`；
+    `0x3e58 cs_familycross_reborn() → 0x3e59`：`u8`；这些 568B/456B/412B 解析器
+    对 2/3/4/6 映射提示文案。
+  - `0x3e5b cs_familycross_replay(long) → 0x3e5c`：manager 侧 no-op，
+    `PM_LayerAblusRes` 读 `u8 result`（2 进入回放层）；
+    `0x3e5e cs_familycross_own_site(signed char,signed char) → 0x3e5f`：
+    manager 读 `u8` 后丢弃，层侧读取归属点结果。
+  - `0x3e60 cs_familycross_season_rank(int,short) → 0x3e61`：`{u8 status==1,
+    u32 currentID, u16, u8, u16 rowCount, rowCount×PM_AlubsFamilyRank,
+    u16 count2, count2×PM_AlubsFamilyRank}`，其中
+    `PM_AlubsFamilyRank={u32 familyID,String familyName,u16 serverID,
+    String masterName,u32 score,u32 rank}`；用 +0x280..+0x2ac 的 10 个缓存槽
+    确定当前家族位置并写历史排行。
+  - `0x3e63 cs_familycross_seasoninfo() → 0x3e64`：`{u8 status, u32
+    currentSeasonID, u16 slotCount, slotCount×u32 seasonID}`；season 变化时清 8 个
+    历史排行列表缓存，写 +0x35c/+0x360/+0x364 与 +0x280..+0x2ac。
+  - `0x3e65 cs_familycross_familyrank(int) → 0x3e66`：`{u8 status==1, u16 count,
+    count×PM_AlubsMemeberRank{u32 roleID,String roleName,u32 killNum,u32
+    resource,u16 rank}}`；写入成员排行并标本人行。
+  - `0x3e6c cs_familycross_battle_get_rank() → 0x3e6d`：应答 `u16 count +
+    count×PM_Alubs_Rank_Dtl`；由 `PM_LayerAlubsChat` 解析并刷新战报列表
+    （manager 侧 no-op）。
+  - `0x3e6f cs_familycross_be_driver2(signed char,signed char) → 0x3e70`：
+    `u8 result`（1 成功，2..5 弹 21000080..83）；`0x3e71
+    cs_familycross_self_car() → 0x3e72`：`{u8 ?, u16 boatCount,
+    boatCount×{u8 boatNum,u8 boatType,u32 posX/10,u32 posY/10,u8 ilandID,
+    u32 startSec,u32 driverRoleID,u16 memberCount×u32 roleID,u32 driver2},
+    u16 playerCount, playerCount×PM_AlubsPlayerAireData}`。
+  - `0x3e73 cs_familycross_use_plane_skill(unsigned char,unsigned int,unsigned
+    int) → 0x3e74`：`{u8 status; if status==0: u8 skillPos, u32 useTime}`，更新
+    +0x2f0 技能树的 `PM_Carlos_BaseSkill::setUseTime`，非 0 弹 20000606/07 等；
+    `0x3e79 cs_familycross_use_plane_laser()（客户端期望应答 0x3e7a）`：请求为
+    `u16 targetCount + targetCount×{u32 serverID,u32 roleID}`（400B，调用者
+    `PM_NodeLightPole::checkTargetCurrentPos` / `PM_NodeLightPoleModel::
+    checkTargetCurrentPos`），但客户端 manager 未注册 0x3e7a 且无处理函数。
+- 独立推送（无对应 cs_ 命令，见客户端 `onServerMsgRecv` 注册与层消费）：
+  `0x3e4b sc_familycross_map_uptate`：`{u16 boatCount, boatCount×{u8 boatNum,
+  u8 boatType,u32 posX/10,u32 posY/10,u8 ilandID,u32 startSec,u32 driverRoleID,
+  u16 memberCount×u32 roleID,u32 driver2}, u16 resCount, resCount×{u8 ilandID,
+  u8 resID,u8 ownerType}}`，清空 boat/island CCArray 后按家族类型映射重填
+  （`PM_AlubsManager` +0x320 映射表）；`0x3e4c sc_familycross_city_update`：
+  `{u16 playerCount, playerCount×PM_AlubsPlayerAireData, u16 resCount,
+  resCount×PM_AlubsRes}`；`0x3e4d sc_familycross_site_update`：`u16 count +
+  count×PM_AlubsRes`；`0x3e5d sc_familycross_attack_update`：`u16 count +
+  count×PM_AlubsPlayerAireData`；`0x3e69`：`{u16 count, count×{u32 familyID,
+  匹配 3 个己方 Head_des 后 u16 serverID,u16 memberCount,u32 total}}`，更新
+  +0x218 的三个 `PM_Alubs_Head_des`；`0x3e75
+  sc_familycross_transport_effect`：由 `PM_LayerAblusIland` 解析
+  `{u32 roleID,u32 ignored,u8 familyType,u8 effectType(1 flash/2 dispace/
+  3 random_delivery)}`，`PM_AlubsManager` 侧函数为 4B no-op 且 switch 未列
+  0x3e75；`0x3e76 sc_familycross_bomb_invalid`：`{u16 count,
+  count×{u32 serverID,u32 roleID,u8 skillPos}}`（manager 丢弃）；`0x3e77
+  sc_familycross_bomb_new`：`PM_Carlos_Bomb` 全量（startSec+0x34、endSec+0x38
+  相等时由 `PM_LayerAblusRes` 播 `PM_NodeFlyBulletModel`）；`0x3e78` 光柱/激光
+  效果：`{u32 roleID,u32 serverID,u32 x,u32 y,u8 mode}`，`PM_LayerAblusRes`
+  在 mode==2 时生成 `PM_NodeLightPoleModel`，`PM_LayerAblusIland` 在 mode==1
+  时生成 `PM_NodeLightPole`；`0x3e6e` 战场结算推送（manager 置 +0x2d0=0/
+  +0x398=1，`PM_LayerAblusRes`/`PM_LayerAblusIland` 读 `u16 count +
+  count×PM_Alubs_Rank_Dtl` 并延迟 2 秒切结算层），无 cs_ 请求号。
+- 客户端数据模型：`PM_AlubsPlayerAireData`(0xc0，ctor 012c5030) 含 RB-tree
+  技能/属性表并引用 `PM_KarosManager` 技能模板；`PM_AlubsRes` 三归属玩家
+  数组 + `ownerType(+0x3d)` + `ownSec(+0x40)`；`PM_AlubsBoatData` 位置/岛屿/
+  驾驶员/成员/startSec；`PM_AlubsIland` 三族玩家表/船表/资源表；
+  `PM_AlubsManager` 四辆 `PM_AlubsCar`(+0x1a8..+0x1f0)、三族 `PM_AlubsFamily`
+  (+0x1f0/+0x1f8/+0x200)、船/岛 CCArray(+0x260/+0x268)、10 个赛季缓存槽
+  (+0x280..+0x2ac)、三 Head_des(+0x218)、阶段/时间(+0x358..+0x35a,
+  +0x330..+0x344)、场景标志 +0x2d0。
+- 服务端/冻结结论：schema v86 无阿努比斯之门/跨服三方公会战任何表或角色列
+  （现有 `guild`/`guild_member` 只服务本服公会），`src/world.cpp` 无
+  0x3e1d..0x3e79 处理，`vertical_slice.py`/`persistence_check.py` 零命中，28 个
+  handler 全部为 generated stub。功能依赖报名/匹配/5 阶段时钟、跨服 3 公会
+  编队与实时移动/攻击/技能/炸弹/光束同步、7 资源点占领与 10000 分或 30 分钟
+  结算、跨服赛季公会榜与贡献排名发奖，单服单账号无法形成真实状态、扣费与
+  结算闭环，28 条全部保留 generated stub、不写空 handler，登记
+  `M54_CLOSURE_SCOPE.md` §6 延期；无代码/schema 改动，基线维持
+  `vertical_slice` 577 / `persistence_check` 543 /
+  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
+  `TK_GroupData`（12 条）。
+
 ---
 
 ## 5. 缺口（下一刀）
