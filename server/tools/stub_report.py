@@ -101,12 +101,19 @@ def main() -> int:
 
     entries = parse_yaml()
     consts = load_constants()
-    impl = implemented_commands(consts)
+    handled = implemented_commands(consts)
     by_cmd: dict[int, dict] = {}
     for entry in entries:
         raw = entry.get("cmd", "")
         if raw and raw != "null":
             by_cmd[int(raw, 0)] = entry
+    # Only protocol.yaml request ids count toward the table totals. The switch
+    # also has server pushes and self-test hooks (for example 0xF003..0xF005)
+    # that never appear in protocol.yaml; counting them as "implemented"
+    # against the protocol total made the stub count too low.
+    protocol_cmds = set(by_cmd)
+    impl = handled & protocol_cmds
+    extra_impl = handled - protocol_cmds
 
     hits = Counter() if args.no_log else parse_log(args.log)
     hit_stubs = []
@@ -127,6 +134,9 @@ def main() -> int:
 
     print(f"commands with ids: {len(by_cmd)}  implemented: {len(impl)}  "
           f"stubs: {len(by_cmd) - len(impl)}")
+    if extra_impl:
+        print("non-protocol implemented ids: "
+              f"{len(extra_impl)} ({', '.join(f'0x{x:04x}' for x in sorted(extra_impl))})")
     if args.no_log:
         print("log: skipped")
     else:
