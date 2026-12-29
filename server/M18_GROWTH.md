@@ -5975,6 +5975,148 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   408 implemented + 848 stubs（仍 v86）。下一候选为 `PM_GalacticaManager`
   （18 条）。
 
+## 4.70 卡拉狄加（`xml/functions` type 707「卡拉狄加」，内部类 `PM_GalacticaManager`）冻结（M54 A3 切片 59）
+
+- 结论：取证冻结，不实现、不写空 handler。该 owner 共 18 条请求
+  （`0x3c8d..0x3cc5`）全为 generated stub，无任何 handler/schema/测试接线。规则
+  与协议对应 10V10 跨服战场：1 人单排或 2～5 人队长报名、每天 1 次免费 +
+  钻石购买 3 次、每场 30 分钟、2 个复活点 + 7 艘资源舰（1 母舰/2 巡洋舰/4 驱逐舰）、
+  登舰送资源回己方复活点得分（母舰 300/巡洋舰 180/驱逐舰 60）、击杀 1 分、先到
+  500 分或时间到分高者胜、30 秒复活、赛后邮件荣誉与荣誉商店；依赖跨服匹配、
+  双阵营 10 人会话、资源舰归属/停机坪/人数驱动移动与实时战斗同步，单服单账号
+  无可信状态来源，18 条均登记 §6 延期。
+- 入口与可达性：
+  - `xml/functions:120` type 707「卡拉狄加」`level=50 vip=1`（`functions:144`
+    restrict 同步 50 级），`xml/courtmoudle:65` 入口 `obj_entrance_galatica.ccbi`
+    unlocklv=50，`xml/function_rule:48` 规则文本为 10V10 跨服战场 / 1 人单排或
+    2～5 人队长报名 / 每日 1 次免费 + 购买 3 次 / 30 分钟 / 2 复活点 + 7 资源舰
+    （1 母舰 2 巡洋舰 4 驱逐舰）/ 资源舰向登舰人数多的一方移动 / 停机坪满则留
+    公共降落点 / 送达得分 300/180/60 + 击杀 1 分 / 500 分或时间到分高者胜 /
+    死亡回己方复活点 30 秒复活 / 购买累计次数下月清零 / 永久飞机改造槽位。
+  - `PM_FunctionManager::taskFunctionJump.c:1201` 对 `param_1 == 0x2c3`(707) 调
+    `PM_LayerUnionPlaneSign::onGalaticClick @0x0197c69c`；该函数校验 restrict
+    等级后发 `0x3c8d cs_galatica_info`，若 `!getIsInReady()` 再发
+    `0x3c9e cs_galatica_war_base_info`，若已进入准备室则挂
+    `PM_ReadyKarosAndGalaticaLayer::create(2)`（切片 54 匹配准备室，客户端由
+    `0x520a sc_match_room_init` 驱动，服务端亦未实现）。
+    `PM_FlyMain::onGalacticaClick @0x013a2704` 同样发 info/war_base_info（ready
+    时同样开准备室）；`PM_LayerHome::onGalacticaClick @0x016e6ba4`、
+    `TK_SceneLoading::initDataOnFrame` 与 `PM_LayerGalacticaMain::onEnter @0x0167073c`
+    也发 info/war_base_info，`TK_SceneLoading` 另发 `0x3cb3 get_talk`，
+    `PM_LayerGalaticaChat::goLayer` 也发 war_base_info。`PM_LayerGalacticaOpen::init`
+    播放 `ccbfiles/gui_galactica_cartoon_in.ccbi`，`onOver` 发 `0x3ca0 self`，
+    `onServerMsgRecv` 收 `0x3ca1` 后创建 `PM_LayerGalacticaMain` 并挂到场景 tag
+    `0x65`。`PM_LayerUnionPlaneSign::onStartMatchClick` 发
+    `0x3c8f sign`/`0x3cbb unrequest`/`0x3ca0 self`，`goBuy` 发 `0x3c91 buy`。
+  - 其余发送点均在战场/聊天 UI：`mov←PM_NodeGalacticaResouce::onGoClick`、
+    `mov_in←PM_NodeGalacticaResouce::onEnterClick`、`attack←PM_NodeGalactiaAirCraft::onFightClick`、
+    `dtl←PM_NodeGalactiaAirCraft::onLookClick`、`mov_stop←PM_NodeGalactiaAirCraft::onStopClick`、
+    `replay←TK_SceneGame::rePlay/PM_NodeMegawarReport::onCheckClick`、
+    `reborn←PM_LayerGalacticaMain::onRebornClick`、
+    `talk←PM_LayerGalaticaChat::onCommitClicked`、
+    `get_talk/TK_SceneLoading`、`get_rank←PM_LayerGalaticaChat::onReportClick`、
+    `use_plane_skill←PM_NodePlaneSkillButton::ccTouchEnded`、
+    `use_plane_laser←PM_NodeLightPole::checkTargetCurrentPos`。这些 UI 只在收到
+    `0x3c9f war_base_info`/`0x3ca1 self` 建立战场后存在，单服单账号无输入源。
+- 线序与客户端消费：
+  - `PM_GalacticaManager::PM_GalacticaManager @0x013c14c0` 注册响应对象
+    0x3c8e/0x3c90/0x3c92/0x3c93/0x3c9c/0x3c9f/0x3ca1/0x3ca3/0x3ca5/0x3ca6/
+    0x3ca8/0x3caa/0x3cac/0x3cae/0x3cb4/0x3cb6/0x3cb7/0x3cb8/0x3cba/0x3cbc/0x3cbe/
+    0x3cc0/0x3cc2/0x3cc3 到同一个 `onServerMsgRecv @0x013c2e1c`，并调用
+    `initEndPointTemplete @0x013c1028` 读取 `xml/item/galacticamine.xml`。
+    `PM_LayerGalacticaMain::onServerMsgRecv @0x0166d2e8` 另分派
+    0x3c9f/0x3ca3/0x3ca6/0x3ca8/0x3caa/0x3cac/0x3cb8/0x3cc1/0x3cc3/0x3cc4；
+    `PM_LayerGalaticaChat::onServerMsgRecv @0x015202a0` 分派
+    0x3c9c/0x3c9f/0x3cb6/0x3cb7/0x3cb8；`PM_LayerGalacticaSign::onServerMsgRecv
+    @0x016722cc` 分派 0x3c90/0x3c92/0x3c93/0x3c9f/0x3cbc 与准备室推送
+    0x520a/0x520e/0x5214；`PM_LayerGalacticaOpen::onServerMsgRecv @0x01670a58`
+    只处理 0x3ca1。
+  - 核心结构：`sc_galatiac_info @0x013bd1ec`（符号拼写如此）读
+    `u16×4 + u16 count×u32 + u32 + u8 + u32` 并写 `+0x198..+0x1cc`；
+    `sc_galatica_sign @0x013bd4b8` 读 `u8 status` 并设/清 `isSign`；
+    `sc_galatica_buy @0x013bd9fc` 读 `u8 status`（status 0 再读 `u16×2` 并
+    `times+1`）；`sc_galatica_times_update @0x013bdb78` 读 `u16` 写 `times`；
+    `sc_galatica_self @0x013c2c48` 读 `PM_Galactica_Player_s::create` 后读
+    `u16 count×PM_Carlos_BaseSkill` 并设 `selfServerID/selfRoleID`；
+    `sc_galatica_war_base_info @0x013c2754` 先读 `u8 status`，status==1 时清空
+    Res/Player/Home 容器并读 `u32 + u16×4(速率/10)`，再依次读
+    `u16 count×PM_GalacticaRes / u16 count×PM_Galactica_Player /
+    u16 count×PM_Galactica_Home / u32×2 / u16 count×PM_Carlos_Bomb`；
+    `PM_GalacticaRes::create @0x013bc124`（含 id/moveTarget/maxNum/pos/血量/
+    value/startSec/增速/防守者列表/占点时间）、`PM_Galactica_Home::create
+    @0x013bc704`（homeID/type/u16 length×u8 mineIDs/pos）、
+    `PM_Galactica_Mine_s::create`、`PM_Galactica_Player::create` 与
+    `PM_Galactica_Rank_Dtl::create @0x013bce6c`（u32 roleID,u32 serverID,
+    u16 level,u16 score,u16 kill,String name,u8 type）；
+    `sc_galatica_update @0x013c1a24` 读 `u16 count×Player_s + u16 count×Mine_s`；
+    `sc_galatica_attack @0x013bef60`/`sc_galatica_replay @0x013bf30c` 在 status 1/2
+    时读 `u16` 后直接读完整 `TK_NetStructFight::sc_fight_request` 回放并切入
+    `TK_SceneGame`（`sc_galatica_attack`、`replay` 的 `TK_NetStructFight` 调用在
+    callees 中明确可见）；`sc_galatica_dtl @0x013bf21c` 与
+    `sc_galatica_get_rank @0x013bf7cc` 本身是 8 字节空实现，实际由
+    `PM_LayerGalacticaMain`（读 u16 段 Fairy/Replay_Dtl 列表）与
+    `PM_LayerGalaticaChat`（读 u16 count×Rank_Dtl）解析
+    0x3caa/0x3cb6；`sc_galatica_end_war @0x013bf7d4` 清空
+    isSign/isInWar/isInReady/newFlag 等标志；`sc_galactica_bomb_new` 复用
+    `PM_Carlos_Bomb::create`，`sc_galatica_reborn/mov/mov_in/unrequest` 均只读
+    `u8 status`。
+  - `protocol.yaml:3504-3665` 收录 18 条 cs 请求，但存在关键错记：
+    `cs_galatica_info` 记 `response_fields: []`，而客户端 `sc_galatiac_info`
+    盲读 5 个 u16+变长 u32 列表+u32+u8+u32；`self` 只记 `u16`，实际是
+    `PM_Galactica_Player_s` 完整块 + `u16 count×PM_Carlos_BaseSkill`；
+    `dtl/get_rank` 记空应答，实际由层读 `u16 count×Fairy/Replay_Dtl` 与
+    `u16 count×Rank_Dtl`；`attack/replay` 记 `u8,u16`，漏掉其后的完整
+    `sc_fight_request`；`war_base_info` 12 个标量字段虽对上计数，但漏掉三段
+    变长记录；`mov/mov_in/attack` 记 `signed char`/`int`，客户端写入实为
+    u8/u32,u32,u8（generated 对 signed char 不读入参）；`use_plane_laser`
+    记空请求/空应答，实写 `u16 count+count×(u32,u32)` 且期望 `0x3cc6`，但
+    manager 未注册 0x3cc6 且 `sc_galactica_use_plane_laser` 为空函数；
+    `0x3cb2 talk` 客户端期望 `0x3cb7`（非 +1，跨过 0x3cb3/0x3cb4/0x3cb5/
+    0x3cb6），`ResponseCommandFor` 未映射，generated stub 按默认 +1 会发
+    `0x3cb3`（与 `cs_galatica_get_talk` 同号）。`generated_handlers.cpp:5255-5442`
+    的 18 个 stub 仅 printf/写零，`info`/`dtl`/`get_rank` 不写 `out`（空体
+    应答盲读），`war_base_info` 写零 status 使客户端走清空分支；
+    未在 protocol.yaml 单列的推送还有 `0x3c9c {u32,u32}`、
+    `0x3ca6 {u16 count×{u8 homeID,u16 length+length×u8 mineIDs}}`、
+    `0x3cb8 end_war(空)`、`0x3cc1 transport_effect {u32,u32,u8}`、
+    `0x3cc2 bomb_invalid {u16,u32,u32,u8}`、`0x3cc3 bomb_new`、
+    `0x3cc4 {u32×4,u8}`。
+- 配表/数值缺口：`xml/item/galacticamine` 只有 `<galacticamines>` 下 14 个
+  `<galacticamine>` 终点模板（我方/敌方各 7，仅 Name/Resource/posx/posy）和
+  3 个 `<galacticship>` 资源舰类型（大/中/小，Resource + speed 40/60/80），
+  没有每场 7 艘资源舰实例、得分/携带资源量/停机坪容量/航线/移动速度公式/
+  守军/BOSS/复活点/30 分钟计时/500 分结算配表；`xml/reward` 无
+  `function_type=707` 奖励（仅 703 卡洛斯有 8 档排名奖励），
+  `xml/email_system:134-137` 只有 1105-1108 四段胜/平/负/挂机战报文案
+  （`@(0)@` 荣誉值由服务端填），`xml/item/item:8611` 有 20040 荣誉
+  （荣誉商店货币），`xml/task:1413-1417` 与 `:1509-1513` 两个任务
+  （id 40053/40071）以 `condition type="901"` 记「成功参与卡拉狄加1次」，
+  `changePage="707"`，奖励 20038×10 + 20040×1000；`world.hpp:2589-2590` 注释
+  明确 901/903/950 在 Galactica/Twins/DoubleBattle 命令族存在前保持 0，当前
+  无 sign 实现，条件 901 无进度来源。除上述外无匹配池/赛季/每日次数与价格/
+  资源舰血量与得分/停机坪容量/复活点/荣誉公式/荣誉商店清单等配表。
+- 服务端/schema 缺口：schema 仍 v86（`src/repository.cpp:75`，102 张
+  `CREATE TABLE IF NOT EXISTS`，末张 `medal_progress`）；没有 galactica 表、
+  角色列或内存结构，`src/world.cpp` 无 `0x3C8D..0x3CC6` 任何路由/推送，
+  `include/pkq/world.hpp` 仅注释提及；`tools/vertical_slice.py` 与
+  `tools/persistence_check.py` 零命中；`stub_report --no-log` 中该 owner 18 条
+  全部为 stub（总基线 1256 命令 / 408 implemented / 848 stubs），对应
+  `generated_handlers.cpp:5255-5442`、注册表 `:17984-18001`。跨服 10V10 需要
+  匹配服（准备室 `0x520a/0x520e/0x5214` 在切片 54 已冻结）、两个 10 人阵营、
+  共享资源舰实例/归属/登舰人数/停机坪/移动与战斗同步、30 分钟计时、500 分
+  结算、30 秒复活与赛后荣誉邮件，单服单账号无法构造可信对手/队友或权威战场
+  状态；写空 handler 只能返回伪造数据。
+- 冻结理由与边界：18 条请求全部依赖跨服匹配与多人战场会话，无任何官方配表
+  给出匹配池/赛季/资源舰/复活点/奖励数值，也无单机单人闭环入口（`onGalaticClick`
+  可查 info 与 war_base_info，但准备室由 `0x520a` 推送驱动，战场由 `0x3c9f/
+  0x3ca6/0x3cc1..0x3cc4` 推送驱动）。`PM_GalacticaManager` 复用的
+  `PM_Carlos_Bomb/BaseSkill/Talk/Fairy/Replay_Dtl` 是跨玩法共享线结构，不是
+  已实现的单机 `PM_KarosManager` 卡洛斯状态，不能拿卡洛斯状态冒充 10V10。
+  按 A 口径不实现跨服玩法，18 条保留 generated stub 并登记 §6；无代码/schema
+  改动，基线维持 `vertical_slice` 577 / `persistence_check` 543 /
+  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。A3b 跨服/登记项
+  剩余 owner 清零，A 口径内无下一候选 owner。
+
 ---
 
 ## 5. 缺口（下一刀）
