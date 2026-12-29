@@ -4141,6 +4141,143 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
 
 ---
 
+## 4.55 异星战场冻结（M54 A3 切片 44）
+
+- 结论：当前 `xml/functions:81` type 207「异星战场」（`courtmoudle:8`
+  入口节点 `obj_entrance_worldking.ccbi`，规则 207 文本）对应客户端
+  `PM_WorldKingInterface`（`getFunctionType = 0xcf = 207`，内部模型/界面类
+  `PM_WorldKing*`/`PM_LayerWorldKing*`）的 19 个已登记请求命令全部未实现。
+  该玩法依赖多玩家/跨战区战榜（随机初始排名、挑战换位、失败掉末位、血量继承、
+  15 秒保护、连胜/击败/战场三榜、连胜竞猜及每 7 天一轮的赛季结算），且缺
+  战榜/阵容快照/次数与重置成本/竞猜/赛季时钟等核心配表与服务端状态；按 M54
+  口径取证冻结并移入 §6，不写空 handler；无代码/schema 改动。
+- 入口/客户端链路：`xml/functions:81` type 207 名称「异星战场」，门槛
+  50 级 / VIP6，图标 `btn_index1_06.png`，引导
+  `ccbfiles/gui_guide_worldking`；`courtmoudle:8` type 207 同名，解锁 50 级；
+  `xml/function_rule` 207 仅规则文本。`PM_WorldKingInterface` 构造时
+  `direction(+0x60)=2`，`allowShow() = 1`，`createEntryDialog()` 创建
+  `PM_NodeWorldWarEntry`，`createFunctionDialog()` 需通过
+  `queryFunctionItemByType(0xcf)` 与角色等级 ≥ 功能配置 50 级检查；
+  `onEntryClicked` 只检查 `PM_WorldKingConfigure::getLimitLevel`
+  （来自 `xml/worldekill.xml`，值为 40 级，与 functions 的 50 级不一致），
+  通过后设 direction=2 并发 `cs_alien_info`；VIP6 门槛在报名界
+  `PM_LayerWorldKingJoin::onSignClicked` 通过
+  `PM_WorldKingSignInfo::getNeedVipLevel/getNeedLevel` 检查。
+  `PM_WorldKingConfigure` 只加载 `xml/worldekill`：根节点 level=40/vip=6/Rule，
+  20 条 Title 按 kill 10..1000 给名称与 kill_reward/stop_reward（50000..600000，
+  每档递增），无活动时间/战榜/次数/竞猜表。`xml/reward` 有 1 个
+  `<reward function_type="207" reward_type="2">` 块，含「战场榜/击败榜/连胜榜」
+  3 个 mark 共 48 条 rankreward；报名/主界面奖励按钮走
+  `PM_LayerRankReward::create(0xcf)`；`description/email_content` 有 1103/1104
+  防守结算邮件，`email_system` 有 1059..1064/1087 排名/押注/至尊杯通知邮件。
+  `king_box` 由 `PM_SpriteKingInterface` 加载，`king_buff`/`kingsever_help_content`/
+  `kingup_help_content` 属于其他 King 系列玩法，本模块未加载。
+- 请求/应答——已登记 19 条命令（`protocol.yaml` 中归属
+  `PM_WorldKingInterface`；另有 7 个 `cs_alien_finals_*` 包装方法 cmd 为空，
+  实际转发 `PM_LastAlienWarDataManager`，其线上请求为
+  `0x354f/0x3552/0x3554/0x3556/0x3558/0x355a/0x355c`，留给该 owner 单独取证）：
+  - `0x3521 cs_alien_info`：客户端实际不写参数（`WorldKingDirection` 只存本地
+    `this+0x60`；`protocol.yaml` 记请求参数但 generated 桩也未读）→ `0x3522`：
+    `u8 isOpen/currentStatus` + `u32 endTimestamp` + `u8 groupID` +
+    `u8 isSign` + `u8 leftTimes` + `readFightersOnly`（`u16 count +
+    count×fighter`）+ `u32 resetTimestamp` + `u16 resetNeedGold` +
+    `u8 totalTimes` + `u8 price` + `u16 groupNum`；`fighter` 为
+    `{u32 roleID,u128 fightPower,u8 isMale,u8 title,u32 head,u16 level,
+    String roleName,u32 rank,u16 serverID,u8 hpPercent,u32 canBeAtkTime,
+    u16 killContinuousNum,u8 vip}`。`tick` 用 `endTimestamp` 显示倒计时，
+    `sc_alien_info` 清消息后按 ignoreCount 或直接 `goMainLayer`
+    （direction==0 时不进主界面）。
+  - `0x3524 cs_alien_first_five {u16}` → `0x3525`：`u16 count +
+    count×fighter`（`PM_WorldKingTopFive`；`protocol.yaml` 应答记空有误）。
+  - `0x3527 cs_alien_kill_num_rank {u8,u8}` → `0x3528`：`u16 count +
+    count×Fighter2`；Fighter2 为 `{u32 roleID,u128 fightPower,u8 isMale,
+    u8 title,u32 head,u16 level,String roleName,u32 rank,u16 serverID,
+    u16 killCount,u8 vip}`（`protocol.yaml` 应答记空；generated 桩连两个
+    signed char 请求参数都未读取）。
+  - `0x352a cs_alien_kill_continuous_rank {u8,u8}` → `0x352b`：
+    `u16 count + count×Fighter3`；Fighter3 为 `{u32 roleID,u128 fightPower,
+    u8 isMale,u8 title,u32 head,u16 level,String roleName,u32 rank,
+    u16 serverID,u16 muiltKillCount,u8 isInContinuous,u8 vip}`。
+  - `0x352d cs_alien_guess_info`（空请求）→ `0x352e`：
+    `u32 guessCoin` + `u8 guessType` + `u32 oddNum` + `u32 evenNum` +
+    `u16 count + count×u32`（`protocol.yaml` 应答记空有误）。
+  - `0x352f cs_alien_guess {u32 roleID,u8}` → `0x3530 {u8 status}`
+    （0 成功并更新竞猜币/选项/奇偶计数，1..5 错误提示；generated 桩漏读
+    第二个 u8 参数）。
+  - `0x3531 cs_alien_reset`（空请求）→ `0x3532`：`u8 status`；
+    status==0 时续读 `u32 resetTimestamp` + `readFightersOnly`（`u16 count +
+    count×fighter`）并刷新阵容，1..3 为错误提示（`protocol.yaml` 只记
+    `u8,u32`，漏掉阵容列表；generated 桩同样漏掉）。
+  - `0x3533 cs_alien_fight {u32 roleID,u16}` → `0x3534`：`u8 status`；
+    status==1 时再读 `u16`（非 0 时读完整 `TK_NetStructFight::sc_fight_request`
+    + `u16 newRank` + `u32` + `readFightersOnly` + `u16` + `u16`，随后按新排名
+    提示并进入 `TK_SceneGame`）；其他状态 2..17 映射错误文案。`protocol.yaml`
+    只记 `u8,u16,u16,u32,u16,u16`，漏战斗体与阵容列表。
+  - `0x3535 cs_alien_sign`（空请求）→ `0x3536 {u8 status}`（0 成功置
+    isSign=1，1..4 错误提示）。
+  - `0x3537 cs_alien_self_record {u8,u8}` → `0x3538`：`u16 count +
+    count×{u8 atkOrDef,u8 isWin,String enemyName,u16 newRank,u64 replayUID,
+    u32 timestamp}`（`protocol.yaml` 应答记空；generated 桩未读请求参数）。
+  - `0x3539 cs_alien_record {u8,u8}` → `0x353a`：`u16 count +
+    count×Record2Data`；Record2Data 为 `{u8 type,u8 winIsAtk,String atkName,
+    String defName,u16 muiltKillCount,u16 killCount,u64 replayUID,
+    u32 timestamp}` 后接 `readRewardsOnly`：两个奖励列表，各
+    `u16 count + count×{u16 id,u32 count}`（`protocol.yaml` 记空，漏字符串与
+    奖励列表）。
+  - `0x353e cs_alien_self_fight_replay {u64}` → `0x353f`：完整
+    `TK_NetStructFight::sc_fight_request` 回放帧（记录页以 type=10 打开
+    `TK_SceneGame`）；`0x3540 cs_alien_fight_replay {u64}` → `0x3541`：
+    同样完整回放帧（type=9）；`protocol.yaml` 均记空响应有误。
+  - `0x3543 cs_alien_leave`（空请求）：客户端发送后无响应号（退出主/报名
+    界面时发送），generated 桩无输出。
+  - `0x3545 cs_alien_view_other {u32 roleID}` → `0x3546`：连续两次
+    `TK_DataTeamCompare::read(false)` + 两次 `readPosList`；每次 team compare
+    为 `{u32 roleID,String roleName,u16 level,u128 fightPower,u16 count +
+    count×GerData::copyData}`，每次 posList 为 `u16 count +
+    count×{u64 gerUID,u8 pos}`。`protocol.yaml` 只记扁平字段，完全未体现
+    两组阵容/列表。
+  - `0x3547 cs_alien_view_other_dtl {u32}`：`cs_alien_view_other_dtl` 设置
+    应答号 0，未找到客户端登记的消费应答；generated 桩只读 u32 无输出。
+  - `0x3548 cs_alien_buy_times {u8}` → `0x3549`：`u8 status`；status==0 时
+    续读 `u8 leftTimes` 并刷新，1..3 错误提示。generated 桩漏读请求 u8，
+    且无论状态固定写 `u8,u8`。
+  - `0x354a cs_alien_active`（空请求）→ `0x354b {u8 status}`：更新
+    currentStatus/isOpen/toCloseFlag；status==1 时清空
+    `PM_LastAlienWarDataManager`，status==3 置其状态 1。
+  - `0x355f cs_alien_self_rank`（空请求）→ `0x3560`：`u8 isSign` +
+    `u32 continuousRank` + `u32 killNumRank`。
+  - 未登记推送/应答（客户端已注册但不在 `protocol.yaml` 请求表）：
+    `0x3523` 报名信息 `{u8 needVipLevel,u16 needLevel,u8 isSign,
+    u32 signEndTimestamp}`；`0x353d` 次数刷新 `{u8 leftTimes,
+    u32 restoreTimes}`；`0x3542` 新战榜列表（`readFightersOnly`：
+    `u16 count + count×fighter`）；`0x3544` 新个人战报红点（空负载，客户端
+    newSelfRecord 自增）。
+- 配表/数值缺口：规则 207 仅文本：报名需 50 级 + VIP6；每 7 天开启一次，
+  第 6 天各战区战场排名/连胜榜/胜利榜前 3 名进入至尊杯大决赛（规则 702）；
+  入场随机战榜排名并保存当前队伍阵容；战胜高排名顶替其排名、战败方掉到末位；
+  胜方剩余血量继承到下一场、获金币奖励、双方 15 秒保护；入场后不可改阵容，
+  除非战术重置（回满血量并同步最新阵容）；连胜记录；结束后按击败排名发钻石、
+  连胜排名发金币、战榜排名发徽章邮件；连胜竞猜 23:50 截止。已有配表仅上述
+  `xml/worldekill`（level/vip/rule + 20 档 kill 称号奖励）与 `xml/reward`
+  type 207 单个 reward_type=2（3 榜 48 条排名奖励）及邮件文本。缺赛季开启/
+  关闭时钟与周期配置、战区/分组与初始随机排名池、战榜容量与分页/刷新规则、
+  阵容快照与血量继承/保护时间状态、战术重置消耗与时间戳、挑战/购买/恢复次数
+  与价格上限、连胜与击败榜统计口径、猜币押注选项/赔率/限额/结算、至尊杯
+  资格同步与竞猜配置，以及榜单数据与跨玩家防守阵容来源。
+- 服务端/冻结结论：schema v86 无 worldking/alien 任何表、角色字段或活动
+  状态，`world.cpp`/`repository.cpp` 无该玩法入口与持久化；19 条命令全部落在
+  `src/generated_handlers.cpp:12299-12503`（注册 `18503-18521`）为 generated
+  stub：`cs_alien_info` 桩无任何应答字段，`fight/reset/view_other` 桩线序与
+  真实客户端不符，`buy_times/guess/kill_*rank/record/self_record` 桩漏读
+  signed char 参数。`vertical_slice` / `persistence_check` 对
+  `alien/worldking` 零命中。该玩法必须多玩家上榜/挑战/防守、15 秒保护与
+  每周赛季重置，并依赖跨战区排名和至尊杯/竞猜，单服单玩家无法形成真实闭环；
+  19 条保留现状并移入 §6，不写空 handler。基线维持
+  `vertical_slice` 577 / `persistence_check` 543 /
+  `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。
+
+---
+
 ## 5. 缺口（下一刀）
 
 1. ~~资质的数值模型~~ **已完成**（§4.2）。

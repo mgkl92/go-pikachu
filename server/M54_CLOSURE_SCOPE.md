@@ -145,7 +145,20 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
 
 > 注：`TK_NodeHuLao` 是客户端历史内部类名，`PM_LLTowerInterface`（type 202「铃铃塔」）仅是受 `getIsHulaoOnLine` 控制的旧限时活动入口，`function_rule` 无对应规则、当前服务端也无活动状态，属于当前《去吧皮卡丘》不可进入的残留，直接忽略。另一组内部类 `TK_LayerHuaRong` / `TK_NodeHuaRong` 对应 type 203 当前玩法「无尽深渊」（`function_rule` 705 与 `huarong_*` 配表），不按旧名「华容道」处理。
 
-- **A3b 进展**：切片 43 已完成跨服公会战（`xml/functions` type 405，规则文本称
+- **A3b 进展**：切片 44 已完成异星战场（`xml/functions` type 207「异星战场」，
+  规则 207，内部类 `PM_WorldKingInterface` / `PM_WorldKing*` /
+  `PM_LayerWorldKing*`）19 条请求取证冻结（`0x3521 info/0x3524
+  first_five/0x3527 kill_num_rank/0x352a kill_continuous_rank/0x352d
+  guess_info/0x352f guess/0x3531 reset/0x3533 fight/0x3535 sign/0x3537
+  self_record/0x3539 record/0x353e self_fight_replay/0x3540 fight_replay/
+  0x3543 leave/0x3545 view_other/0x3547 view_other_dtl/0x3548 buy_times/
+  0x354a active/0x355f self_rank`，另有未登记推送 `0x3523/0x353d/0x3542/
+  0x3544`；7 个 `cs_alien_finals_*` 包装方法转发 `PM_LastAlienWarDataManager`，
+  其真实请求 `0x354f..0x355c` 留给该 owner；入口 50 级 + VIP6，配表仅
+  `worldekill` 20 档称号与 `reward` type 207 三榜 48 条；依赖多玩家战榜/
+  挑战换位/血量继承/15 秒保护/三榜/连胜竞猜/每周赛季与跨战区至尊杯，schema
+  v86 无状态，19 条保留 generated stub 并移入 §6；无代码/schema 改动，基线
+  577/543/408-848 不变，见 `M18_GROWTH.md` §4.55），叠加此前切片 43 已完成跨服公会战（`xml/functions` type 405，规则文本称
   「最强公会赛」，内部类 `TK_UnionWarDataManager` / `TK_LayerUnionWar` /
   `TK_LayerUnionWarMain`）与公会副本（`xml/functions` type 408，内部类
   `TK_UnionChapterData` / `TK_UnionChapterConfig` /
@@ -452,7 +465,8 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `vertical_slice` 7 步 + `persistence_check` phase 136 五步，见
   `M18_GROWTH.md` §4.18）。下一刀从 A3b 剩余 owner（如
   `PM_ZoomMapManager` 等）
-  按入口/结算证据重新排序（下一候选 `PM_WorldKingInterface`；
+  按入口/结算证据重新排序（下一候选 `PM_PerfectRaceInterface`；
+  `PM_WorldKingInterface`（异星战场 type 207）已在切片 44 冻结，
   `TK_UnionChapterData`/`TK_UnionWarDataManager` 已在切片 43 冻结，
   暗影竞技场（规则 10001）已在切片 42 冻结，无尽深渊 type 203 已在
   切片 41 冻结；`PM_BountyManager` 已在切片 21 实现赏金 5 条；
@@ -2013,6 +2027,61 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
     12 条全为 generated stub（`generated_handlers.cpp:10879-11046`，注册
     `18399-18410`），vertical_slice/persistence_check 零命中；12 条保留 stub
     并移入延期，无代码/schema 改动，基线 577/543/408-848 不变。
+
+- 异星战场（`xml/functions` type 207「异星战场」、`courtmoudle:8` 入口、
+  规则 207；内部类 `PM_WorldKingInterface` / `PM_WorldKing*` /
+  `PM_LayerWorldKing*`；切片 44 冻结）：
+  - 入口：`xml/functions:81` 50 级 / VIP6，`courtmoudle:8` 解锁 50 级；
+    `PM_WorldKingInterface::getFunctionType=0xcf`（207），构造
+    `direction=2`、`allowShow=1`，`onEntryClicked` 只校验
+    `worldekill.xml` 的 level=40（与 functions 的 50 级不一致）后发
+    `cs_alien_info`，VIP6 在报名界面校验。`PM_WorldKingConfigure` 只加载
+    `xml/worldekill`（level/vip/rule + 20 条 kill 10..1000 称号奖励）；
+    `reward` 有 reward_type=2 单块，含战场榜/击败榜/连胜榜 3 个 mark 共 48 条；
+    `king_box` 属 `PM_SpriteKingInterface`，`king_buff`/`kingsever_help_content`/
+    `kingup_help_content` 属其他 King 系列玩法，本模块不加载。
+  - 请求/应答：`0x3521 info`（实发空参数）→`0x3522 {u8 isOpen,u32
+    endTimestamp,u8 groupID,u8 isSign,u8 leftTimes,u16 count+count×fighter,
+    u32 resetTimestamp,u16 resetNeedGold,u8 totalTimes,u8 price,u16 groupNum}`，
+    fighter `{u32 roleID,u128 fightPower,u8 isMale,u8 title,u32 head,
+    u16 level,String roleName,u32 rank,u16 serverID,u8 hpPercent,
+    u32 canBeAtkTime,u16 killContinuousNum,u8 vip}`；
+    `0x3524 first_five {u16}`→`0x3525 u16 count+count×fighter`；
+    `0x3527 kill_num_rank {u8,u8}`→`0x3528 u16 count+count×Fighter2`
+    （`{u32 roleID,u128,u8,u8,u32,u16,String,u32,u16,u16 killCount,u8}`）；
+    `0x352a kill_continuous_rank {u8,u8}`→`0x352b u16 count+count×Fighter3`
+    （同上但 `u16 muiltKillCount,u8 isInContinuous,u8 vip`）；
+    `0x352d guess_info`→`0x352e {u32 guessCoin,u8 guessType,u32 oddNum,
+    u32 evenNum,u16 count+count×u32}`；`0x352f guess {u32,u8}`→`0x3530
+    {u8 status}`；`0x3531 reset`→`0x3532 {u8 status,0 时 u32 resetTimestamp+
+    readFightersOnly(u16 count+count×fighter)}`；`0x3533 fight {u32,u16}`
+    →`0x3534 {u8 status,1 时 u16+sc_fight_request+u16 newRank+u32+
+    readFightersOnly+u16+u16}`；`0x3535 sign`→`0x3536 {u8 status}`；
+    `0x3537 self_record {u8,u8}`→`0x3538 {u16 count+count×{u8 atkOrDef,
+    u8 isWin,String enemyName,u16 newRank,u64 replayUID,u32 timestamp}}`；
+    `0x3539 record {u8,u8}`→`0x353a {u16 count+count×{u8 type,u8 winIsAtk,
+    String atkName,String defName,u16 muiltKillCount,u16 killCount,
+    u64 replayUID,u32 timestamp,两段奖励列表各 u16 count+count×{u16 id,
+    u32 count}}}`；`0x353e self_fight_replay {u64}`→`0x353f sc_fight_request`、
+    `0x3540 fight_replay {u64}`→`0x3541 sc_fight_request`；
+    `0x3543 leave` 无应答；`0x3545 view_other {u32}`→`0x3546
+     TK_DataTeamCompare::read(false)×2 + readPosList×2`；
+    `0x3547 view_other_dtl {u32}` 无消费应答；`0x3548 buy_times {u8}`
+    →`0x3549 {u8 status,0 时 u8 leftTimes}`；`0x354a active`→`0x354b
+    {u8 status}`；`0x355f self_rank`→`0x3560 {u8 isSign,u32 continuousRank,
+    u32 killNumRank}`；未登记推送 `0x3523 sign_info {u8 needVipLevel,
+    u16 needLevel,u8 isSign,u32 signEndTimestamp}`、`0x353d {u8 leftTimes,
+    u32 restoreTimes}`、`0x3542 readFightersOnly`、`0x3544` 空负载。
+  - 冻结结论：规则 207 为每 7 天一轮、第 6 天战区三榜前 3 进至尊杯（规则
+    702）、随机战榜/挑战换位/败者末位/胜方血量继承/15 秒保护/战术重置/
+    连胜/结束后邮件奖励/23:50 竞猜截止；缺赛季时钟、战区匹配、初始排名池、
+    阵容快照与血量/保护状态、重置消耗、次数与购买/恢复、竞猜与至尊杯资格
+    同步等配表/状态，schema v86 无任何 worldking/alien 字段；19 条全为
+    generated stub（`generated_handlers.cpp:12299-12503`，注册
+    `18503-18521`），其中 info 桩空应答、fight/reset/view_other 线序不符、
+    多条漏读 signed char 参数，vertical_slice/persistence_check 零命中；
+    必须多玩家/跨战区与赛季结算，单服单玩家无法闭环，19 条保留 stub 并移入
+    延期，无代码/schema 改动，基线 577/543/408-848 不变。
 
 - 跨服公会战与公会副本（`xml/functions` type 405「跨服公会战」/ 规则 405
   「最强公会赛」与 type 408「公会副本」；内部类 `TK_UnionWarDataManager` /
