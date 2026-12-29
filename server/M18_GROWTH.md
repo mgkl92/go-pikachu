@@ -5496,6 +5496,124 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   408 implemented + 848 stubs（仍 v86）。下一候选为 `PM_MatchManager`
   （2 条）。
 
+## 4.65 卡洛斯/巨龙遗迹/卡拉狄加/双子匹配准备室（`PM_MatchManager`）冻结（M54 A3 切片 54）
+
+- 结论：取证冻结，不实现、不写空 handler。`PM_MatchManager` 只负责四种跨服
+  玩法的匹配准备室成员列表/准备/退出，2 条请求（`0x5211`、`0x5213`）都以
+  服务端推送 `0x520a sc_match_room_init` 建立房间且 `roomID != 0` 为前提；单服
+  单账号没有匹配服/房间成员状态可下发 `0x520a`，因此两条请求没有可成立的单人
+  闭环，保留 generated stub 并登记 `M54_CLOSURE_SCOPE.md` §6 延期。
+- owner 与生成桩：`protocol.yaml:5655-5669` 收录两行：
+  - `cs_match_room_exit` cmd `0x5213`，`request_params: ['int']`，
+    `response_fields: ['ReadUINT32','ReadUINT16','ReadUINT32']`；
+  - `cs_match_room_ready` cmd `0x5211`，`request_params: ['int']`，
+    `response_fields: ['ReadUINT32','ReadUINT32']`。
+  两者在 `src/generated_handlers.cpp:8207` / `:8220` 是生成的空桩，分发注册在
+  `:18204` / `:18205`；`src/world.cpp` 未路由 `0x5211/0x5213`，也没有任何
+  服务端代码推送 `0x520a/0x520b/0x520e/0x5214`。`stub_report` 中该 owner
+  共 2 条桩；同组四模式的其它状态为：`PM_KarosManager` 22 已实现 / 1 桩
+  （`0x5c94 cs_carlos_use_plane_laser`），`PM_DragonManager` 15 已实现 / 0 桩，
+  `PM_GalacticaManager` 18 桩，`PM_TwinsManager` 14 桩（切片 27 已冻结）。
+- 入口与客户端链路（配置名 + type + 内部类）：
+  - 四模式配置在 `xml/functions:118-121` 同页「new」：type `703`「卡洛斯」
+    lv40、type `704`「巨龙遗迹」lv40、type `707`「卡拉狄加」lv50、type `709`
+    「双子」lv60，对应 `<restrict>` 在 `xml/functions:142-145`；规则文本为
+    `xml/function_rule` functionType `703`（10V10 跨服战场，1 人单排或 2~5 人
+    组队，每日 1 次免费 + 钻石购 3 次）、`704`（5 人跨服副本，1 人单排或
+    2~5 人组队，每日 1 次免费 + 购 3 次）、`707`（10V10 跨服战场，1 人单排或
+    2~5 人组队）、`709`（10 人跨服副本，1 人单排或 2~5 人组队，每日 1 次免费
+    + 购 1 次，购买次数跨天清零）。规则明确要求跨服匹配；`PM_MatchManager`
+    本身没有独立入口 function type，`PM_FunctionManager::init` 不直接构造它。
+  - 客户端 `PM_MatchManager` 构造时向 `SocketClient` 注册响应对象
+    `0x520a/0x520b/0x520e/0x5214`（`PM_MatchManager/PM_MatchManager.c`），
+    `onServerMsgRecv` 分派到 `sc_match_room_init/sc_match_room_ready/
+    sc_match_room_exit/sc_match_room_close`；四组 `XxxMatchArray`/`RoomID`/
+    `RoomEndTime` 存取器分别对应四模式，管理器另有 `+0x58` 保存最近一次
+    房间类型。`getInstance` 的调用者只有 `sc_match_room_init` 与三个 Ready
+    Layer（`PM_ReadyDragonLayer`、`PM_ReadyKarosAndGalaticaLayer`、
+    `PM_ReadyTwinsLayer`）。
+  - 主城与公会入口 `PM_FlyMain::onKarosClick/onDragonClick/onGalacticaClick/
+    onTwinsClick`、`PM_LayerUnionPlaneSign::on*Click` 先发对应 `cs_carlos_info`
+    等查询；随后读该模式 `isInReady`：为 0 时走对应 `war_base_info`（现有单人
+    战斗/查询路径），为 1 时才在根节点 tag `0x65` 下挂
+    `PM_ReadyKarosAndGalaticaLayer::create(0/2)` / `PM_ReadyDragonLayer::create()`
+    / `PM_ReadyTwinsLayer::create()`（tag 7）。四个模式的 `setIsInReady` 唯一
+    置 1 调用点是 `PM_MatchManager::sc_match_room_init`；退出时只有
+    `PM_MatchManager::sc_match_room_exit`（Dragon/Galactica/Twins；Karos 的
+    `setIsInReady` 甚至只有 init 调用者）。即没有 `0x520a` 推送时
+    `isInReady` 永远为 0，准备室 UI 不会打开。
+  - 三个 Ready Layer 的 `OnReadyClick`/`OnCancelClick` 从
+    `PM_MatchManager::getXxxRoomID` 取 `roomID` 调 `cs_match_room_ready`/
+    `cs_match_room_exit`；两个发送函数都有 `if (param_1 != 0)` 守卫，房间号
+    默认为 0 时不会发包。Ready Layer 自己也注册 `0x520a/0x520b/0x520e`（以及
+    各模式旧的进入成功应答 `0x3a12` Karos / `0x39e0` 或 `0x3c9f` Galactica /
+    `0x3c3b` Twins）；`0x520a` 类型匹配时关闭等待层，`0x520b/0x520e` 独立
+    消费更新准备/退出显示（非 owner 独立消费者先例同切片 50–52）。
+- 反编译线序（不采用 `protocol.yaml` 的错误 cmd/字段）：
+  - 请求 `0x5211 cs_match_room_ready`：`{u8 0, u16 0x5211, u32 roomID}`
+    （`cs_match_room_ready.c`，仅在 roomID 非 0 时发）；客户端把请求对象的
+    期望应答号写为 `0x520b`，**不是** `+1` 的 `0x5212`。实际应答
+    `0x520b sc_match_room_ready` 体为 `{u32 packedType (>>28), u32 roleID}`：
+    高 4 位 0/1/2/3 分别对应 Karos/Dragon/Galactica/Twins；管理器在对应
+    `CCArray` 中按 roleID 找到成员并 `setStatus(1)`（其余成员不变），Ready
+    Layer 另据 type 与 self 匹配刷新按钮。`protocol.yaml` 只记了两个 u32、
+    未记应答 cmd 与 packed 高 4 位，生成的 `0x5212` 客户端并未注册任何处理器。
+  - 请求 `0x5213 cs_match_room_exit`：`{u8 0, u16 0x5213, u32 roomID}`
+    （同样 roomID 非 0 才发）；客户端期望应答 `0x520e`，**不是** `0x5213+1`
+    的 `0x5214`。实际应答 `0x520e sc_match_room_exit` 体为
+    `{u32 packedType (>>28), u16 count, count×u32 roleID}`，protocol.yaml 的
+    三个标量字段也未体现 `u16 count + 循环 roleID`。管理器先按 type 把该模式
+    roomID 清零，再把 `count` 个 roleID 命中的成员 `setStatus(2)`，随后用
+    `TK_RoleData::getUID` 判断当前玩家是否在退出列表中：在列表中（自己退出）
+    则弹提示并把该模式 `isSign/isInWar/isInReady` 全清 0；不在列表中（队友
+    退出）则弹提示并置 `isSign=1, isInWar=0, isInReady=0`。`judgeRoleIDInExitList`
+    是纯线性查找。生成桩按 protocol.yaml 写 `u32+u16+u32` 并回到
+    `0x5214`，而客户端把 `0x5214` 解释为推送 `sc_match_room_close`（见下），
+    长度/语义均冲突。
+  - 服务端推送 `0x520a sc_match_room_init`（protocol.yaml 未收录）：体为
+    `{u32 packedRoomID (高4位 type=0..3，低28位 roomID), u16 count,
+    count×{u32 roleID, u32 headID, u8 campID, u8 status, u8 sex, u8 title,
+    u32 level}, u32 roomEndTime}`（成员 16 字节）。管理器将 type 存入 `+0x58`，
+    把完整 packed 值设为对应模式 roomID、清空旧成员数组并逐行建
+    `PM_MatchGroupMemberData`，设 `roomEndTime`，把对应模式管理器置
+    `isInReady=1, isSign=1, isInWar=0`，显示文本 id `0x7c6/0x7c7/0x7c8/0x7c9`
+    并在主节点存在时调用 `toShowReadyLayer` 挂出准备室。该推送是两条请求
+    可达的唯一前置。
+  - 服务端推送 `0x5214 sc_match_room_close`（protocol.yaml 未收录）：体为
+    `{u32 packedType (>>29)}`，只把对应模式 roomID 清 0，不改
+    isSign/isInWar/isInReady。由 `PM_MatchManager` 构造时注册，Ready Layer
+    不直接处理它。
+- 配表/数值缺口：除 `xml/functions` 四行级别/vip/入口资源与
+  `xml/function_rule` 703/704/707/709 规则文本外，没有任何匹配准备室配表：
+  缺 roomID 生成/打包规则（仅客户端观察高 4 位 type）、房间结束时间
+  `roomEndTime` 的计算与超时踢出、匹配服/跨服池与分组算法、队伍人数与阵营
+  campID 分配、成员 status 0/1/2 的状态机与全员准备后的开战条件、`0x520a`
+  重发/重连恢复、退出广播/房主转移/空房关闭、匹配失败重排与每日免费/购买次数
+  （规则文本有次数但无 703/704/707 的列表/扣除证据）、四模式具体战斗编成与
+  结算（707 卡拉狄加、709 双子整体尚未实现）。这些缺失正是准备室无法在单服
+  单账号下由服务器生成可信成员列表/状态转换的根因。
+- 服务端/schema 缺口：schema 仍为 v86，共 102 张 `CREATE TABLE IF NOT EXISTS`
+  （末张 `medal_progress`）；已有 `dragon`（`repository.cpp:692`）、
+  `dragon_island`（`:712`）、`karos`（`:764`）、`karos_plane`（`:897`）只保存
+  Karos/Dragon 单机日常次数、飞机、岛屿/矿点等，`domain.hpp:919/952` 只有
+  `DragonState`/`KarosState`，没有 Galactica/Twins 状态；无任何房间/匹配队列/
+  成员/准备状态表或角色列，`roomID/roomEndTime/members/isInReady` 均未落库。
+  `world.hpp:2364` 也注明当前服务端按“一个始终开放窗口”的单机方式运行，
+  `world.cpp` 没有 0x5211/0x5213 路由与 0x520a/0x520b/0x520e/0x5214 推送；
+  `tools/vertical_slice.py`、`tools/persistence_check.py` 对这四个推送和两条
+  请求均为零断言。
+- 冻结理由与边界：四模式共用的匹配准备室由服务端匹配结果推送 `0x520a` 驱动，
+  只有在跨服匹配/组队形成 5–10 人房间后才有意义；现有 Karos（22 条实现）与
+  Dragon（15 条实现）单机路径直接查/打 `war_base_info` 与 `sc_fight_request`，
+  从不推送 `0x520a`，若为本切片伪造单人房间会改变既有已验证入口/窗口语义；
+  Galactica（18 桩）与 Twins（14 桩，切片 27 冻结）本体协议未实现，更无法
+  完成房间→开战→结算闭环。两条请求彼此不构成独立可验收流程，单独写 handler
+  只会返回无法被客户端房间状态消费的数据，属于空 handler。故 2 条保留
+  generated stub，登记 §6 延期；无代码/schema 改动，基线维持
+  `vertical_slice` 577 / `persistence_check` 543 / `stub_report --no-log`
+  408 implemented + 848 stubs（仍 v86）。下一候选为 `PM_GuideFightManager`
+  （1 条）。
+
 ---
 
 ## 5. 缺口（下一刀）
