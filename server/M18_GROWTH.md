@@ -5860,6 +5860,121 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   `stub_report --no-log` 408 implemented + 848 stubs（仍 v86）。下一候选为
   `PM_ConquestManager`（19 条）。
 
+## 4.69 征服之岛（`xml/functions` type 728「征服之岛」，内部类 `PM_ConquestManager`）冻结（M54 A3 切片 58）
+
+- 结论：取证冻结，不实现、不写空 handler。该 owner 共 19 条请求
+  （`0x53fd..0x542e`）全为 generated stub，无任何 handler/schema/测试接线。规则
+  与协议对应 10V10 跨服战场：1 人单排或 2～5 人队长报名、每场 30 分钟、双方
+  各守 BOSS、7 据点 6 属性、击杀/血量/据点胜负、赛后荣誉邮件与荣誉商店；依赖
+  跨服匹配、双阵营 10 人房间与战场会话、双方 BOSS/据点/玩家的实时同步，单服
+  单账号无可信状态来源，19 条均登记 §6 延期。
+- 入口与可达性：
+  - `xml/functions:124` type 728「征服之岛」`level=70 vip=1`（`functions:148`
+    restricts 同步 70 级），`xml/courtmoudle:67` 入口
+    `obj_entrance_conquest.ccbi` unlocklv=70，`xml/function_rule:82` 规则文本
+    为 10V10 跨服战场 / 单排或 2～5 人队长报名 / 每天 1 次免费 + 钻石购买 3 次
+    / 30 分钟 / 双方 BOSS / 7 据点 6 属性 / 3 据点状态 / 30 秒复活 / 邮件荣誉与
+    荣誉商店。
+  - `PM_FunctionManager::taskFunctionJump.c:1171` 对 `param_1 == 0x2d8`(728)
+    调 `PM_LayerUnionPlaneSign::onConquestClick @0x0197c350`；该函数检查
+    restrict 等级与 `getHasShow()` 后发送 `0x5401 cs_conquerisland_info` +
+    `0x5406 cs_conquerisland_war_base_info`。`PM_FlyMain::onConquestClick`
+    同样发送两条；`TK_SceneLoading::initDataOnFrame` 进场景时还发
+    `0x5424 cs_conquerisland_get_talk`。`PM_LayerUnionPlaneSign::onStartMatchClick`
+    已报名状态下发 `0x541e self`，`PM_LayerConquestOpen` 收 `0x541f` 后创建
+    `PM_LayerConquestMain`。
+  - 发送点（`reverse/code/readable/PM_ConquestManager/cs_*.c` 头注释与
+    `protocol.jsonl`）：`sign/unrequest/self`←onStartMatchClick 等、`buy`←goBuy、
+    `info/war_base_info`←onConquestClick+FlyMain+SceneLoading、`role_dtl`←
+    NodeConquestAirCraft onLookClick、`centre_dtl`←NodeConquestAirCraft
+    ticktime/upDatePlane+LayerConquestMain goInRes+NodeConquestBoss onEnterClick、
+    `move`←NodeConquestBoss/BossTeam onGoClick、`stop/attack`←NodeConquestAirCraft
+    onStopClick/onFightClick、`centre_occupy`←LayerConquestRes onRabClick、
+    `reborn`←LayerConquestMain onRebornClick、`replay`←TK_SceneGame rePlay+
+    NodeMegawarReport onCheckClick、`get_rank`←LayerConquestChat onReportClick、
+    `talk`←LayerConquestChat onCommitClicked、`use_plane_skill`←
+    NodePlaneSkillButton ccTouchEnded、`use_plane_laser`←NodeLightPole/Model
+    checkTargetCurrentPos。19 条都有客户端发送点，但全部位于战场/聊天/据点 UI，
+    进入前必须由跨服匹配与 `0x5407 war_base_info` 建立战场，单机无输入源。
+- 线序与客户端消费：
+  - `PM_ConquestManager::onServerMsgRecv @0x01327974` 分发
+    0x53fe/0x5400/0x5402/0x5404/0x5405/0x5407/0x5409/0x540b/0x540d/0x540f/
+    0x5411/0x5413/0x5415/0x5417/0x5418/0x541f/0x5421/0x5425/0x5426/0x5427/
+    0x5429/0x542b/0x542c；另有 `PM_LayerConquestMain::onServerMsgRecv`
+    （0x5409/0x540b/0x540f/0x5417/0x5418/0x5426/0x542a/0x542c/0x542d）、
+    `PM_LayerConquestRes::onServerMsgRecv`（0x5409/0x5411/0x5413/0x5417/
+    0x5418/0x5426/0x542c/0x542d）、`PM_LayerConquestChat::onServerMsgRecv`
+    （0x5418/0x5421/0x5426/0x5427）、`PM_LayerConquestSign::onServerMsgRecv`
+    （0x53fe/0x5400/0x5404/0x5405/0x5407）、`PM_LayerConquestOpen::onServerMsgRecv`
+    （0x541f）。
+  - 核心结构：`PM_ConquestPlayer::create @0x01326410` 读大块变长玩家状态
+    （serverID/roleID/String name/roleLevel/fly/u128 fightPower 等前缀 + 技能表
+    Rb_tree），被 war_base_info/self/update_war 复用；`PM_ConquestCenter::create
+    @0x01323530` 读 `{u8 centerID,owner,attackNum,defenderNum,buffID,u16 hp*10?,
+    u16 hpAdd*10?,u32 ownSec}`；`PM_ConquestBoss::create @0x01323a40` 读
+    `{u8 bossID,u16×6 百分比/加成(含 *10 血量),u64 hpMax,u64 hp,u16 level,
+    u8 type}`；`sc_conquerisland_war_base_info @0x01326a74` 先读 `u8 status`，
+    status==1 时清空三容器并读 `u32 timeEnd + u16×4(速率/10)`，再依次读
+    `u16 count×Center / u16 count×Player / u16 count×Boss / u16 count×Bomb`；
+    `sc_conquerisland_self @0x01326f54` 直接 `PM_ConquestPlayer::create` +
+    `u16 count×PM_Carlos_BaseSkill` 并设 `myType`；`sc_conquerisland_info
+    @0x01321308` 为 `u16×5（含 times/leftBuyTime/count）+ count×u32 + u32
+    winNeedGas + u8 + u32`；`sc_conquerisland_sign @0x01320de8` 为
+    `{u8 status,u32 times}`，`sc_conquerisland_buy @0x0132103c` 为
+    `{u8 status,u16,u16 leftBuyTime}`；`sc_conquerisland_update_war
+    @0x0132776c` 为三段 `u16 count` 玩家/据点/BOSS 增量；
+    `sc_conquerisland_get_talk/sc_talk` 与 rank 列表分别复用
+    `PM_Carlos_Talk::create` / `PM_ConquestFightRank::create`（`{u32 serverID,
+    u32 roleID,String name,u16 roleLevel,u16 killNum,u16 centreNum,
+    u64 bossDamage}`）。`PM_ConquestManager::initXml @0x01325498` 解析
+    `xml/item/conquerisland` 的 7 个 `<mine>` 模板。
+  - `protocol.yaml:1659-1830` 收录 19 条 cs 请求，但多处与客户端线序不符：
+    `attack` 记 `int,int,signed char` 实际写 u32,u32,u8；
+    `move/centre_dtl/centre_occupy` 记 `signed char` 实际写 u8（generated
+    handler 因此不读入参）；`use_plane_laser` 记空请求/空应答，实际写
+    `u16 count + count×(u32,u32)` 且期望 `0x542f`；`info` 记 5×u16+2×u32+u8+u32
+    漏掉中间 `count×u32`；`self` 只记 `u16` 实际是完整 Player+技能数组；
+    `war_base_info` 只记 10 个标量漏 4 段 count 数组；`use_plane_skill` 两个
+    u32 的协议顺序与函数参数相反。另 `0x5423 cs_conquerisland_talk` 客户端期望
+    `0x5427 sc_conquerisland_talk`（非 +1，且中间 0x5424/0x5425/0x5426 另有
+    命令），但 `include/pkq/frame.hpp` 的 `ResponseCommandFor` 未映射，
+    generated stub 会按默认 `+1` 发 `0x5424`。`src/generated_handlers.cpp:2555-2770`
+    的 19 个 stub 仅 printf 并写零响应（`attack/move/centre_*` 还因 signed char
+    未解析不读入参），`ShouldAnswer` 默认放行，客户端对上述变量长结构盲读会得到
+    零计数/错位数据。未在 protocol.yaml 单列的推送/应答还有
+    `0x5405 time_update(u16)`、`0x5418 update_war`、`0x5426`、
+    `0x542a transport_effect(u32,u32,u8)`、`0x542b bomb_invalid(u16,u32,u32,u8)`、
+    `0x542c bomb_new`、`0x542d`（四 u32+u8）。
+- 配表/数值缺口：`xml/item/conquerisland` 只有 `<mines>` 顶层美术/血条资源属性
+  （res*4/start/boss_* 贴图与名称等）及 7 条 `<mine>` 条目（`Id/islandResource/
+  gerResource/resourceBg/mine_name`，斗狼迷窟/疾风屿/光之隐泉/暴炎峡湾/龟谷遗迹/
+  复活节岛），没有任何坐标、半径、属性数值、守军或 BOSS 编成；规则 728 的 6 种
+  据点属性（伤害×2、速度+30%、BOSS HP+25%、暴击 25%、受伤-50%、中心复活点）
+  只有文本、无 buff id/数值/作用范围表；`xml/reward` 无 `function_type=728`
+  任何排名/场次奖励（仅 703 卡洛斯有 8 档排名奖励），`xml/email_system:177-184`
+  只有 1138-1141 四段胜/负/平/挂机文案（`@(0)@` 荣誉点数由服务端填），
+  `xml/item/item:8611` 有 20040 荣誉（荣誉商店货币），`xml/growtask:1624-1639`
+  有 4 个 `funtype=708` 征服之岛对 BOSS 伤害任务（10K/100K/300K/1M）也无服务端
+  进度来源；缺跨服匹配池/赛季/每日次数与购买价格/队列与开战时间/双方阵营与
+  复活点/据点与 BOSS 数值/飞机平衡/战场回放与荣誉结算公式/荣誉商店清单等全部
+  配表。
+- 服务端/schema 缺口：schema 仍 v86（`src/repository.cpp:75`，102 张
+  `CREATE TABLE IF NOT EXISTS`，末张 `medal_progress`）；没有 conquest 表、
+  角色列或内存结构，`src/world.cpp` 无 `0x53FD..0x542E` 任何路由/推送，
+  `include/pkq/world.hpp` 无相关常量；`tools/vertical_slice.py` 与
+  `tools/persistence_check.py` 零命中；`stub_report --no-log` 中该 owner 19 条
+  全部为 stub（总基线 1256 命令 / 408 implemented / 848 stubs）。跨服 10V10
+  需要匹配服、两个 10 人阵营、共享据点/双方 BOSS 血量与 30 分钟计时、实时
+  移动/攻击/占领/技能同步与赛后邮件，单服单账号无法构造可信对手/队友或权威
+  战场状态；写空 handler 也只能返回伪造数据。
+- 冻结理由与边界：19 条请求全部依赖跨服匹配与多人战场会话，无任何官方配表
+  给出匹配/据点/BOSS/奖励数值，也无单机单人闭环入口（`onConquestClick` 可查
+  信息，但战场状态由跨服推送 `0x5418/0x542a..0x542d` 驱动）。按 A 口径不实现
+  跨服玩法，19 条保留 generated stub 并登记 §6；无代码/schema 改动，基线维持
+  `vertical_slice` 577 / `persistence_check` 543 / `stub_report --no-log`
+  408 implemented + 848 stubs（仍 v86）。下一候选为 `PM_GalacticaManager`
+  （18 条）。
+
 ---
 
 ## 5. 缺口（下一刀）
