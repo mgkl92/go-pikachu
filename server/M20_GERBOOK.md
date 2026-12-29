@@ -427,8 +427,9 @@ row = { u8 dept, u8 +0x18, u8 type, u16 value,
 
 剩余两条推送（0x5AAC/0x5AB5）已在切片 5 落地（§2.10）：
 新精灵入包推 `0x5AAC` + 当前 tab 的 `0x5AA3`，部门闪光等级提升推 `0x5AB5`。
-触发点是 `OnMailDrawReward` 发精灵路径；其余发精灵路径（扭蛋/奖励发放）还没接
-`PushGerBookAcquired` 快照。
+触发点已接入 `OnMailDrawReward`、`OnHomeCirrusOperate`、`OnDailyDraw`（标题奖励与
+每日奖励两分支）；其余发精灵路径（例如 `OnMailDrawAll`、商店/开箱/扭蛋等
+`PushGersNew` 调用点）还没接 `PushGerBookAcquired` 快照。
 
 `cs_gerBook_rank` 的四条残余（都不阻塞面板）：
 
@@ -457,7 +458,7 @@ row = { u8 dept, u8 +0x18, u8 type, u16 value,
    `ger` 上，也没有哪个战斗或副本数值读它。要真生效得把「按系别加百分比」接进
    `battle.cpp` 的数值汇总（同 `法阵/称号` 那种来源）。
 2. ~~**升级推送 0x5AB5 没做**~~ **已做（切片 5）**：入包前后快照对比，等级变化时推送。
-   但快照只在 `OnMailDrawReward` 接入，扭蛋/其它发精灵路径尚未接。
+   但快照只在 `OnMailDrawReward` / `OnHomeCirrusOperate` / `OnDailyDraw` 接入，其它发精灵路径尚未接。
 3. **协议断言只盖了 level 0**：`vertical_slice` 的新账号只有起始精灵，所以 27h 只能验
    「未激活」分支；level>0 是靠真机的真实账号（score 22）验的（§5.6）。
 

@@ -20,7 +20,7 @@
 > 初始化成当天结束时间。
 > schema **v31**（`dragon`）+ **v32**（`dragon_island`）。
 > 协议级断言：`tools/vertical_slice.py` 28f–28o + 28g''/28j'（28p/28q 见 M24，
-> 当前全量 **317 条 ×2**）、`tools/persistence_check.py` phase 39 + 40 + 53（当前全量 **212 条**）。
+> 当前全量 **577 条 ×2**）、`tools/persistence_check.py` phase 39 + 40 + 53（当前全量 **543 条**）。
 > 客户端面板：`tools/modules/dragon.json`（`frida_module_host.py --module dragon`，
 > 11 个按钮），读回探针：`tools/frida_dragon_state.py`。
 > **切片 1 的目标之一是验证「第三个模块不用改宿主」**：宿主只加了一项能力
@@ -292,14 +292,15 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
    是误判：真正根因是旧线缆把 `targID` 发成 `100+nature`（或 106），`init` 用
    `targID-1` 索引 5 槽数组越界；改成 1..6 后原入口直接可用。仍不建议脱离入口
    `frida PM_LayerDragonMain::create`（它依赖 0x3a23 前 0x3a12 对 manager 的填充）。
-2. **没有飞机、没有飞行**：`mov`/`mov_stop`/`self`/`role_dlt` 都没做，所以战场页只有
-   岛和榜，`sc_carlos_relic_war_update` 每次都是 0 架飞机。切片 3 补了 `active`
-   0x3a1a → 0x3a1b：它只回显当前岛行（`u8 status=1, u32 targID, updatePart`），
-   不产生移动/开战状态，因为本服没有飞机实体。
+2. ~~**没有飞机、没有飞行**~~ **切片 5 已实现**：`mov` 0x3a14、`mov_stop` 0x3a16、
+   `self` 0x3a23、`role_dtl` 0x3a25 与 `talk`/`get_talk` 均可走；飞机位置/目标/
+   起始秒进入 `PM_Carlos_Player` 行，`sc_carlos_relic_war_update` 带自己的飞机行。
+   切片 3 的 `active` 0x3a1a → 0x3a1b 仍只回显当前岛行（`u8 status=1, u32 targID,
+   updatePart`），不产生移动/开战状态。
 3. **大 boss 只到帧/倒计时层**：nature 6 现在发 `targID 6`（客户端的
    `PM_LayerDragonMain::init` 按 `natureType == 6` 建大 boss 点，
    `PM_NodeSmallBossPoint::onActivateClick` 按 `targID == 6` 跳过「已经激活」检查），
-   0x3a11 后补一条 0x3a2f 把 `bigBossEndTime` +0x184 写成当天 `endTime`，攻击广播
+   0x3a11 后补一条 0x3a2f 把 `bigBossEndTime` +0x184 写成滚动 2400 秒窗口的 `endTime`，攻击广播
    也带同一个值；客户端 `ticktime` 因此会显示倒计时。**没有**单独的 `PM_NodeBigBossPoint`
    实体、单独血量/伤害表或大 boss 阶段切换：它和普通岛共用 100000 血池和同一套
    攻击公式（`level = min(7, 出战精灵等级)`）。
@@ -309,8 +310,8 @@ u16 speed(/10), u16 n ; n x {u32 skillID, u32 skillValue}
    玩家侧只取队伍第一只精灵、没有飞机加成。表里没有任何一条给得出真值。
 6. **`status` 字节没有读者**：`getStatus`（+0x1b4）在全库 88,395 个函数里没有调用者，
    发 0 只是为了不撒谎。
-7. **`posX`/`posY` 发 0**：普通岛的位置来自客户端自己的模板（`+0x348` 那些节点），
-   大 boss 点（nature 6 / targID 6）也会被摆在 (0,0)；服务端不模拟地图坐标。
+7. ~~**`posX`/`posY` 发 0**~~ **切片 5 已给坐标**：6 个岛位置由 `DragonIslandPosX/Y`
+   统一给出（×10 上线），大 boss 点也有坐标 (320,1020)；飞机位置由服务端移动状态插值。
 8. **奖励是拍的**：伤害 → 金币（10 点 1 金币）、宝箱 → 金币/钻石/徽章都按 `quality`
    乘系数；`dragonBox` 只有 `quality` 和 `Time`，没有奖励列。
 9. **0x3a2f 的第二个监听者没单独验**：`vertical_slice` 和真机都只验了攻击者自己

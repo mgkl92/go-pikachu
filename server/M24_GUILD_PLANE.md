@@ -1,6 +1,6 @@
 # M24 公会 / 飞机（TK_UnionManager + PM_KarosManager）
 
-> 状态：**切片 4 已落地（飞机战场能动了：移动 / 到达 / 矿详情 / 资源条）**。
+> 状态：**切片 1–7 与 B4 尾 1–3 已落地**（公会 7 条 + 飞机战场/升级/技能/选机/装配/聊天/排行等；最新切片见 §16）。
 > 切片 1（`ca77568`）只补了「客户端要什么」的两帧真值；切片 2 建了 schema v33 的
 > `guild` / `guild_member` 与 v34 的 `karos`，把公会做成「探测 → 报价 → 创建 → 列表 →
 > 加入 → 成员页 → 退出/解散」的闭环（7 条 `cs_family_*`），把飞机做成
@@ -13,8 +13,8 @@
 > 切片 4（§10）让战场动起来：0x39e6 移动 + 0x39e2 矿详情 + 0x39f1 停 + 0x39ec 推送，
 > 并且修掉两个会崩客户端的坑——`fly` 字节其实是飞机模板 id（发 0 崩在
 > `PM_NodeKarosAirCraft::setTemplete`），0x39e0 的 players 表必须含自己那架。
-> 协议级断言：`tools/vertical_slice.py` 28p–28z''（当前总计 **240 条 ×2**）、
-> `tools/persistence_check.py` 阶段 42/43（**174 条**）。
+> 协议级断言：`tools/vertical_slice.py` 与 `tools/persistence_check.py` 覆盖 §5/§9.5/
+> §10.6/§11.6/§12.5/§13.4/§14.3/§15.3/§16（当前全量 **577 条 ×2**、**543 条**）。
 > 真机：`artifacts/karos_war_20261113.png`（海图 + 5 座岛 + 资源 0/3000 + 倒计时），
 > 本轮的矿采集环 + 归属角标见 §10.5。
 > 客户端入口结论（切片 1，不变）：主城公会按钮从「等级:0 公会」变成「公会」；客户端
@@ -254,12 +254,10 @@ grep -E "family info|karos info|karos war|karos self" /tmp/pkq_srv.log
    `PM_LayerKarosMain`，矿点可见（5 座，坐标与守卫精灵都对），`资源 0/3000` 与
    战场倒计时都读的是服务端的 `endTime`/`winNeedRes`。真机「进入战场」按钮点不动
    （那个页面是 `goFunction(0x2c4)` 直开的），可用路径见 §9.4。
-3. **飞机深度**：`cs_carlos_mov` 0x39e6（u8 矿 id，移动 → 到矿后才谈得上采集）、
-   点矿的 `cs_carlos_mine_detail`（矿详情面板）、推送 `0x39f1 sc_carlos_update`
-   （矿状态变化）、`cs_carlos_use_plane_skill` 0x3a08、`cs_carlos_plane_uplevel` 0x39d3。
-   矿的占有仍是「打赢就归你 60 秒」，`nowGas/aGas` 恒 0，所以资源条不会动（§9.6）。
-4. **龙穴面板**：要渲染只能走 `PM_LayerDragonOpen` 开场层或补齐 CCB 成员赋值；
-   服务端 0x3a24/0x3a12 已经就绪，不需要再改帧。
+3. ~~**飞机深度**~~ **已完成（§9–§11、§13）**：`cs_carlos_mov` 0x39e6、`cs_carlos_mine_detail`
+   0x39e2、`0x39f1` 停/更新、`cs_carlos_use_plane_skill` 0x3a08、`cs_carlos_plane_uplevel`
+   0x39d3 均已落地，资源条随矿产出增长；仍剩 `0x5c94 cs_carlos_use_plane_laser` 为 generated stub。
+4. ~~**龙穴面板**~~ **已完成**：M23 A15 已通过真实入口打开（见 `M23_DRAGON.md` §7/§8）。
 
 ---
 
