@@ -19,6 +19,10 @@ add_library(pkq_core
   src/skill_engine.cpp
   src/repository.cpp
   src/world.cpp
+  src/world_shared.cpp
+  src/world_mail_misc.cpp
+  src/world_view_other.cpp
+  src/world_pet_raise.cpp
   src/generated_handlers.cpp
 )
 target_include_directories(pkq_core PUBLIC include)
