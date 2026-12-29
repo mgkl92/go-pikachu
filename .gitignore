@@ -4,6 +4,10 @@ server/.venv/
 *.o
 *.a
 
+# Local OS / test artifacts
+.DS_Store
+server/artifacts/
+
 # Runtime state
 server/data/*.db
 server/data/*.db-*

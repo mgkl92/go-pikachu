@@ -29,7 +29,7 @@ add_library(pkq_core
 target_include_directories(pkq_core PUBLIC include)
 target_compile_options(pkq_core PRIVATE -Wall -Wextra -Wpedantic)
 find_package(SQLite3 REQUIRED)
-target_link_libraries(pkq_core PRIVATE SQLite::SQLite3)
+target_link_libraries(pkq_core PRIVATE SQLite3::SQLite3)
 
 add_executable(pkq-server src/main.cpp)
 target_link_libraries(pkq-server PRIVATE pkq_core)
