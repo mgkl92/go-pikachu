@@ -231,6 +231,16 @@ What the check owns:
      user_version=84, restart and verify the binary recreates all four tables
      while preserving the A4 role's role/item/ger/item_equip/item_level/
      formation/dungeon_clear/dungeon_attempt rows and protocol snapshot.
+  50. 整理期 persistence 覆盖补齐 (phase 141): the remaining write-state
+     handlers that had no persistence phase -- cs_home_up_stage (0x5145)
+     consumes 990000 of item 20045 and raises homeland.stage; cs_homestead_uproot_seed
+     (0x4ef3) drops the homeland_machine row; cs_plane_down_equip (0x5b07)
+     removes the plane_equip row and pushes empty sc_plane_equip_info;
+     cs_petRaise_upgrade (0x572b), adventure_award (0x5739) and end_reward
+     (0x573d) persist role_pet_raise*/role_pet_raise_pet* mutations; cs_carlos_relic_self
+     (0x3a23) auto-signs and cs_carlos_relic_buy (0x3a1f) charges 20000
+     gold, lowers battles_used and stops at bought=3 -- each step is
+     checked across SIGKILL with SQLite rows and a fresh login snapshot.
 
 Usage: python3 tools/persistence_check.py [--port 12387] [--db /tmp/pkq-persist.db]
 """
@@ -345,6 +355,7 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             CMD_DRAGON_INFO, CMD_DRAGON_WAR_INFO,
                             CMD_DRAGON_SIGN, CMD_DRAGON_ATTACK, CMD_DRAGON_OPEN_BOX,
                             CMD_DRAGON_BUY, CMD_DRAGON_UNREQUEST,
+                            CMD_DRAGON_SELF,
                             DRAGON_SIGN_OK, DRAGON_ATTACK_WIN, DRAGON_ATTACK_LOSE,
                             DRAGON_BOX_OK, DRAGON_BOX_BAD, BADGE_ITEM_ID,
                             DRAGON_GOLD_PER_DAMAGE, DRAGON_BOX_GOLD_PER_QUALITY,
@@ -596,9 +607,13 @@ from vertical_slice import (Client, CMD_BATTLE_CHALLENGE, CMD_BATTLE_DUNGEON_RAI
                             pet_raise_info, pet_raise_get_pet,
                             pet_raise_free, pet_raise_feed,
                             pet_raise_replace, pet_raise_adventure,
-                            pet_raise_unlock_scene)
+                            pet_raise_unlock_scene, pet_raise_upgrade_info,
+                            pet_raise_upgrade, pet_raise_adventure_award,
+                            pet_raise_end_reward)
 
 REWARD = 5000
+SC_DRAGON_BUY = 0x3A20
+SC_DRAGON_SELF = 0x3A24
 # xml/chapter/chapter_1006: every dungeon of the chapter that xml/dojangchapter's
 # root `unlockchapterid` names. Phase 10 inserts these as three-star clears.
 CHAPTER_6_DUNGEONS = (30051, 30052, 30053, 30054, 30055, 30056, 30057, 30058)
@@ -695,11 +710,13 @@ CMD_GER_INTELLIGENCE_PREVIEW = 0x2902
 # 家园 (schema v29): cs_home_info 0x5141 -> 0x5142, cs_home_build 0x5143 -> 0x5144.
 CMD_HOME_INFO = 0x5141
 CMD_HOME_BUILD = 0x5143
+CMD_HOME_UP_STAGE = 0x5145
 # 家园种植 (schema v30): 0x4eed info, 0x4ef7 seed, 0x4ef5 harvest, 0x4ef3 uproot.
 CMD_HOMESTEAD_INFO = 0x4EED
 CMD_HOMESTEAD_SEEDING = 0x4EF7
 CMD_HOMESTEAD_HARVEST = 0x4EF5
 CMD_HOMESTEAD_UNLOCK_MACHINE = 0x4EF1
+CMD_HOMESTEAD_UPROOT = 0x4EF3
 CMD_HOMESTEAD_FRIEND_INFO = 0x4EEF
 CMD_HOMESTEAD_CHANGE_GER = 0x4EFA
 CMD_HOMESTEAD_MATING = 0x4EFC
@@ -22592,6 +22609,519 @@ def main() -> int:
             f"rows={mig_pre_rows} -> {mig_post_rows} "
             f"rest={mig_pre_rest}->{mig_post_rest} "
             f"star={mig_pre_star}->{mig_post_star}")
+
+
+        print("\nPhase 141: 整理期 persistence 覆盖补齐 (0x5145/0x4EF3/0x5B07/0x572B/0x5739/0x573D/0x3A23/0x3A1F)")
+        # 141a. Home stage gate + plot uproot. Both write paths persist rows that
+        # earlier phases only read or exercised indirectly.
+        ae141_home_acct = "ae141home_" + str(args.port)
+        ae141_home = login(args.port, ae141_home_acct)
+        drain_pushes(ae141_home)
+        ae141_home_role = role_snapshot(ae141_home)["uid"]
+        ae141_home.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        ae141_now = int(time.time())
+        con.execute("INSERT INTO homeland(role_id,stage,win_rate,unlocked) "
+                    "VALUES(?1,1,0,1) ON CONFLICT(role_id) DO UPDATE SET "
+                    "stage=1,win_rate=0,unlocked=1", (ae141_home_role,))
+        for ae141_bt in (1, 2, 3):
+            con.execute("INSERT INTO homeland_build(role_id,build_type,level) "
+                        "VALUES(?1,?2,10) ON CONFLICT(role_id,build_type) "
+                        "DO UPDATE SET level=10", (ae141_home_role, ae141_bt))
+        con.execute("INSERT INTO item(role_id,item_id,count) VALUES(?1,20045,990000) "
+                    "ON CONFLICT(role_id,item_id) DO UPDATE SET count=990000",
+                    (ae141_home_role,))
+        con.execute("INSERT INTO homeland_machine(role_id,number,seed_item,start_sec,"
+                    "end_sec,harvest,add_energy,add_energy_stop,product_times) "
+                    "VALUES(?1,1,30005,?2,?3,100,0,0,1) ON CONFLICT(role_id,number) "
+                    "DO UPDATE SET seed_item=30005,start_sec=?2,end_sec=?3,harvest=100,"
+                    "add_energy=0,add_energy_stop=0,product_times=1",
+                    (ae141_home_role, ae141_now, ae141_now + 3600))
+        con.commit()
+        con.close()
+        server.start()
+        ae141_home = login(args.port, ae141_home_acct)
+        drain_pushes(ae141_home)
+        ae141_home_bag0 = dict(bag_items(ae141_home))
+        ae141_up_reply = ae141_home.call(CMD_HOME_UP_STAGE)
+        ae141_up_status = Reader(ae141_up_reply.payload).u8()
+        ae141_home_bag1 = dict(bag_items(ae141_home))
+        ae141_info_r = Reader(ae141_home.call(CMD_HOME_INFO).payload)
+        ae141_stage1 = ae141_info_r.u8()
+        for _ in range(ae141_info_r.u16()):
+            ae141_info_r.u32(); ae141_info_r.u32(); ae141_info_r.u32()
+        ae141_info_r.u32()
+        ae141_stage_done = ae141_info_r.pos == len(ae141_info_r.data)
+        ae141_up_info_push = [p for p in ae141_home.pushes if p.cmd == 0x5142]
+        ae141_up_point_push = [p for p in ae141_home.pushes if p.cmd == SC_ROLE_UPDATE_HOMELAND]
+        failures += not step(
+            "cs_home_up_stage consumes 990000 item 20045 at stage 1, pushes "
+            "sc_home_info and advances homeland.stage to 2",
+            ae141_up_reply.cmd == 0x5146 and ae141_up_status == 1
+            and ae141_home_bag0.get(20045, 0) >= 990000
+            and ae141_home_bag1.get(20045, 0)
+            == ae141_home_bag0.get(20045, 0) - 990000
+            and ae141_stage_done and ae141_stage1 == 2
+            and len(ae141_up_info_push) == 1,
+            f"status={ae141_up_status} bag={ae141_home_bag0.get(20045)}->"
+            f"{ae141_home_bag1.get(20045)} stage={ae141_stage1} "
+            f"push_info={len(ae141_up_info_push)} point={len(ae141_up_point_push)}")
+        ae141_home.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        ae141_home_db = con.execute(
+            "SELECT stage FROM homeland WHERE role_id=?",
+            (ae141_home_role,)).fetchone()
+        ae141_home_item_db = con.execute(
+            "SELECT COUNT(*) FROM item WHERE role_id=? AND item_id=20045 "
+            "AND count>0", (ae141_home_role,)).fetchone()[0]
+        ae141_machine_db0 = con.execute(
+            "SELECT seed_item,end_sec,harvest FROM homeland_machine "
+            "WHERE role_id=? AND number=1", (ae141_home_role,)).fetchone()
+        con.close()
+        server.start()
+        ae141_home = login(args.port, ae141_home_acct)
+        drain_pushes(ae141_home)
+        ae141_stage2_r = Reader(ae141_home.call(CMD_HOME_INFO).payload)
+        ae141_stage2 = ae141_stage2_r.u8()
+        for _ in range(ae141_stage2_r.u16()):
+            ae141_stage2_r.u32(); ae141_stage2_r.u32(); ae141_stage2_r.u32()
+        ae141_stage2_r.u32()
+        ae141_stage2_done = ae141_stage2_r.pos == len(ae141_stage2_r.data)
+        ae141_home_bag2 = dict(bag_items(ae141_home))
+        ae141_uproot_reply = ae141_home.call(CMD_HOMESTEAD_UPROOT,
+                                              struct.pack(">B", 1))
+        ae141_uproot_r = Reader(ae141_uproot_reply.payload)
+        ae141_uproot_row = {
+            "number": ae141_uproot_r.u8(), "seed": ae141_uproot_r.u16(),
+            "end": ae141_uproot_r.u32(), "harvest": ae141_uproot_r.u32(),
+            "addEnergy": ae141_uproot_r.u32(),
+            "addEnergyStop": ae141_uproot_r.u32(),
+            "productTimes": ae141_uproot_r.u8(),
+            "start": ae141_uproot_r.u32()}
+        ae141_uproot_done = ae141_uproot_r.pos == len(ae141_uproot_r.data)
+        ae141_home_info, ae141_home_machines, ae141_home_info_done = home_state(ae141_home)
+        ae141_plot1 = next((m for m in ae141_home_machines
+                            if m["number"] == 1), None)
+        con = sqlite3.connect(args.db)
+        ae141_machine_db1 = con.execute(
+            "SELECT COUNT(*) FROM homeland_machine WHERE role_id=?",
+            (ae141_home_role,)).fetchone()[0]
+        con.close()
+        ae141_home.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        ae141_machine_db2 = con.execute(
+            "SELECT COUNT(*) FROM homeland_machine WHERE role_id=?",
+            (ae141_home_role,)).fetchone()[0]
+        ae141_home_row2 = con.execute(
+            "SELECT stage FROM homeland WHERE role_id=?",
+            (ae141_home_role,)).fetchone()
+        con.close()
+        failures += not step(
+            "SIGKILL keeps stage 2 and the consumed 20045 stack; cs_homestead_"
+            "uproot_seed drops the planted row from memory and homeland_machine",
+            ae141_home_db == (2,) and ae141_home_item_db == 0
+            and ae141_machine_db0 is not None
+            and ae141_machine_db0[0] == 30005
+            and ae141_stage2_done and ae141_stage2 == 2
+            and ae141_home_bag2.get(20045, 0) == 0
+            and ae141_uproot_reply.cmd == 0x4EF4
+            and ae141_uproot_done and ae141_uproot_row["number"] == 1
+            and ae141_uproot_row["seed"] == 0
+            and ae141_uproot_row["end"] == 0
+            and ae141_uproot_row["harvest"] == 0
+            and ae141_uproot_row["productTimes"] == 0
+            and ae141_home_info_done and ae141_plot1 is not None
+            and ae141_plot1["seed"] == 0 and ae141_plot1["end"] == 0
+            and ae141_machine_db1 == 0 and ae141_machine_db2 == 0
+            and ae141_home_row2 == (2,),
+            f"home_db={ae141_home_db} item={ae141_home_item_db} "
+            f"machine0={ae141_machine_db0} stage2={ae141_stage2}/"
+            f"{ae141_stage2_done} bag={ae141_home_bag2.get(20045)} "
+            f"uproot={ae141_uproot_row}/{ae141_uproot_done} plot={ae141_plot1} "
+            f"machine1={ae141_machine_db1} machine2={ae141_machine_db2} "
+            f"home2={ae141_home_row2}")
+        server.start()
+
+        # 141b. Plane down_equip deletes plane_equip and pushes the refreshed
+        # info frame; the empty slot must survive a restart.
+        ae141_plane_acct = "ae141plane_" + str(args.port)
+        ae141_plane = login(args.port, ae141_plane_acct)
+        drain_pushes(ae141_plane)
+        ae141_plane_role = role_snapshot(ae141_plane)["uid"]
+        ae141_plane_draw = mail_draw(
+            ae141_plane, mail_grant(ae141_plane, MAIL_BOX, MAIL_TID,
+                                    "ae141 plane item", PLANE_ITEM_A, 1))
+        drain_pushes(ae141_plane)
+        ae141_plane_eq = Reader(ae141_plane.call(
+            CMD_PLANE_EQUIP,
+            struct.pack(">HHQH", 6, 2, PLANE_ITEM_A, 0)).payload).u8()
+        ae141_plane.pushes.clear()
+        ae141_down_reply = ae141_plane.call(CMD_PLANE_DOWN_EQUIP,
+                                            struct.pack(">HH", 6, 2))
+        ae141_down_r = Reader(ae141_down_reply.payload)
+        ae141_down_status = ae141_down_r.u8()
+        ae141_down_plane = ae141_down_r.u16()
+        ae141_down_slot = ae141_down_r.u16()
+        ae141_down_uid = ae141_down_r.u64()
+        ae141_down_done = ae141_down_r.pos == len(ae141_down_r.data)
+        ae141_down_pushes = [read_plane_equip_info(Reader(p.payload))
+                             for p in ae141_plane.pushes
+                             if p.cmd == SC_PLANE_EQUIP_INFO]
+        ae141_plane_info = read_plane_equip_info(
+            Reader(ae141_plane.call(CMD_PLANE_EQUIP_INFO).payload))
+        ae141_plane_slot2 = next(
+            (row for row in ae141_plane_info.get(6, []) if row[0] == 2), None)
+        con = sqlite3.connect(args.db)
+        ae141_plane_rows0 = con.execute(
+            "SELECT COUNT(*) FROM plane_equip WHERE role_id=?",
+            (ae141_plane_role,)).fetchone()[0]
+        con.close()
+        ae141_plane.close()
+        server.kill()
+        server.start()
+        ae141_plane = login(args.port, ae141_plane_acct)
+        drain_pushes(ae141_plane)
+        ae141_plane_info2 = read_plane_equip_info(
+            Reader(ae141_plane.call(CMD_PLANE_EQUIP_INFO).payload))
+        ae141_plane_slot2_after = next(
+            (row for row in ae141_plane_info2.get(6, []) if row[0] == 2), None)
+        con = sqlite3.connect(args.db)
+        ae141_plane_rows1 = con.execute(
+            "SELECT COUNT(*) FROM plane_equip WHERE role_id=?",
+            (ae141_plane_role,)).fetchone()[0]
+        con.close()
+        failures += not step(
+            "cs_plane_down_equip removes plane_equip, pushes empty sc_plane_equip_"
+            "info and survives SIGKILL",
+            ae141_plane_draw == 1 and ae141_plane_eq == PLANE_EQUIP_OK
+            and ae141_down_reply.cmd == 0x5B08
+            and ae141_down_status == PLANE_EQUIP_OK
+            and (ae141_down_plane, ae141_down_slot, ae141_down_uid)
+            == (6, 2, PLANE_ITEM_A) and ae141_down_done
+            and len(ae141_down_pushes) == 1
+            and next((row for row in ae141_down_pushes[0].get(6, [])
+                      if row[0] == 2), None) == (2, 1, 0)
+            and ae141_plane_slot2 == (2, 1, 0)
+            and ae141_plane_rows0 == 0
+            and ae141_plane_slot2_after == (2, 1, 0)
+            and ae141_plane_rows1 == 0,
+            f"eq={ae141_plane_eq} down=({ae141_down_status},"
+            f"{ae141_down_plane},{ae141_down_slot},{ae141_down_uid}) "
+            f"done={ae141_down_done} pushes={ae141_down_pushes} "
+            f"slot={ae141_plane_slot2} rows={ae141_plane_rows0}/"
+            f"{ae141_plane_rows1} after={ae141_plane_slot2_after}")
+
+        # 141c. 精灵养成 upgrade / adventure_award / end_reward write paths.
+        ae141_pet_acct = "ae141pet_" + str(args.port)
+        ae141_pet = login(args.port, ae141_pet_acct)
+        drain_pushes(ae141_pet)
+        ae141_pet_role = role_snapshot(ae141_pet)["uid"]
+        ae141_get0 = pet_raise_get_pet(ae141_pet, 1, 0)
+        ae141_pet_uid = ae141_get0["uid"]
+        ae141_pet.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("UPDATE role SET level=101 WHERE id=?", (ae141_pet_role,))
+        con.execute(
+            "UPDATE role_pet_raise_pet SET ger_id=20061,level=10,growth=0,"
+            "satiety=90,feed_count=0,quality=1,attr1=0,attr2=0,attr3=0,"
+            "attr4=0,attr5=0,scene_id=1,scene_slot=0 WHERE role_id=? AND pet_uid=?",
+            (ae141_pet_role, ae141_pet_uid))
+        con.execute(
+            "INSERT INTO role_pet_raise(role_id,end_time,adv_total,evolved_count,"
+            "current_scene,current_pet) VALUES(?1,0,0,0,1,?2) "
+            "ON CONFLICT(role_id) DO UPDATE SET end_time=0,adv_total=0,"
+            "evolved_count=0,current_scene=1,current_pet=?2",
+            (ae141_pet_role, ae141_pet_uid))
+        con.execute(
+            "INSERT INTO role_pet_raise_scene(role_id,scene_id,unlocked,status,"
+            "adv_status,adv_map,adv_pet,adv_end,adv_cost,adv_free) "
+            "VALUES(?1,1,1,1,1,0,0,0,0,1) ON CONFLICT(role_id,scene_id) DO UPDATE SET "
+            "unlocked=1,status=1,adv_status=1,adv_map=0,adv_pet=0,adv_end=0,"
+            "adv_cost=0,adv_free=1", (ae141_pet_role,))
+        con.commit()
+        con.close()
+        server.start()
+        ae141_pet = login(args.port, ae141_pet_acct)
+        drain_pushes(ae141_pet)
+        ae141_up_info0 = pet_raise_upgrade_info(ae141_pet, 1, ae141_pet_uid)
+        ae141_up_res = pet_raise_upgrade(ae141_pet, 1, ae141_pet_uid)
+        ae141_up_again = pet_raise_upgrade(ae141_pet, 1, ae141_pet_uid)
+        drain_pushes(ae141_pet)
+        ae141_pet.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        ae141_pet_db0 = con.execute(
+            "SELECT ger_id,quality,attr1,attr2,attr3,attr4,attr5 FROM "
+            "role_pet_raise_pet WHERE role_id=? AND pet_uid=?",
+            (ae141_pet_role, ae141_pet_uid)).fetchone()
+        ae141_meta_db0 = con.execute(
+            "SELECT evolved_count,current_scene,current_pet FROM role_pet_raise "
+            "WHERE role_id=?", (ae141_pet_role,)).fetchone()
+        con.close()
+        server.start()
+        ae141_pet = login(args.port, ae141_pet_acct)
+        drain_pushes(ae141_pet)
+        ae141_pet_info1 = pet_raise_info(ae141_pet)
+        ae141_pet_row1 = ae141_pet_info1["scenes"][0]["pets"][0]
+        failures += not step(
+            "cs_petRaise_upgrade_info/upgrade evolve 20061->20062 once, add "
+            "quality+1/+5*attrs and survive SIGKILL",
+            ae141_up_info0["consumed"] and ae141_up_info0["lists"][0] == []
+            and ae141_up_info0["lists"][1] == [1, 2, 3]
+            and ae141_up_info0["lists"][2] == [1, 2, 3]
+            and ae141_up_res["status"] == 0
+            and ae141_up_res["pet_uid"] == ae141_pet_uid
+            and ae141_up_res["ger_id"] == 20062
+            and ae141_up_res["bonus"] == {1: 10, 2: 10, 3: 10, 4: 10, 5: 10}
+            and ae141_up_res["attrs"] == {1: 10, 2: 10, 3: 10, 4: 10, 5: 10}
+            and ae141_up_res["feed_count"] == 0 and ae141_up_res["consumed"]
+            and ae141_up_again["status"] == 2 and ae141_up_again["consumed"]
+            and ae141_pet_db0 == (20062, 2, 10, 10, 10, 10, 10)
+            and ae141_meta_db0 == (1, 1, ae141_pet_uid)
+            and ae141_pet_info1["evolved"] == 1
+            and ae141_pet_info1["current_ger"] == 20062
+            and ae141_pet_info1["current_quality"] == 2
+            and ae141_pet_row1["ger_id"] == 20062
+            and ae141_pet_row1["quality"] == 2
+            and ae141_pet_row1["attrs"] == {1: 10, 2: 10, 3: 10, 4: 10, 5: 10},
+            f"info0={ae141_up_info0} up={ae141_up_res} again={ae141_up_again} "
+            f"db={ae141_pet_db0} meta={ae141_meta_db0} info1={ae141_pet_info1}")
+        ae141_pet.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute(
+            "UPDATE role_pet_raise_pet SET growth=5000,satiety=90,scene_id=1,"
+            "scene_slot=0 WHERE role_id=? AND pet_uid=?",
+            (ae141_pet_role, ae141_pet_uid))
+        con.execute(
+            "UPDATE role_pet_raise SET adv_total=0,current_scene=1,current_pet=? "
+            "WHERE role_id=?", (ae141_pet_uid, ae141_pet_role))
+        con.execute(
+            "UPDATE role_pet_raise_scene SET unlocked=1,status=1,adv_status=2,"
+            "adv_map=1,adv_pet=?,adv_end=?,adv_cost=1,adv_free=1 "
+            "WHERE role_id=? AND scene_id=1",
+            (ae141_pet_uid, int(time.time()) - 10, ae141_pet_role))
+        con.commit()
+        con.close()
+        server.start()
+        ae141_pet = login(args.port, ae141_pet_acct)
+        drain_pushes(ae141_pet)
+        ae141_adv_award = pet_raise_adventure_award(ae141_pet, 1)
+        ae141_adv_again = pet_raise_adventure_award(ae141_pet, 1)
+        ae141_adv_info = pet_raise_info(ae141_pet)
+        ae141_adv_scene = ae141_adv_info["scenes"][0]
+        ae141_adv_pet = ae141_adv_scene["pets"][0]
+        ae141_pet.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        ae141_adv_db = con.execute(
+            "SELECT growth FROM role_pet_raise_pet WHERE role_id=? AND pet_uid=?",
+            (ae141_pet_role, ae141_pet_uid)).fetchone()
+        ae141_adv_meta = con.execute(
+            "SELECT adv_total FROM role_pet_raise WHERE role_id=?",
+            (ae141_pet_role,)).fetchone()
+        con.close()
+        server.start()
+        ae141_pet = login(args.port, ae141_pet_acct)
+        drain_pushes(ae141_pet)
+        ae141_adv_info2 = pet_raise_info(ae141_pet)
+        ae141_adv_scene2 = ae141_adv_info2["scenes"][0]
+        failures += not step(
+            "cs_petRaise_adventure_award pays map gold, adds growth/adv_total, "
+            "clears the active adventure and survives SIGKILL",
+            ae141_adv_award["status"] == 0
+            and ae141_adv_award["scene_id"] == 1
+            and ae141_adv_award["consumed"]
+            and ae141_adv_award["reward"] is not None
+            and ae141_adv_award["reward"]["coin"] == 1000
+            and ae141_adv_again["status"] == 1 and ae141_adv_again["consumed"]
+            and ae141_adv_scene["adv_status"] == 1
+            and ae141_adv_scene["adv_map"] == 0
+            and ae141_adv_scene["adv_pet"] == 0
+            and ae141_adv_scene["adv_end"] == 0
+            and ae141_adv_scene["adv_cost"] == 0
+            and ae141_adv_pet["growth"] == 6000
+            and ae141_adv_db == (6000,) and ae141_adv_meta == (3600,)
+            and ae141_adv_scene2["adv_status"] == 1
+            and ae141_adv_scene2["adv_map"] == 0
+            and ae141_adv_scene2["adv_pet"] == 0
+            and ae141_adv_scene2["pets"][0]["growth"] == 6000,
+            f"award={ae141_adv_award} again={ae141_adv_again} "
+            f"scene={ae141_adv_scene} pet={ae141_adv_pet} db={ae141_adv_db} "
+            f"meta={ae141_adv_meta} scene2={ae141_adv_scene2}")
+        ae141_pet.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        con.execute("DELETE FROM role_pet_raise_pet WHERE role_id=?",
+                    (ae141_pet_role,))
+        con.execute(
+            "INSERT INTO role_pet_raise_pet(role_id,pet_uid,ger_id,level,growth,"
+            "satiety,satiety_end,feed_count,quality,obtained_at,attr1,attr2,"
+            "attr3,attr4,attr5,scene_id,scene_slot) "
+            "VALUES(?1,?2,20062,5,50000,50,0,0,2,1,10,10,10,10,10,1,0)",
+            (ae141_pet_role, ae141_pet_uid))
+        for ae141_idx, ae141_slot in enumerate((1, 2, 3)):
+            con.execute(
+                "INSERT INTO role_pet_raise_pet(role_id,pet_uid,ger_id,level,"
+                "growth,satiety,satiety_end,feed_count,quality,obtained_at,"
+                "attr1,attr2,attr3,attr4,attr5,scene_id,scene_slot) "
+                "VALUES(?1,?2,30073,5,50000,50,0,0,1,1,0,0,0,0,0,1,?3)",
+                (ae141_pet_role, 14101 + ae141_idx, ae141_slot))
+        con.execute(
+            "UPDATE role_pet_raise SET current_scene=1,current_pet=? "
+            "WHERE role_id=?", (ae141_pet_uid, ae141_pet_role))
+        con.execute(
+            "UPDATE role_pet_raise_scene SET unlocked=1,status=3,adv_status=1,"
+            "adv_map=0,adv_pet=0,adv_end=0,adv_cost=0,adv_free=1 "
+            "WHERE role_id=? AND scene_id=1", (ae141_pet_role,))
+        con.commit()
+        con.close()
+        server.start()
+        ae141_pet = login(args.port, ae141_pet_acct)
+        drain_pushes(ae141_pet)
+        ae141_end = pet_raise_end_reward(ae141_pet, 1)
+        ae141_end_again = pet_raise_end_reward(ae141_pet, 1)
+        ae141_end_info = pet_raise_info(ae141_pet)
+        ae141_end_bag = dict(bag_items(ae141_pet))
+        ae141_pet.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        ae141_end_pets = con.execute(
+            "SELECT COUNT(*) FROM role_pet_raise_pet WHERE role_id=?",
+            (ae141_pet_role,)).fetchone()[0]
+        ae141_end_meta = con.execute(
+            "SELECT current_scene,current_pet FROM role_pet_raise WHERE role_id=?",
+            (ae141_pet_role,)).fetchone()
+        ae141_end_scene_db = con.execute(
+            "SELECT status,adv_status,adv_map,adv_pet,adv_end FROM "
+            "role_pet_raise_scene WHERE role_id=? AND scene_id=1",
+            (ae141_pet_role,)).fetchone()
+        con.close()
+        server.start()
+        ae141_pet = login(args.port, ae141_pet_acct)
+        drain_pushes(ae141_pet)
+        ae141_end_info2 = pet_raise_info(ae141_pet)
+        ae141_end_bag2 = dict(bag_items(ae141_pet))
+        failures += not step(
+            "cs_petRaise_end_reward pays the score tier, clears scene pets/"
+            "current_pet and keeps the cleared state after SIGKILL",
+            ae141_end["status"] == 0 and ae141_end["scene_id"] == 1
+            and ae141_end["consumed"] and ae141_end["reward"] is not None
+            and ae141_end["reward"]["coin"] == 0
+            and [(row[0], row[3]) for row in ae141_end["reward"]["items"]]
+            == [(32035, 80), (90, 140), (24, 20)]
+            and ae141_end_again["status"] == 1
+            and ae141_end_info["state"] == 1
+            and ae141_end_info["scene_count"] == 0
+            and ae141_end_info["current_pet"] == 0
+            and ae141_end_bag.get(32035, 0) == 80
+            and ae141_end_bag.get(90, 0) == 140
+            and ae141_end_bag.get(24, 0) == 20
+            and ae141_end_pets == 0 and ae141_end_meta == (0, 0)
+            and ae141_end_scene_db == (1, 1, 0, 0, 0)
+            and ae141_end_info2["state"] == 1
+            and ae141_end_info2["scene_count"] == 0
+            and ae141_end_info2["current_pet"] == 0
+            and ae141_end_bag2.get(32035, 0) == 80
+            and ae141_end_bag2.get(90, 0) == 140
+            and ae141_end_bag2.get(24, 0) == 20,
+            f"end={ae141_end} again={ae141_end_again} info={ae141_end_info} "
+            f"bag={ae141_end_bag} pets={ae141_end_pets} "
+            f"meta={ae141_end_meta} scene_db={ae141_end_scene_db} "
+            f"info2={ae141_end_info2} bag2={ae141_end_bag2}")
+
+        # 141d. Dragon self auto-sign and buy ladder persistence.
+        ae141_dragon_acct = "ae141dragon_" + str(args.port)
+        ae141_dragon = login(args.port, ae141_dragon_acct)
+        drain_pushes(ae141_dragon)
+        ae141_dragon_role = role_snapshot(ae141_dragon)["uid"]
+        ae141_dragon.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        ae141_dragon_day = int(time.strftime("%Y%m%d", time.localtime()))
+        con.execute("UPDATE role SET gold=50000 WHERE id=?",
+                    (ae141_dragon_role,))
+        con.execute(
+            "INSERT INTO dragon(role_id,day,plane_level,battles_used,bought,"
+            "box_opened,sign,attack,damage,punish_until) "
+            "VALUES(?1,?2,1,1,1,0,0,0,0,0) ON CONFLICT(role_id) DO UPDATE SET "
+            "day=?2,plane_level=1,battles_used=1,bought=1,box_opened=0,sign=0,"
+            "attack=0,damage=0,punish_until=0",
+            (ae141_dragon_role, ae141_dragon_day))
+        con.commit()
+        con.close()
+        server.start()
+        ae141_dragon = login(args.port, ae141_dragon_acct)
+        drain_pushes(ae141_dragon)
+        ae141_self_reply = ae141_dragon.call(CMD_DRAGON_SELF)
+        ae141_self_r = Reader(ae141_self_reply.payload)
+        ae141_self_row = read_carlos_player_row(ae141_self_r)
+        ae141_self_done = ae141_self_r.pos == len(ae141_self_r.data)
+        drain_pushes(ae141_dragon)
+        ae141_buy_reply = ae141_dragon.call(CMD_DRAGON_BUY)
+        ae141_buy_r = Reader(ae141_buy_reply.payload)
+        ae141_buy = {"status": ae141_buy_r.u8(), "battles": ae141_buy_r.u16(),
+                     "left": ae141_buy_r.u16(), "price": ae141_buy_r.u32()}
+        ae141_buy_done = ae141_buy_r.pos == len(ae141_buy_r.data)
+        ae141_dragon_snap1 = role_snapshot(ae141_dragon)
+        con = sqlite3.connect(args.db)
+        ae141_dragon_db0 = con.execute(
+            "SELECT day,plane_level,battles_used,bought,sign FROM dragon "
+            "WHERE role_id=?", (ae141_dragon_role,)).fetchone()
+        con.close()
+        ae141_dragon.close()
+        server.kill()
+        server.start()
+        ae141_dragon = login(args.port, ae141_dragon_acct)
+        drain_pushes(ae141_dragon)
+        ae141_dragon_snap2 = role_snapshot(ae141_dragon)
+        drain_pushes(ae141_dragon)
+        ae141_buy2_reply = ae141_dragon.call(CMD_DRAGON_BUY)
+        ae141_buy2_r = Reader(ae141_buy2_reply.payload)
+        ae141_buy2 = {"status": ae141_buy2_r.u8(), "battles": ae141_buy2_r.u16(),
+                      "left": ae141_buy2_r.u16(), "price": ae141_buy2_r.u32()}
+        ae141_buy3_reply = ae141_dragon.call(CMD_DRAGON_BUY)
+        ae141_buy3_r = Reader(ae141_buy3_reply.payload)
+        ae141_buy3 = {"status": ae141_buy3_r.u8(), "battles": ae141_buy3_r.u16(),
+                      "left": ae141_buy3_r.u16(), "price": ae141_buy3_r.u32()}
+        ae141_dragon_snap3 = role_snapshot(ae141_dragon)
+        ae141_dragon.close()
+        server.kill()
+        con = sqlite3.connect(args.db)
+        ae141_dragon_db1 = con.execute(
+            "SELECT day,plane_level,battles_used,bought,sign FROM dragon "
+            "WHERE role_id=?", (ae141_dragon_role,)).fetchone()
+        ae141_dragon_gold_db = con.execute(
+            "SELECT gold FROM role WHERE id=?", (ae141_dragon_role,)).fetchone()
+        con.close()
+        failures += not step(
+            "cs_carlos_relic_self auto-signs, cs_carlos_relic_buy charges 20000 "
+            "gold per refill up to bought=3, and both survive SIGKILL",
+            ae141_self_reply.cmd == SC_DRAGON_SELF and ae141_self_done
+            and ae141_self_row["roleID"] == ae141_dragon_role
+            and ae141_buy_reply.cmd == SC_DRAGON_BUY and ae141_buy_done
+            and ae141_buy == {"status": 0, "battles": 3, "left": 1,
+                              "price": 20000}
+            and ae141_dragon_snap1["coin"] == 30000
+            and ae141_dragon_db0 == (ae141_dragon_day, 1, 0, 2, 1)
+            and ae141_dragon_snap2["coin"] == 30000
+            and ae141_buy2 == {"status": 0, "battles": 3, "left": 0,
+                               "price": 20000}
+            and ae141_buy3 == {"status": 1, "battles": 3, "left": 0,
+                               "price": 20000}
+            and ae141_dragon_snap3["coin"] == 10000
+            and ae141_dragon_db1 == (ae141_dragon_day, 1, 0, 3, 1)
+            and ae141_dragon_gold_db == (10000,),
+            f"self={ae141_self_row}/{ae141_self_done} buy={ae141_buy}/"
+            f"{ae141_buy_done} snap1={ae141_dragon_snap1['coin']} "
+            f"db0={ae141_dragon_db0} snap2={ae141_dragon_snap2['coin']} "
+            f"buy2={ae141_buy2} buy3={ae141_buy3} "
+            f"snap3={ae141_dragon_snap3['coin']} db1={ae141_dragon_db1} "
+            f"gold_db={ae141_dragon_gold_db}")
 
     finally:
         server.stop()

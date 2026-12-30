@@ -2,7 +2,7 @@
 
 > 目标：在进入服务器/客户端代码整理前，把“主流程可进入的养成 + 核心战斗 + 经济闭环”
 > 全部做成真实协议、真实状态与持久化断言；其它活动/跨服/排行长尾只登记，不阻塞冻结。
-> 基线（当前）：schema **v86**，`vertical_slice` **584 PASS**（含整理期 8 条已审计命令回归补齐），`persistence_check` **543 PASS**,
+> 基线（当前）：schema **v86**，`vertical_slice` **584 PASS**（含整理期 8 条已审计命令回归补齐），`persistence_check` **550 PASS**（含整理期 phase 141 覆盖补齐 7 条）,
 > `stub_report --no-log` **401 implemented / 855 stubs**。
 >
 > 说明：`callers` 来自 `reverse/code/readable/<owner>/<name>.c` 的静态调用数量，
@@ -513,7 +513,7 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `cs_battle_star_reward` 星箱 → 商店购买（扣 500 金币）→ 训练师/精灵装备 →
   强化（扣 13 金币）→ 再战；SIGKILL 后断言 currencies、精灵等级/经验、编队、
   `item_equip`、`item_level`、`dungeon` 剩余次数 28、星箱 bitmask、`user_version=86`
-  与数据库行数全部保留（`persistence_check` 543 PASS）。
+  与数据库行数全部保留（phase 139 时为 `persistence_check` 543 PASS，整理期补至 550 PASS）。
 - **arm64 原客户端回归已跑通新号闭环**：在 schema v86 fresh DB + 临时服务
   （12462）上，用原客户端 `build/libgame_fix28.so` 与 `m5_launch.sh` 进入主城
   （`M5 PASS (error get=0)`），跳过引导后完成免费扭蛋 5 连（`0x2ef1` id=1，
@@ -546,7 +546,8 @@ materialCount×u64 materialUID}`、成功回 `{u8 1,u64 gerUID}` 失败仅 `{u8 
   `user_version=84`；重启后断言 v84→v86 连续迁移到 86、四张表重建、
   `medal_progress` 归零（迁移前累计 1242），且 A4 角色的 `role`/`item`/`ger`/
   `item_equip`/`item_level`/`role_formation`/`dungeon_clear`/`dungeon_attempt`
-  行与协议快照完全保留。`persistence_check` 因此升至 543 PASS。
+  行与协议快照完全保留。`persistence_check` 因此升至 543 PASS，后续整理期 phase 141
+  再补 7 条写状态命令的 SIGKILL 断言，当前为 550 PASS。
 - **A4 完成状态**：四项要求均有协议、持久化、SIGKILL、旧库迁移与 arm64 证据；
   剩余仅按新证据触发的独立 bugfix/回归，不再新增 A4 切片。
 
