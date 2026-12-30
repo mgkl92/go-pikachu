@@ -20,6 +20,10 @@ BinPackParameters: false
 BinPackArguments: false
 AllowAllParametersOfDeclarationOnNextLine: false
 BreakFunctionDeclarationParameters: true
+BreakFunctionDefinitionParameters: true
+WhitespaceSensitiveMacros: [TEST, TEST_F, TEST_P, TYPED_TEST, TYPED_TEST_P]
 BreakConstructorInitializers: AfterComma
 IncludeBlocks: Preserve
 SortIncludes: Never
+BreakAfterOpenBracketFunction: true
+BreakBeforeCloseBracketFunction: true

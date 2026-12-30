@@ -2,7 +2,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 产品名称 | **去皮自建版（PKQ Rebuild）** |
+| 产品名称 | **去皮自建版（PKQGO Rebuild）** |
 | 文档状态 | v1.0 |
 | 目标读者 | 产品决策者、C++ 服务端开发、TypeScript/Cocos 客户端开发、工具链开发、代码 Reviewer |
 | 配套文档 | [TASKS.md](./TASKS.md)（可 Review 任务拆分）、[CODING_STANDARDS.md](./CODING_STANDARDS.md)（Google C++ 规范落地） |
@@ -96,7 +96,7 @@
 | 11 | 主线冒险关卡（`dungeon`） | 章节与关卡信息（`cs_battle_info`）、普通/精英挑战与进度（`cs_battle_challenge`、`cs_battle_elite`、`cs_battle_progress`）、精英刷新（`cs_battle_elite_refresh/get`）、关卡次数重置（`cs_battle_reset_dungeon 0x27EB`）、**三星扫荡**（`cs_battle_dungeon_raids 0x27E6`，要求三星通关、扣体力与次数）、星箱与 Boss 奖励（`cs_battle_star_reward`、`cs_battle_obtain_boss_reward`） | 输赢扣体力与次数口径正确；扫荡要求三星且体力不足回码正确；星数 bitmask 与重登一致；不做 `0x27E0`/`0x27F3` |
 | 12 | 道馆与竞技核心（`dojang` / `arena`） | 道馆查询/挑战/购买/收益领取（`cs_battle_dojang_info/fight/buy/harvest` 4 条）；竞技场决斗（`cs_pvp_fight`：胜负结算、徽章/排名变化、次数扣减）、免费友谊切磋（`cs_pvp_free_fight`：45 级开放、不扣次数不改排名不发奖、`cs_pvp_get_free_fight_level`）、对手列表（`cs_pvp_get_list`）、前八名战报回放查询（2 条） | 决斗排名升降与次数重登保持；免费切磋确实零扣减；战报 `structDatas` 可回放。**道馆徽章殿堂 9 条不做** |
 | 13 | 家园系统（`homeland`） | 家园基础信息（`cs_home_info`）、建筑建造/升级（`cs_home_build`）、家园任务/灵气操作（`cs_home_bounty_task_info`、`cs_home_cirrus_*`）、家园兑换（`cs_home_exchange`）；家园驻守/合成/加能量/日志/好友家园（`cs_homestead_*` 13 条）；家园 Boss（`cs_homeboss_*` 5 条） | 种植/建筑产出按时间戳结算；驻守精灵不重复占用；不可达独立按钮（如 `0x5145`）不放进自研面板 |
-| 14 | 战斗引擎与回放编码（`pkq_battle`） | 支持 §3.2 与通过准入玩法所需的确定性结算与 `structDatas` 编码：普攻、主动技能、Buff/护盾/DoT/控制/复活等已验证效果族（覆盖 M46 已审计规则） | 固定 seed + 阵容 + 配表快照的战斗结果字节哈希恒定；最大回合与动作链上限生效 |
+| 14 | 战斗引擎与回放编码（`pkqgo_battle`） | 支持 §3.2 与通过准入玩法所需的确定性结算与 `structDatas` 编码：普攻、主动技能、Buff/护盾/DoT/控制/复活等已验证效果族（覆盖 M46 已审计规则） | 固定 seed + 阵容 + 配表快照的战斗结果字节哈希恒定；最大回合与动作链上限生效 |
 | 15 | 功能开关与面板入口控制（`feature_flags`） | 按功能模块配置开关；客户端主城/面板入口与启用模块一致；只有 §3.2 全部或 §3.3 准入通过的玩法才显示图标 | 关闭开关后服务端不注册该玩法路由、客户端不显示入口；任何面板点击后不得落到未实现桩 |
 
 ### 3.3 准入验证后开放清单（先过闭环测试，再决定是否做界面）
@@ -244,7 +244,7 @@
 
 ### FR-070 战斗引擎与回放编码
 
-- 战斗引擎编译为独立静态库 `pkq_battle`：CMake 层面不链接 `net`、`storage`，不读写 socket 和数据库。
+- 战斗引擎编译为独立静态库 `pkqgo_battle`：CMake 层面不链接 `net`、`storage`，不读写 socket 和数据库。
 - 纯函数式入口：`BattleResult RunBattle(const BattleInput& input, const TableView& tables)`。
 - 确定性：显式 `seed` 派生的固定 PRNG（如 PCG32 / `mt19937_64` 封装），禁 `rand()`；同速出手用稳定键排序（速度降序、站位升序）；伤害/暴击/减伤用整数基点（`10000 = 100%`）计算。
 - 有界执行：强制最大回合数与最大动作触发链深度，超限按明确规则结算，杜绝技能互触死循环。

@@ -63,7 +63,7 @@
 │   │   ├── tables/            # table_snapshot, table_registry, generated/
 │   │   ├── protocol/          # cmd.h(generated), router, outbox
 │   │   ├── domain/            # 跨模块值类型与领域事件定义（零 IO/DB）
-│   │   ├── battle/            # 独立静态库 pkq_battle（不链 net/storage）
+│   │   ├── battle/            # 独立静态库 pkqgo_battle（不链 net/storage）
 │   │   ├── modules/
 │   │   │   ├── manifest.cc    # 唯一显式模块装配清单（每个模块只允许在这里加一行）
 │   │   │   └── <feature>/     # module, model, repository, codec, service, handler
@@ -113,7 +113,7 @@
 |---|---|---|---|---|---|
 | `P0-01` | 关联 FR-001/FR-080：编写首期界面闭包统计脚本（§3.5）：输入 `config/feature_scope.toml` 的开放功能入口，递归扫描 CCBFile/Spine/plist/协议引用并按 S/M/L 分级，反向校验引用命令不在排除集内 | `tools/assets/closure_report.py`、测试样本 fixture | 输出确定性的 `FEATURE_UI_CLOSURE.json` 与 Markdown 摘要；向输入中注入一个排除命令（如 `0x2987`）时脚本非 0 退出并报错 | — | ≤ 400 行 Python |
 | `P0-02` | 将 PRD §3.2/§3.4 功能范围固化为机器可读配置 `config/feature_scope.toml`（开放模块 ID、function type、启用的代表协议列表、默认关闭的待验证模块） | `config/feature_scope.toml` + `tools/ci/validate_scope.py` | 校验脚本确认开放清单中无排除协议号（`0x2987` 等）、无重复模块 ID；功能模块数与 PRD §3.2 表一致 | — | ≤ 200 行 |
-| `P0-03` | 关联 FR-002：从零创建 `server/` 干净骨架：`CMakeLists.txt`（C++20）、`CMakePresets.json`（debug/release/asan）、`server/.clang-format`（根目录同款 80 列 Google 配置）、`.clang-tidy`、GoogleTest 与最小 `main.cc`（只打印版本号） | `server/CMakeLists.txt`、`server/CMakePresets.json`、`server/.clang-format`、`server/.clang-tidy`、`server/src/main.cc`、`server/tests/unit/` | `cmake --preset debug && cmake --build --preset debug && ctest --test-dir build/debug` 全绿；`./server/build/debug/pkq-server --version` 正常输出；`clang-format --dry-run --Werror` 通过 | — | ≤ 150 行 |
+| `P0-03` | 关联 FR-002：从零创建 `server/` 干净骨架：`CMakeLists.txt`（C++20）、`CMakePresets.json`（debug/release/asan）、`server/.clang-format`（根目录同款 80 列 Google 配置）、`.clang-tidy`、GoogleTest 与最小 `main.cc`（只打印版本号） | `server/CMakeLists.txt`、`server/CMakePresets.json`、`server/.clang-format`、`server/.clang-tidy`、`server/src/main.cc`、`server/tests/unit/` | `cmake --preset debug && cmake --build --preset debug && ctest --test-dir build/debug` 全绿；`./server/build/debug/pkqgo-server --version` 正常输出；`clang-format --dry-run --Werror` 通过 | — | ≤ 150 行 |
 | `P0-04` | CI 门禁脚本：PR diff 手写生产代码行数上限检查（默认 600 硬上限，排除生成目录与 lock 文件） | `tools/ci/check_pr_size.py` + 自测 | 构造 650 行生产代码 diff 脚本退出非 0；650 行测试/生成代码按规则放行 | `P0-03` | ≤ 200 行 |
 | `P0-05` | CI 依赖边界检查：扫描 C++ 跨模块私有 include、客户端跨 feature 私有 import、纯逻辑包 `import 'cc'` | `tools/ci/check_boundaries.py` + 测试样例 | 对故意违规的样例目录全部报错并给文件行号；当前工程零误报 | `P0-03` | ≤ 250 行 |
 | `P0-06` | 客户端 monorepo 与 Cocos Creator 3.8 工程骨架，固定引擎版本、pnpm workspace、ESLint/Prettier/Vitest | `client/` 顶层配置、`client/apps/*` 初始场景 | Web 预览、Android 原生工程编译、微信小游戏目录生成三条构建命令均可跑通（初始只显示一张占位场景） | — | ≤ 250 行配置/TS |
@@ -201,7 +201,7 @@
 
 ### 阶段 P4：确定性战斗引擎与回放编码（纯 C++ 库）
 
-> 对应需求：`FR-070`。`pkq_battle` 静态库 CMake 配置为不链接 `net` 和 `storage`（由 `P0-05` 脚本验证 include 边界）。
+> 对应需求：`FR-070`。`pkqgo_battle` 静态库 CMake 配置为不链接 `net` 和 `storage`（由 `P0-05` 脚本验证 include 边界）。
 
 | ID | 任务目标与内容 | 改动白名单 | 验收标准 | 依赖 | 预算 |
 |---|---|---|---|---|---|
@@ -283,11 +283,11 @@
 | `TASK-03` | 主线/日常任务、成就、图鉴奖励：**各自拆 Codec PR 与 Handler+Blackbox PR**；图鉴激活/奖励判定严格按已审计配表 | `modules/task/`、`modules/pokedex/`（各自目录独立任务卡） | 未达标拒领、领取标记持久化、重复领取拒绝、领奖后战力/任务跳转条件正确 | `TASK-02`、`BAG-04` | 每 PR ≤ 360 行 |
 | `DGN-01` | 副本 Schema/Repo（章节进度、星数 bitmask、剩余次数、扫荡/挑战记录）与关卡进度 Model | `modules/dungeon/schema.*`、`repository.*`、`progress_model.*` | 星数 bitmask 位运算准确；次数跨天重置口径明确且可注入时钟测试 | `N-07` | 每 PR ≤ 320 行 |
 | `DGN-02` | 副本信息/章节详情/星级查询 Codec 与 Handler（不含战斗先通只读查询） | `modules/dungeon/query_codec.*`、`query_handler.*` | 已通关章节、可挑战章节锁定状态由服务端进度计算而非客户端猜 | `DGN-01`、`ROLE-07` | 每 PR ≤ 330 行 |
-| `DGN-03` | 主线普通/精英挑战 Handler 接入 `pkq_battle`（扣体力/次数 → 跑纯战斗 → 掉落 → 写进度 → Outbox 结算与战报） | `dungeon/fight_service.*`、`fight_handler.*`、`fight_codec_adapter.*` | 挑战失败不推进关卡；体力/次数扣除与战斗奖励同事务；回放所需 `structDatas` 持久化 | `DGN-02`、`BAT-13` | 拆 Service PR 与 Handler/Codec PR，各 ≤ 380 行 |
+| `DGN-03` | 主线普通/精英挑战 Handler 接入 `pkqgo_battle`（扣体力/次数 → 跑纯战斗 → 掉落 → 写进度 → Outbox 结算与战报） | `dungeon/fight_service.*`、`fight_handler.*`、`fight_codec_adapter.*` | 挑战失败不推进关卡；体力/次数扣除与战斗奖励同事务；回放所需 `structDatas` 持久化 | `DGN-02`、`BAT-13` | 拆 Service PR 与 Handler/Codec PR，各 ≤ 380 行 |
 | `DGN-04` | 扫荡、星箱/通关奖励领取、冒险 Boss 奖励已落地子集（各自独立 PR-E 黑盒） | `dungeon/sweep_*`、`dungeon/reward_*`、测试 | 扫荡券/次数限制、VIP 口径（如有）明确；Boss 奖励 bitmask 防重领；重登保留 | `DGN-03` | 每 PR ≤ 360 行 |
 | `DGN-05` | 道馆核心（`PM_DojangManager` 4 条：信息/挑战/购买/收益领取）按五连 PR 接入；副本战报列表与回放存储读取接入 | `modules/dojang/`、`modules/dungeon/replay_*` | 道馆战斗/购买/收益与道馆徽章殿堂（不做）严格隔离；回放字段与当时战斗完全一致 | `DGN-03` | 每 PR ≤ 360 行 |
 | `ARENA-01` | 异步竞技场/排行 Schema/Repo（名次表、挑战次数、战报列表）与异步匹配目标选择 Model（含机器人/快照兜底口径） | `modules/arena/schema.*`、`repository.*`、`model.*` | 挑战次数恢复与购买价格按已审计常量/配表；榜单排序分数降序+稳定次级键 | `BAG-05`、`GER-01` | 每 PR ≤ 330 行 |
-| `ARENA-02` | 竞技场查询/刷新/挑战/领奖/战报回放按五连拆成 5～6 个小 PR（Codec 与 Handler 分开） | `modules/arena/` | 战斗接入 `pkq_battle` 且回放 `structDatas` 与当次一致；`winner/loser/rank` 胜者口径正确 | `ARENA-01`、`BAT-13` | 每 PR ≤ 350 行 |
+| `ARENA-02` | 竞技场查询/刷新/挑战/领奖/战报回放按五连拆成 5～6 个小 PR（Codec 与 Handler 分开） | `modules/arena/` | 战斗接入 `pkqgo_battle` 且回放 `structDatas` 与当次一致；`winner/loser/rank` 胜者口径正确 | `ARENA-01`、`BAT-13` | 每 PR ≤ 350 行 |
 | `SOC-01` | 世界聊天与喇叭查询（`cs_talk_world`、`cs_talk_recent_list`、`cs_trumpet_recent_list`）：拆 Codec PR 与 Handler PR | `modules/chat/codec.*`、`service.*`、`handler.*`、测试 | `familyTitle`/`roleTitle` 缺省按 `0xFF` 发送；消息长度与频率限制生效 | `AUTH-12` | 每 PR ≤ 300 行 |
 | `SOC-02` | 好友列表/申请列表/互赠体力/好友探索（`cs_friend_*` 7 条）：拆 Schema/查询 PR、体力互赠 Model+Codec PR、Handler+黑盒 PR | `modules/friend/`、测试 | 每日赠送/领取上限校验；重登后剩余次数不重置；不实现多人好友房间聊天长尾 | `BAG-05` | 每 PR ≤ 330 行 |
 | `SOC-03` | 排行榜查询（`cs_rate_class`、`cs_rate_info`、`cs_rate_search` 3 条）：Codec + Handler 两个 PR | `modules/rank/`、测试 | 榜单分页稳定无重复排名；搜索不存在名字返回空列表而非报错包错位 | `CFG-04` | 每 PR ≤ 280 行 |

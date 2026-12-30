@@ -1,4 +1,4 @@
-# PKQ Rebuild
+# PKQGO Rebuild
 
 《去吧皮卡丘》核心玩法闭环的自建实现：C++20 服务端 + Cocos Creator 3.8 / TypeScript 跨端客户端（Web、原生 Android APK、微信小游戏），支持模块化玩法插拔。
 

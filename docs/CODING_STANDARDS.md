@@ -37,13 +37,17 @@ AlwaysBreakTemplateDeclarations: Yes
 BinPackParameters: false
 BinPackArguments: false
 AllowAllParametersOfDeclarationOnNextLine: false
+BreakAfterOpenBracketFunction: true
+BreakBeforeCloseBracketFunction: true
 BreakFunctionDeclarationParameters: true
+BreakFunctionDefinitionParameters: true
+WhitespaceSensitiveMacros: [TEST, TEST_F, TEST_P, TYPED_TEST, TYPED_TEST_P]
 BreakConstructorInitializers: AfterComma
 IncludeBlocks: Preserve
 SortIncludes: Never
 ```
 
-> 说明：`SortIncludes: Never` 配合 §2.1 人工保持分组顺序（对应头文件必须在第一组），避免 `clang-format` 把不同优先级分组重排在一起。
+> 说明：`SortIncludes: Never` 配合 §2.1 人工保持分组顺序（对应头文件必须在第一组），避免 `clang-format` 把不同优先级分组重排在一起。函数声明与定义均强制每个参数独占一行、右括号单独成行；GoogleTest 的 `TEST*` 宏加入 `WhitespaceSensitiveMacros` 以保持单行。
 
 ### 1.2 编译器告警与静态检查
 
@@ -67,12 +71,12 @@ SortIncludes: Never
 - 头文件使用 include guard，名字基于**相对项目根目录路径**全大写：
 
 ```cpp
-#ifndef PKQ_SERVER_SRC_WIRE_BYTE_READER_H_
-#define PKQ_SERVER_SRC_WIRE_BYTE_READER_H_
+#ifndef PKQGO_SERVER_SRC_WIRE_BYTE_READER_H_
+#define PKQGO_SERVER_SRC_WIRE_BYTE_READER_H_
 
 // ...
 
-#endif  // PKQ_SERVER_SRC_WIRE_BYTE_READER_H_
+#endif  // PKQGO_SERVER_SRC_WIRE_BYTE_READER_H_
 ```
 
 - 不使用 `#pragma once`（指南优先标准 include guard）。
@@ -92,7 +96,7 @@ SortIncludes: Never
 
 ### 2.3 命名空间
 
-- 项目根命名空间统一 `pkq`，子命名空间与目录一致（`namespace pkq::wire`），全部小写。
+- 命名空间按“组织 → 产品 → 领域”分级：最外层统一 `mkgl`，其下一层统一 `pkqgo`，子命名空间与目录一致（如 `namespace mkgl::pkqgo::wire`），全部小写。
 - 头文件顶层作用域**禁止 `using namespace ...;`**，也禁止 `using std::string;` 等污染使用方的声明。确需命名空间别名时在函数/类内部短范围使用，或使用命名空间别名 `namespace pb = ...` 于 `.cc` 文件顶部匿名命名空间外。
 
 ---
@@ -110,8 +114,8 @@ SortIncludes: Never
 | 结构体成员变量 | `snake_case`（不加尾下划线） | `total_size`、`flags` | `m_total` |
 | 常量 / `constexpr` / `enum class` 值 | `k` 开头大驼峰 `kCamelCase` | `kMaxFrameBytes`、`kOk` | `MAX_FRAME_SIZE`（不用宏常量）、`k_max_size` |
 | 枚举类型 | 类型名 `PascalCase`，一律 `enum class` | `enum class AuthResult { kOk, kDenied };` | C 风格裸 `enum` |
-| 命名空间 | 全小写 | `namespace pkq::net` | `namespace PKQ_Net` |
-| 宏（原则上禁用） | 全大写 + 下划线；仅限头文件保护与极少数构建开关 | `PKQ_ENABLE_LEGACY_TCP` | `#define kMaxSize 1024` |
+| 命名空间 | 全小写 | `namespace mkgl::pkqgo::net` | `namespace PKQGO_Net` |
+| 宏（原则上禁用） | 全大写 + 下划线；仅限头文件保护与极少数构建开关 | `PKQGO_ENABLE_LEGACY_TCP` | `#define kMaxSize 1024` |
 
 补充：
 
