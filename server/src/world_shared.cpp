@@ -599,4 +599,52 @@ void WriteKarosRankRow(uint32_t role_id, const std::string& name, uint16_t level
   out->WriteU8(0);                 // vip
 }
 
+// One p_rewardValue as PM_RewardView::readRewardTemplateValue @0x1bc9a58 reads
+// it. The wire type is *not* the table's rewardtype: 1 = 金币 (id pinned to
+// 20007), 2 = 钻石/20008, 3 = 徽章/20006, 4 = 20005 and 5 = 20004, each followed
+// by a u32 amount. Types 6 and 7 take one packed u32 (`id << 16 | count`) and
+// differ only in the inner RewardTempleteValue type the parser stores:
+//   6 -> item (`getItemTempleteByID`), 7 -> spirit
+// (`TK_GerManager::getGerRealNameWithType`). Both 0x420D and 0x420F branch on
+// that inner type while they build the reward icons, so an item sent as 7 shows
+// an empty spirit icon (verified on device: the 7-day popup came up with an
+// empty grid before this fix). The daily-sign table's rows are all rewardtype=1
+// with an `xml/item` id, so the mapping has to happen here.
+void WriteRewardValue(SerBuffer* out, const RewardEntry& entry) {
+  // `rewardtype=2` is a spirit in the tables that use that convention; the
+  // wire side distinguishes it from an item by type 7 instead of 6.
+  if (entry.type == 2) {
+    const uint32_t count = std::min<uint32_t>(entry.count, 0xFFFFu);
+    out->WriteU8(7);
+    out->WriteU32((entry.value << 16) | count);
+    return;
+  }
+  uint8_t kind = 6;  // 道具, packed
+  if (entry.value == kGoldItemId) {
+    kind = 1;
+  } else if (entry.value == kDiamondItemId) {
+    kind = 2;
+  } else if (entry.value == kBadgeItemId) {
+    kind = 3;
+  }
+  out->WriteU8(kind);
+  if (kind >= 6) {
+    const uint32_t count = std::min<uint32_t>(entry.count, 0xFFFFu);
+    out->WriteU32((entry.value << 16) | count);
+  } else {
+    out->WriteU32(entry.count);
+  }
+}
+
+// Total units of one `xml/item` id in the bag. Role keeps at most one stack per
+// id (AddItem/ConsumeItem fold on item_id), but summing is cheap and immune to a
+// future split.
+uint32_t ItemTotal(const Role& role, uint32_t item_id) {
+  uint32_t total = 0;
+  for (const ItemStack& stack : role.items) {
+    if (stack.item_id == item_id) total += stack.count;
+  }
+  return total;
+}
+
 }  // namespace pkq

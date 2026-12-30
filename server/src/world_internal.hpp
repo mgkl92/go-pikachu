@@ -64,6 +64,8 @@ inline uint32_t HandbookRowKey(uint16_t ger_id, uint16_t rank) {
 }
 
 GrantedRewards GrantRewards(Role* role, const std::vector<RewardEntry>& entries);
+void WriteRewardValue(SerBuffer* out, const RewardEntry& entry);
+uint32_t ItemTotal(const Role& role, uint32_t item_id);
 void WriteRewardInfo(SerBuffer* out, uint32_t coin, uint32_t role_exp,
                      uint32_t ger_exp, uint32_t gold, uint32_t reputation,
                      const std::vector<std::pair<uint32_t, uint32_t>>& items,
