@@ -445,7 +445,7 @@ CREATE TABLE IF NOT EXISTS dsign_month(        -- 月奖
   `(1026,488)`；月奖进度条 `0/2`+`8000`+碎片图标在 `y≈1630`；`抽奖`（777，
   ChipNum=0 → `x0`）`(109,1444)`；`规则` `(773,1445)`。
 - 月奖：点 `领取` → `0x420e in=0B -> out=18B`，日志
-  `[world] dsign month role=1 month=202611 signed=7 rewards=3 items=3 ger=37350(not modelled)`，
+  `[world] dsign month role=1 month=202611 signed=7 rewards=3 items=3 ger=37350(not modelled)`（历史引文，已更新；见下行说明），
   面板弹三条「获得 百变怪碎片*1 / 珍珠兽碎片*1 / 珍珠兽碎片*1」；再点回 status 2
   （1 字节）。（以上是 2026-11-10 接入月奖精灵前的历史记录；接入后日志为
   `rewards=4 ... gers=1`，0x420F 还会带一条 type 7 精灵奖励。）

@@ -37,11 +37,11 @@
 | **5** | 联机：真实竞技场、世界聊天、好友、飞机赛季榜 | **完成**：`M13/M25/M26`；主城无同屏，只做面板级 |
 | **6** | 整机回归、录屏、部署脚本 | **完成**：`tools/deploy.sh`、`m5_launch.sh`、`artifacts/c1_walkthrough_20261219.mp4`（不入库） |
 | **7** | 原 UI 验收与后续切片：109/103/115/404/114/110/家园收尾/好友/王者Boss/拳动等 | **完成（2026-12-22）**：可验项通过；`0x5145` 与 110 联系GM 不可达、M36/M40 客户端阻塞，均留证于 `ARM64_CHECKLIST.md` |
-| **8** | 剩余协议长尾桩 | **不做批量实施**：`stub_report` 仅登记（当前 1003 stubs）；按可达入口逐个评估 |
+| **8** | 剩余协议长尾桩 | **不做批量实施**：`stub_report` 仅登记（历史快照 1003 stubs，已过期；当前见下方基线）；按可达入口逐个评估 |
 
-当前基线（2026-12-22 快照）：schema **v52**，`vertical_slice` **418×2**，
+历史基线（2026-12-22 快照，historical）：schema **v52**，`vertical_slice` **418×2**，
 `persistence_check` **266**，`stub_report` 253 implemented / 1003 stubs。
-后续切片已推进到 schema **v86**，`vertical_slice` **577**、`persistence_check` **543**、
+后续切片已推进到 schema **v86**，`vertical_slice` **584**、`persistence_check` **550**、
 `stub_report` 401 implemented / 855 stubs；实时基线以 `HANDOFF.md` 为准。
 
 ## 4. 退出判据与维护
