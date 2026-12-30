@@ -427,9 +427,25 @@ row = { u8 dept, u8 +0x18, u8 type, u16 value,
 
 剩余两条推送（0x5AAC/0x5AB5）已在切片 5 落地（§2.10）：
 新精灵入包推 `0x5AAC` + 当前 tab 的 `0x5AA3`，部门闪光等级提升推 `0x5AB5`。
-触发点已接入 `OnMailDrawReward`、`OnHomeCirrusOperate`、`OnDailyDraw`（标题奖励与
-每日奖励两分支）；其余发精灵路径（例如 `OnMailDrawAll`、商店/开箱/扭蛋等
-`PushGersNew` 调用点）还没接 `PushGerBookAcquired` 快照。
+触发点已接入 `OnMailDrawReward`、`OnHomeCirrusOperate`、`OnDSignGetMonReward`、
+`OnDailyDraw`（标题奖励与每日奖励两分支）。
+
+整理期抽查（2026-12-30，冻结不改行为）：以下发精灵或改形态路径未接
+`PushGerBookAcquired` 快照，若新增/变化的形态对应新的 base handbook row 或提高系别
+闪光等级，已打开的宝典不会即时刷新：
+
+- 邮件批量 `OnMailDrawAll`（同时缺 `PushGersNew`）。
+- 商店 `OnShopBuy`（同时缺 `PushGersNew`）、`OnShopFamilyLimitBuy`。
+- 开箱/扭蛋 `OnBoxFreeOpen`、`OnBoxShop`、`OnBoxShopGet`、`OnBoxFreeGet`、
+  `OpenBoxItems`（`OnBoxItem`/`OnBoxItemMulti`）、`OnBoxTicketShop`。
+- 其它发精灵 `OnHomesteadCompose`、`OnTrainerRearMature`。
+- 变形态 `OnGerPinkGerBranchUpRank`、`OnGer2Exchange`、`OnCombineDoMega`、
+  `OnCombineDo`、`OnGerMirrorCommit`。
+
+不纳入：`OnLogin`/`OnRoleSelectGer` 的初始精灵创建与替换发生在登录列表拉取前。
+结论：这些缺口只影响已打开宝典界面的即时刷新，`role.gers` 持久化与后续
+`0x5AA3`/`0x5AB4` 全量查询仍正确；补齐会改变现有推送序列，本轮按“不改协议行为”
+冻结，后续若需要按单模块切片补齐并补回归。
 
 `cs_gerBook_rank` 的四条残余（都不阻塞面板）：
 
@@ -458,7 +474,8 @@ row = { u8 dept, u8 +0x18, u8 type, u16 value,
    `ger` 上，也没有哪个战斗或副本数值读它。要真生效得把「按系别加百分比」接进
    `battle.cpp` 的数值汇总（同 `法阵/称号` 那种来源）。
 2. ~~**升级推送 0x5AB5 没做**~~ **已做（切片 5）**：入包前后快照对比，等级变化时推送。
-   但快照只在 `OnMailDrawReward` / `OnHomeCirrusOperate` / `OnDailyDraw` 接入，其它发精灵路径尚未接。
+   但快照只在 `OnMailDrawReward` / `OnHomeCirrusOperate` / `OnDSignGetMonReward` /
+   `OnDailyDraw` 接入，其它发精灵路径见 §4.1 整理期抽查清单（已冻结）。
 3. **协议断言只盖了 level 0**：`vertical_slice` 的新账号只有起始精灵，所以 27h 只能验
    「未激活」分支；level>0 是靠真机的真实账号（score 22）验的（§5.6）。
 
