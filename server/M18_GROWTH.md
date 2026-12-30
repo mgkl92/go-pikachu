@@ -6116,6 +6116,17 @@ N 万伤害”、type 21 为“累计造成 N 亿伤害”（43001 888 万、430
   `stub_report --no-log` 401 implemented + 855 stubs（仍 v86）。A3b 跨服/登记项
   剩余 owner 清零，A 口径内无下一候选 owner。
 
+## 4.50 M46c-19：37133/47135 决斗后恢复（无 schema/协议）
+
+`xml/skill/skill:984` 的 `37133 斗士毅力` 和 `:1270` 的 `47135 斗士精神`
+要求必杀决斗结束后若螳螂存活则恢复决斗前状态；客户端只有
+`efc_skill_ger_37130_xiuyang` / `efc_skill_ger_47130_xiuyang` 表现资源。
+服务端在 `run_duel` 复用 `pre_duel_hp`/`pre_duel_anger` 快照：携带 37133 或
+47135 且死亡结算后仍存活时恢复 HP/怒气（38074 原路径保持）。主动必杀槽
+`37132/47134` 现在也直接进入决斗并清空怒气；自测覆盖 37133/47135 存活恢复、
+无被动对照、致命不恢复和主动必杀 37132 + 被动 37133 的真实槽位组合。
+`vertical_slice` 577 PASS、`persistence_check` 543 PASS，schema 仍 v86。
+
 ---
 
 ## 5. 缺口（下一刀）

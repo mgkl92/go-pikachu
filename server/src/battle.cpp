@@ -3778,7 +3778,10 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
       perform_with_extra(defender, attacker);
     }
     process_deaths(round);
-    if (has_passive_id(attacker, 38074) && attacker.hp > 0) {
+    const bool restores_pre_duel =
+        has_passive_id(attacker, 38074) || has_passive_id(attacker, 37133) ||
+        has_passive_id(attacker, 47135);
+    if (restores_pre_duel && attacker.hp > 0) {
       attacker.hp = pre_duel_hp;
       attacker.anger = pre_duel_anger;
     }
@@ -5064,7 +5067,20 @@ BattleResult ResolveTeamBattle(const BattleTeam& player, const BattleTeam& enemy
                 (chosen_id != 38016 && chosen_id != 38018) ||
                 attacker.necrozma_stance || attacker.necrozma_day;
             if (def != nullptr && light_state_ok) {
-              if (def->HasTag(kSkillTagMask_Charge) && def->charge_turns > 0) {
+              if (chosen_id == 37132 || chosen_id == 47134) {
+                const int hits_each = std::max(
+                    1, std::min(15, static_cast<int>(def->times)));
+                bool chain_duel = false;
+                for (uint32_t id : collect_passive_ids(attacker)) {
+                  if (id == 37142 || id == 47139) chain_duel = true;
+                }
+                run_duel_sequence(attacker, foe_team, round, chosen_id,
+                                  hits_each, chain_duel);
+                if (use_ultimate) attacker.anger = 0;
+                handled_by_skill = true;
+                acted = true;
+                turn_action_done = true;
+              } else if (def->HasTag(kSkillTagMask_Charge) && def->charge_turns > 0) {
                 attacker.charge_left = static_cast<uint8_t>(std::max<int>(
                     1, std::min<int>(99, def->charge_turns)));
                 attacker.charge_skill_id = static_cast<uint16_t>(chosen_id);

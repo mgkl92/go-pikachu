@@ -6587,6 +6587,79 @@ int SelfTest() {
     }
     expect(one_target && duel_multi.hero_hits == 15,
            "duel picks one random living enemy as its target");
+
+    // M46c-19: 37133/47135 restore pre-duel HP/anger after a surviving duel.
+    struct RestoreRun {
+      bool hero_duel = false;
+      bool enemy_duel = false;
+      bool hero_skill = false;
+      uint32_t hp_left = 0;
+      bool win = false;
+    };
+    auto run_duel_restore = [&](uint16_t duel_id, uint16_t restore_id,
+                                uint32_t seed, bool active_ultimate,
+                                bool lethal) {
+      pkq::BattleTeam player;
+      player.camp = 0;
+      pkq::BattleActor hero =
+          actor_of(lethal ? 100 : 5000, 1000, 100, 1, 0);
+      hero.hp = lethal ? 100 : 3000;
+      hero.skill_slots[0] = 12011;
+      if (active_ultimate) {
+        hero.skill_slots[1] = duel_id;
+        hero.anger = 100;
+      } else {
+        hero.skill_slots[6] = duel_id;
+      }
+      if (restore_id != 0) hero.skill_slots[7] = restore_id;
+      player.Add(hero);
+      pkq::BattleTeam enemy;
+      enemy.camp = 1;
+      enemy.Add(lethal ? actor_of(1000000, 10000, 1, -1, 1)
+                        : actor_of(2000, 1, 1, -1, 1));
+      const pkq::BattleResult result =
+          pkq::ResolveTeamBattle(player, enemy, seed, 0, 0,
+                                 &skill_catalog);
+      RestoreRun out;
+      out.hp_left = result.player_hp_left;
+      out.win = result.win;
+      for (const pkq::BattleLogEntry& e : result.log) {
+        if (e.round != 1) continue;
+        if (e.action_id == 21 && e.skill_id == duel_id) {
+          if (e.actor == 0) out.hero_duel = true;
+          if (e.actor == 1) out.enemy_duel = true;
+        }
+        if (e.actor == 0 && e.skill_id == 12011) out.hero_skill = true;
+      }
+      return out;
+    };
+    const auto restore_37133 =
+        run_duel_restore(37132, 37133, 2707, false, false);
+    const auto restore_47135 =
+        run_duel_restore(47134, 47135, 2708, false, false);
+    const auto restore_active =
+        run_duel_restore(37132, 37133, 2709, true, false);
+    const auto restore_lethal =
+        run_duel_restore(37132, 37133, 2710, false, true);
+    const auto no_restore =
+        run_duel_restore(37132, 0, 2711, false, false);
+    expect(restore_37133.hero_duel && restore_37133.enemy_duel &&
+               !restore_37133.hero_skill && restore_37133.win &&
+               restore_37133.hp_left == 3000 &&
+               restore_47135.hero_duel && restore_47135.enemy_duel &&
+               !restore_47135.hero_skill && restore_47135.win &&
+               restore_47135.hp_left == 3000,
+           "37133/47135 restore pre-duel HP after a surviving duel");
+    expect(restore_active.hero_duel && restore_active.enemy_duel &&
+               !restore_active.hero_skill && restore_active.win &&
+               restore_active.hp_left == 3000,
+           "active 37132 ultimate duel restores with passive 37133");
+    expect(no_restore.hero_duel && no_restore.enemy_duel &&
+               no_restore.win && no_restore.hp_left < 3000,
+           "duel without 37133/47135 keeps damage instead of restoring");
+    expect(restore_lethal.hero_duel && restore_lethal.enemy_duel &&
+               !restore_lethal.win && restore_lethal.hp_left == 0,
+           "37133/47135 do not restore after a lethal duel");
   }
 
   // M46c-8: moon guard/control immunity (37257/47255) and sun scorch (47238).
