@@ -1,0 +1,15 @@
+{
+  "nodes": [
+    {"type": "CCBFile", "file": "ui/common/header.ccb.json"},
+    {
+      "type": "ListView",
+      "children": [
+        {"type": "Sprite", "texture": "ui/atlas/item_icon.png"}
+      ]
+    },
+    {"type": "Sprite", "plist": "ui/atlas/bag.plist"},
+    {"type": "Config", "table": "config/item.json"},
+    {"type": "Command", "command": "cs_item_bag"},
+    {"type": "Command", "command": "0x2994"}
+  ]
+}

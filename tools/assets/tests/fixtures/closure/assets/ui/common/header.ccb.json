@@ -1,0 +1,5 @@
+{
+  "nodes": [
+    {"type": "Sprite", "texture": "ui/atlas/header.png"}
+  ]
+}

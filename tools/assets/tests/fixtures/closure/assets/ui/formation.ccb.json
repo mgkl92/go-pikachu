@@ -1,0 +1,12 @@
+{
+  "nodes": [
+    {
+      "type": "DragList",
+      "children": [
+        {"type": "Spine", "skeleton": "spine/pet.skel", "atlas": "spine/pet.atlas"}
+      ]
+    },
+    {"type": "Command", "command": "cs_ger_standup"},
+    {"type": "Command", "command": "cs_ger_move_pos"}
+  ]
+}

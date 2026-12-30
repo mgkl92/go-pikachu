@@ -1,0 +1,7 @@
+{
+  "nodes": [
+    {"type": "Sprite", "plist": "ui/atlas/login.plist"},
+    {"type": "Command", "command": "cs_account_login"},
+    {"type": "Command", "command": "0x271d"}
+  ]
+}
