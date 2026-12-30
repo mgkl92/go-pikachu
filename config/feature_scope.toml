@@ -1,0 +1,49 @@
+schema_version = 1
+
+# PRD §3.2: 15 core modules, enabled by default.
+# PRD §3.3: 7 admission modules, disabled until their ADMIT task passes.
+modules = [
+  { id = "account", scope = "core", default_enabled = true, commands = [{ name = "cs_version", cmd = 0x300d }, { name = "cs_account_login", cmd = 0x2711 }, { name = "cs_account_heart", cmd = 0x271d }] },
+  { id = "role", scope = "core", default_enabled = true, commands = [{ name = "cs_account_create", cmd = 0x2713 }, { name = "cs_rolename_check", cmd = 0x2720 }, { name = "cs_role_select_ger", cmd = 0x27c6 }] },
+  { id = "home", scope = "core", default_enabled = true, commands = [{ name = "cs_role_info", cmd = 0x2775 }, { name = "cs_role_buy_energy", cmd = 0x2779 }, { name = "cs_role_do_transmigration", cmd = 0x27b5 }] },
+  { id = "bag", scope = "core", default_enabled = true, function_types = [0x6c, 0x73, 0x71], commands = [{ name = "cs_item_bag", cmd = 0x2969 }, { name = "cs_item_decompose", cmd = 0x2994 }, { name = "cs_diamond_combine", cmd = 0x5462 }, { name = "cs_daily_draw", cmd = 0x2afd }] },
+  { id = "equip", scope = "core", default_enabled = true, function_types = [0x6a], commands = [{ name = "cs_item_equip", cmd = 0x296c }, { name = "cs_zequip_advance", cmd = 0x29c0 }, { name = "cs_formationequip_refine", cmd = 0x46b9 }, { name = "cs_alphaGer_bagList", cmd = 0x48a9 }] },
+  { id = "ger", scope = "core", default_enabled = true, function_types = [0x69], commands = [{ name = "cs_ger_standup", cmd = 0x28a7 }, { name = "cs_ger_unload", cmd = 0x28ed }, { name = "cs_ger_move_pos", cmd = 0x28a9 }, { name = "cs_ger_batch_uprank", cmd = 0x28fa }] },
+  { id = "trainer", scope = "core", default_enabled = true, function_types = [0x344], commands = [{ name = "cs_talent_get_info", cmd = 0x3909 }, { name = "cs_trainerprof_info", cmd = 0x40d9 }, { name = "cs_trSpecial_info", cmd = 0x3b61 }, { name = "cs_trainerRear_info", cmd = 0x41a3 }, { name = "cs_petRaise_info", cmd = 0x571d }] },
+  { id = "shop", scope = "core", default_enabled = true, function_types = [0x6d, 0x68, 0x322, 0x332], commands = [{ name = "cs_box_free_info", cmd = 0x2eef }, { name = "cs_box_shop_info", cmd = 0x2ee7 }, { name = "cs_sign_reward_info", cmd = 0x50dd }, { name = "cs_dSign_info", cmd = 0x4206 }] },
+  { id = "social", scope = "core", default_enabled = true, function_types = [0x6b, 0x12e], commands = [{ name = "cs_hist_get_list", cmd = 0x2ced }, { name = "cs_mail_draw_reward", cmd = 0x2c8e }, { name = "cs_friend_get_list", cmd = 0x2db5 }, { name = "cs_talk_world", cmd = 0x3139 }, { name = "cs_rate_info", cmd = 0x5b69 }] },
+  { id = "task", scope = "core", default_enabled = true, function_types = [0x65, 0x72, 0x350], commands = [{ name = "cs_task_get_info", cmd = 0x4e87 }, { name = "cs_task_operate", cmd = 0x4e89 }, { name = "cs_gather_get_list", cmd = 0x2d51 }, { name = "cs_gerBook_info", cmd = 0x5aa1 }, { name = "cs_medal_info", cmd = 0x4d59 }] },
+  { id = "dungeon", scope = "core", default_enabled = true, function_types = [0x130, 0x323], commands = [{ name = "cs_battle_info", cmd = 0x27db }, { name = "cs_battle_challenge", cmd = 0x27de }, { name = "cs_battle_dungeon_raids", cmd = 0x27e6 }, { name = "cs_battle_star_reward", cmd = 0x27e9 }] },
+  { id = "arena", scope = "core", default_enabled = true, function_types = [0x32d], commands = [{ name = "cs_battle_dojang_info", cmd = 0x27f5 }, { name = "cs_pvp_fight", cmd = 0x2a34 }, { name = "cs_pvp_free_fight", cmd = 0x2a3b }] },
+  { id = "homeland", scope = "core", default_enabled = true, function_types = [0x191], commands = [{ name = "cs_home_info", cmd = 0x5141 }, { name = "cs_home_build", cmd = 0x5143 }, { name = "cs_homestead_get_info", cmd = 0x4eed }, { name = "cs_homeboss_attack", cmd = 0x3d59 }] },
+  { id = "battle", scope = "core", default_enabled = true, commands = [] },
+  { id = "feature_flags", scope = "core", default_enabled = true, commands = [] },
+  { id = "karos", scope = "admission", admission_task = "ADMIT-01", default_enabled = false, commands = [{ name = "cs_carlos_info", cmd = 0x39d7 }, { name = "cs_carlos_mov", cmd = 0x39e6 }, { name = "cs_carlos_attack", cmd = 0x39e8 }] },
+  { id = "dragon_relic", scope = "admission", admission_task = "ADMIT-02", default_enabled = false, commands = [{ name = "cs_carlos_relic_info", cmd = 0x3a0f }, { name = "cs_carlos_relic_active", cmd = 0x3a1a }, { name = "cs_carlos_relic_attack", cmd = 0x3a18 }] },
+  { id = "guild", scope = "admission", admission_task = "ADMIT-03", default_enabled = false, commands = [{ name = "cs_family_get_info", cmd = 0x3405 }, { name = "cs_family_worship", cmd = 0x343a }, { name = "cs_family_worship_fight", cmd = 0x343c }] },
+  { id = "double_match", scope = "admission", admission_task = "ADMIT-04", default_enabled = false, commands = [{ name = "cs_doublematch_sign", cmd = 0x52db }, { name = "cs_doublematch_roleinfo", cmd = 0x52e1 }, { name = "cs_doublematch_lineup", cmd = 0x52d3 }, { name = "cs_doublematch_update_lineup", cmd = 0x52d8 }] },
+  { id = "bounty", scope = "admission", admission_task = "ADMIT-05", default_enabled = false, commands = [{ name = "cs_bounty_self_info", cmd = 0x3bc7 }, { name = "cs_bounty_changllenge", cmd = 0x3bca }, { name = "cs_bounty_buy_times", cmd = 0x3bcc }] },
+  { id = "special_training", scope = "admission", admission_task = "ADMIT-06", default_enabled = false, commands = [{ name = "cs_special_training_info", cmd = 0x5bcd }, { name = "cs_special_training_study", cmd = 0x5bd3 }, { name = "cs_special_training_fight", cmd = 0x5bd1 }] },
+  { id = "event_battle", scope = "admission", admission_task = "ADMIT-07", default_enabled = false, commands = [{ name = "cs_nanm_open", cmd = 0x3071 }, { name = "cs_nanm_buff", cmd = 0x3075 }, { name = "cs_nanm_fight", cmd = 0x308f }] },
+]
+
+# Commands and dead entries excluded by PRD §3.4.
+[excluded]
+commands = [
+  { name = "cs_account_demo", cmd = 0x2722 },
+  { name = "cs_item_compound", cmd = 0x2987 },
+  { name = "cs_item_use_info", cmd = 0x298d },
+  { name = "cs_battle_perfect_reward", cmd = 0x27e0 },
+  { name = "cs_battle_get_boss_reward_info", cmd = 0x27f3 },
+  { name = "cs_ger_set_body", cmd = 0x28f6 },
+  { name = "cs_alphaGer_level_up", cmd = 0x48b5 },
+  { name = "cs_home_up_stage", cmd = 0x5145 },
+  { name = "cs_soulEquip_fuse", cmd = 0x60e1 },
+  { name = "cs_soulEquip_fuse_commit", cmd = 0x60e3 },
+  { name = "cs_soulEquip_item", cmd = 0x60e5 },
+  { name = "cs_soulEquip_reforge", cmd = 0x60e7 },
+  { name = "cs_soulEquip_refine", cmd = 0x60e9 },
+  { name = "cs_soulEquip_extract", cmd = 0x60eb },
+  { name = "cs_soulEquip_refine_commit", cmd = 0x60ef },
+]
+
