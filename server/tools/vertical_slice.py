@@ -354,6 +354,10 @@ def sign_month_ger(month: int) -> int:
 
 CMD_VERSION = 0x300D
 CMD_LOGIN = 0x2711
+CMD_ACCOUNT_HEART = 0x271D
+CMD_ROLE_NAME_CHECK = 0x2720
+CMD_ACCOUNT_CREATE = 0x2713
+CMD_HIST_GET_LIST = 0x2CED
 CMD_ROLE_INFO = 0x2775
 CMD_GER_INFO = 0x28A1
 CMD_GER_DETAIL = 0x28B0
@@ -659,6 +663,8 @@ CMD_MAIL_GRANT = 0xF004
 CMD_ITEM_BAG = 0x2969
 CMD_ITEM_USE = 0x2979
 CMD_GER_POS_LIST = 0x28AB
+CMD_GER_LIEU_POS_LIST = 0x28D2
+CMD_GER_LIEU_INFO_LIST = 0x28DB
 CMD_GER_STANDUP = 0x28A7
 SC_GER_STANDUP = 0x28A8
 CMD_GER_MOVE_POS = 0x28A9
@@ -893,12 +899,14 @@ HOME_BUILD_TEST_TYPE = 4
 # replies as request+1: 0x3a0f -> 0x3a10, 0x3a11 -> 0x3a12.
 CMD_DRAGON_INFO = 0x3A0F
 CMD_DRAGON_WAR_INFO = 0x3A11
+SC_DRAGON_WAR_INFO = 0x3A12
 # The write half, also request+1: 报名 / 打岛 / 开箱 / 买次数 / 取消报名.
 CMD_DRAGON_SIGN = 0x3A0D
 CMD_DRAGON_ATTACK = 0x3A18
 CMD_DRAGON_OPEN_BOX = 0x3A1C
 CMD_DRAGON_BUY = 0x3A1F
 CMD_DRAGON_UNREQUEST = 0x3A21
+CMD_DRAGON_SELF = 0x3A23
 # 激活岛屿 / 角色详情 / 岛屿详情, all request+1. The last two are answered by
 # client-side stubs (sc_carlos_relic_role_dlt @0x1368ca0 and
 # sc_carlos_relic_island_detail @0x1369020 both return 1 without reading), so
@@ -1333,6 +1341,7 @@ Z_EQUIP_ADVANCE_GOLD = 10_000_000
 # refine share 0x46b8; 0x46ba confirm -> 0x46bb. Success/error statuses are
 # shifted by one relative to Z-equip (1 success, 2 invalid item, 3 bad slot/
 # pending, 4 material short, 5 failed; confirm 1/2/3).
+CMD_FORMATION_EQUIP_EFFECT = 0x46BC
 CMD_FORMATION_EQUIP_REFINE_ATTR = 0x46B7
 CMD_FORMATION_EQUIP_REFINE = 0x46B9
 SC_FORMATION_EQUIP_REFINE_ATTR = 0x46B8
@@ -3035,6 +3044,11 @@ triggered it, which is why call() can just buffer whatever is not its own
                                # CMD_GER_BOOK_INFO's reply, so call() breaks on its
                                # own reply before buffering.
                                0x5AAC, 0x5AA3, 0x5AB5,
+                               # 0x3A12 sc_carlos_relic_war_base_info is pre-pushed by
+                               # cs_carlos_relic_self; when it is the reply to
+                               # CMD_DRAGON_WAR_INFO the loop breaks on its own reply
+                               # before buffering.
+                               SC_DRAGON_WAR_INFO,
                                # 0x3A13 sc_carlos_relic_war_update: a 龙穴 attack
                                # refreshes the war map's aircraft list and the
                                # 攻打/伤害 counters behind its own reply, and 0x3A2F
@@ -22168,6 +22182,152 @@ def run(port: int, account: str) -> bool:
     bc.close()
 
     viewer.close()
+
+    # 51. Test-coverage backfill for eight audited commands that previously had no
+    # vertical_slice reference. Behaviour-neutral: each step only pins the existing
+    # wire shape/state transition observed from the shipped client handlers.
+    client.pushes.clear()
+    client.call(CMD_VERSION)
+
+    # 51a. cs_account_heart 0x271D -> 0x271E: u32 server timestamp on the IO thread.
+    heart_resp = client.call(CMD_ACCOUNT_HEART)
+    hr = Reader(heart_resp.payload)
+    heart_time = hr.u32()
+    heart_done = hr.pos == len(hr.data)
+    now_after = int(time.time())
+    failures += not step(
+        "cs_account_heart returns a current server timestamp",
+        heart_resp.cmd == 0x271E and heart_done
+        and abs(heart_time - now_after) <= 10,
+        f"cmd=0x{heart_resp.cmd:04x} time={heart_time} now={now_after} "
+        f"consumed={heart_done}")
+
+    # 51b. cs_hist_get_list 0x2CED {u8 type, u64 extra} -> 0x2CEE
+    # {u8 type, u8 clear_first=0, u16 count=0, u16 unread=0}. The shipped client
+    # asserts type in 1..5 and the server falls back to 4 outside that range.
+    hist_rows = []
+    for requested, expected_type in ((2, 2), (99, 4)):
+        hresp = client.call(CMD_HIST_GET_LIST,
+                            struct.pack(">BQ", requested, 0))
+        hrr = Reader(hresp.payload)
+        row = (hrr.u8(), hrr.u8(), hrr.u16(), hrr.u16())
+        consumed = hrr.pos == len(hrr.data)
+        hist_rows.append((requested, expected_type, hresp.cmd, row, consumed))
+    failures += not step(
+        "cs_hist_get_list echoes allowed mail types, falls back to 4 and returns "
+        "an empty history",
+        all(cmd == 0x2CEE and consumed and row == (want, 0, 0, 0)
+            for requested, want, cmd, row, consumed in hist_rows),
+        f"rows={hist_rows}")
+
+    # 51c. cs_ger_lieu_pos_list 0x28D2 -> 0x28D3 {u16 count=0, u8 saved=0}.
+    lp_resp = client.call(CMD_GER_LIEU_POS_LIST)
+    lpr = Reader(lp_resp.payload)
+    lp_count, lp_saved = lpr.u16(), lpr.u8()
+    lp_done = lpr.pos == len(lpr.data)
+    failures += not step(
+        "cs_ger_lieu_pos_list returns an empty well-formed lieutenant list",
+        lp_resp.cmd == 0x28D3 and lp_count == 0 and lp_saved == 0 and lp_done,
+        f"cmd=0x{lp_resp.cmd:04x} count={lp_count} saved={lp_saved} "
+        f"consumed={lp_done}")
+
+    # 51d. cs_ger_lieu_info_list 0x28DB -> 0x28DC {u16 count=0}.
+    li_resp = client.call(CMD_GER_LIEU_INFO_LIST)
+    lir = Reader(li_resp.payload)
+    li_count = lir.u16()
+    li_done = lir.pos == len(lir.data)
+    failures += not step(
+        "cs_ger_lieu_info_list returns an empty lieutenant stat list",
+        li_resp.cmd == 0x28DC and li_count == 0 and li_done,
+        f"cmd=0x{li_resp.cmd:04x} count={li_count} consumed={li_done}")
+
+    # 51e. cs_formationequip_effect 0x46BC {u8 formation} -> 0x46BD. The reply
+    # echoes 0 as 1, carries five effect slots and one active param on id 1.
+    def read_formation_effect(payload):
+        fr = Reader(payload)
+        fid = fr.u8()
+        rows = []
+        for _ in range(fr.u16()):
+            eid = fr.u8()
+            active = fr.u8()
+            vals = [fr.u64() for _ in range(fr.u16())]
+            types = [fr.u8() for _ in range(fr.u16())]
+            rows.append((eid, active, vals, types))
+        return fid, rows, fr.u8(), fr.pos == len(fr.data)
+
+    fe0 = read_formation_effect(
+        client.call(CMD_FORMATION_EQUIP_EFFECT, bytes([0])).payload)
+    fe3 = read_formation_effect(
+        client.call(CMD_FORMATION_EQUIP_EFFECT, bytes([3])).payload)
+    fe_want_rows = [(1, 1, [10], [1])] + [
+        (eid, 0, [], []) for eid in range(2, 6)]
+    failures += not step(
+        "cs_formationequip_effect echoes the formation and serves ids 1..5 with "
+        "one unlocked effect",
+        fe0 == (1, fe_want_rows, 0, True)
+        and fe3 == (3, fe_want_rows, 0, True),
+        f"zero={fe0} three={fe3}")
+
+    # 51f. cs_rolename_check 0x2720 {string name} -> 0x2721 {u8 1}, then
+    # cs_account_create 0x2713 (empty) -> 0x2714 {u8 1}; role_info must show the
+    # pending name after the create.
+    snap_before_rename = role_snapshot(client)
+    new_role_name = "R" + str(snap_before_rename["uid"] % 1000000)
+    rn_name = new_role_name.encode()
+    rn_resp = client.call(CMD_ROLE_NAME_CHECK,
+                          struct.pack(">H", len(rn_name)) + rn_name)
+    rn_r = Reader(rn_resp.payload)
+    rn_status = rn_r.u8()
+    rn_done = rn_r.pos == len(rn_r.data)
+    ac_resp = client.call(CMD_ACCOUNT_CREATE)
+    ac_r = Reader(ac_resp.payload)
+    ac_status = ac_r.u8()
+    ac_done = ac_r.pos == len(ac_r.data)
+    snap_renamed = role_snapshot(client)
+    failures += not step(
+        "cs_rolename_check + cs_account_create rename the role and role_info "
+        "reports the new name",
+        rn_resp.cmd == 0x2721 and rn_status == 1 and rn_done
+        and ac_resp.cmd == 0x2714 and ac_status == 1 and ac_done
+        and snap_renamed["uid"] == snap_before_rename["uid"]
+        and snap_renamed["name"] == new_role_name
+        and snap_renamed["consumed"],
+        f"rn=({rn_resp.cmd:#x},{rn_status},{rn_done}) "
+        f"ac=({ac_resp.cmd:#x},{ac_status},{ac_done}) "
+        f"name={snap_before_rename['name']}->{snap_renamed['name']} "
+        f"want={new_role_name}")
+
+    # 51g. cs_carlos_relic_self 0x3A23 -> 0x3A24: full PM_Carlos_Player::update
+    # row (u32 roleID/serverID, four u16 positions, four u8 flags, u32 reborn,
+    # string name, u32 startSec, u128 power, u16 level/speed/skillCount). Keep
+    # this last because OnDragonSelf also queues sc_carlos_relic_war_info 0x3A12.
+    ds_resp = client.call(CMD_DRAGON_SELF)
+    dsr = Reader(ds_resp.payload)
+    ds_row = {
+        "role_id": dsr.u32(), "server_id": dsr.u32(),
+        "start_x": dsr.u16(), "start_y": dsr.u16(),
+        "end_x": dsr.u16(), "end_y": dsr.u16(),
+        "fly": dsr.u8(), "type": dsr.u8(), "target": dsr.u8(),
+        "blood": dsr.u8(), "reborn": dsr.u32(), "name": dsr.string(),
+        "start_sec": dsr.u32(), "power": dsr.u128(),
+        "level": dsr.u16(), "speed": dsr.u16(), "skills": dsr.u16(),
+    }
+    ds_done = dsr.pos == len(dsr.data)
+    failures += not step(
+        "cs_carlos_relic_self returns the caller's full plane update row",
+        ds_resp.cmd == 0x3A24 and ds_done
+        and ds_row["role_id"] == snap_renamed["uid"]
+        and ds_row["server_id"] == DRAGON_ZONE
+        and ds_row["name"] == new_role_name
+        and ds_row["fly"] == DRAGON_AIRCRAFT_ID
+        and ds_row["type"] == 0
+        and ds_row["blood"] == DRAGON_PLANE_BLOOD
+        and ds_row["level"] == snap_renamed["level"]
+        and ds_row["speed"] == DRAGON_PLANE_SPEED * 10
+        and ds_row["power"] > 0
+        and ds_row["skills"] == 0,
+        f"cmd=0x{ds_resp.cmd:04x} done={ds_done} row={ds_row}")
+
     client.close()
     print(f"\n{'ALL CHECKS PASSED' if failures == 0 else str(failures) + ' CHECK(S) FAILED'}")
     return failures == 0

@@ -2,7 +2,7 @@
 
 > 目标：在进入服务器/客户端代码整理前，把“主流程可进入的养成 + 核心战斗 + 经济闭环”
 > 全部做成真实协议、真实状态与持久化断言；其它活动/跨服/排行长尾只登记，不阻塞冻结。
-> 基线（当前）：schema **v86**，`vertical_slice` **577 PASS**，`persistence_check` **543 PASS**,
+> 基线（当前）：schema **v86**，`vertical_slice` **584 PASS**（含整理期 8 条已审计命令回归补齐），`persistence_check` **543 PASS**,
 > `stub_report --no-log` **401 implemented / 855 stubs**。
 >
 > 说明：`callers` 来自 `reverse/code/readable/<owner>/<name>.c` 的静态调用数量，
