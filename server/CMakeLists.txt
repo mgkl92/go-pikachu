@@ -72,4 +72,8 @@ if(PKQGO_BUILD_TESTS)
   add_executable(pkqgo_cli_test tests/unit/cli_test.cc)
   target_link_libraries(pkqgo_cli_test PRIVATE pkqgo_server_app GTest::gtest_main)
   gtest_discover_tests(pkqgo_cli_test)
+
+  add_executable(pkqgo_result_test tests/unit/result_test.cc)
+  target_link_libraries(pkqgo_result_test PRIVATE pkqgo_server_app GTest::gtest_main)
+  gtest_discover_tests(pkqgo_result_test)
 endif()

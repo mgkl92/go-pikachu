@@ -127,7 +127,7 @@
 
 | ID | 任务目标与内容 | 改动白名单 | 验收标准 | 依赖 | 预算 |
 |---|---|---|---|---|---|
-| `N-01` | 关联 FR-020/030：实现轻量 `Status` 与 `Result<T>`（`std::variant<T, Error>`，零异常） | `src/base/result.h`、`tests/unit/result_test.cc` | 正常值、移动值、`Result<std::unique_ptr<T>>`、错误码透传单测通过；不抛异常 | `P0-03` | ≤ 120 行 |
+| `N-01` | 关联 FR-020/030：实现轻量 `Status` 与 `Result<T>`（`std::variant<T, Status>`，零异常） | `src/base/result.h`、`tests/unit/result_test.cc` | 正常值、移动值、`Result<std::unique_ptr<T>>`、错误码透传单测通过；不抛异常 | `P0-03` | ≤ 120 行 |
 | `N-02` | 关联 FR-020：`ByteReader` 基础部分（`ok()` 粘性错误、`ReadU8/16/32/64`、`Skip`、剩余字节数） | `src/wire/byte_reader.h/.cc`、`byte_reader_test.cc` | 大端正确；截断后所有后续读取安全返回 0 且 `pos` 不越界；测试含逐字节截断参数化用例 | `N-01` | ≤ 180 行 |
 | `N-03` | 关联 FR-020：补齐 `ByteReader` 的 `ReadU128`、`ReadStrBe`（`string_view` 零拷贝）、`PeekU8`、`ReadCount`（校验最小元素字节数与硬上限） | `src/wire/byte_reader.h/.cc`（仅增量方法）、测试文件 | `u128` 高低 64 位无精度丢失；畸形超大 count（如 `0xFFFF` 配 4 字节余量）立即置错；peek 不移动游标 | `N-02` | ≤ 180 行 |
 | `N-04` | 关联 FR-020：`ByteWriter`（写原语、`u128`、`[u16 len]` 字符串、预分配 reserve、`TakeBytes`） | `src/wire/byte_writer.h/.cc`、测试文件 | 写超长字符串（>65535 字节）返回失败状态；与 `ByteReader` 往返一致；固定 hex golden 对拍通过 | `N-03` | ≤ 200 行 |
