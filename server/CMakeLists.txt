@@ -105,4 +105,14 @@ if(PKQGO_BUILD_TESTS)
     PRIVATE pkqgo_server_app GTest::gtest_main
   )
   gtest_discover_tests(pkqgo_frame_test)
+
+  add_executable(pkqgo_wire_vectors_test tests/unit/wire_vectors_test.cc)
+  target_link_libraries(
+    pkqgo_wire_vectors_test
+    PRIVATE pkqgo_server_app GTest::gtest_main
+  )
+  target_compile_definitions(pkqgo_wire_vectors_test PRIVATE
+    PKQGO_WIRE_VECTORS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/wire_vectors.json"
+  )
+  gtest_discover_tests(pkqgo_wire_vectors_test)
 endif()

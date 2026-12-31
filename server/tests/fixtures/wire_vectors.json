@@ -1,0 +1,22 @@
+{
+  "schema": "pkqgo-wire-vectors-v1",
+  "vectors": [
+    {"name": "u8_zero", "kind": "u8", "value_hex": "00", "hex": "00"},
+    {"name": "u8_max", "kind": "u8", "value_hex": "ff", "hex": "ff"},
+    {"name": "u16_1234", "kind": "u16", "value_hex": "1234", "hex": "1234"},
+    {"name": "u16_max", "kind": "u16", "value_hex": "ffff", "hex": "ffff"},
+    {"name": "u32_89abcdef", "kind": "u32", "value_hex": "89abcdef", "hex": "89abcdef"},
+    {"name": "u32_max", "kind": "u32", "value_hex": "ffffffff", "hex": "ffffffff"},
+    {"name": "u64_0123456789abcdef", "kind": "u64", "value_hex": "0123456789abcdef", "hex": "0123456789abcdef"},
+    {"name": "u64_max", "kind": "u64", "value_hex": "ffffffffffffffff", "hex": "ffffffffffffffff"},
+    {"name": "u128_112233445566778899aabbccddeeff00", "kind": "u128", "value_hex": "112233445566778899aabbccddeeff00", "hex": "112233445566778899aabbccddeeff00"},
+    {"name": "u128_max", "kind": "u128", "value_hex": "ffffffffffffffffffffffffffffffff", "hex": "ffffffffffffffffffffffffffffffff"},
+    {"name": "string_empty", "kind": "string", "text": "", "hex": "0000"},
+    {"name": "string_ascii_hello", "kind": "string", "text": "hello", "hex": "000568656c6c6f"},
+    {"name": "string_utf8_chinese", "kind": "string", "text": "中文", "hex": "0006e4b8ade69687"},
+    {"name": "frame_c2s_payload", "kind": "frame", "direction": "c2s", "command_hex": "1234", "payload_hex": "aabb", "hex": "0007001234aabb"},
+    {"name": "frame_c2s_empty", "kind": "frame", "direction": "c2s", "command_hex": "0007", "payload_hex": "", "hex": "0005000007"},
+    {"name": "frame_s2c_payload", "kind": "frame", "direction": "s2c", "command_hex": "5678", "payload_hex": "deadbeef", "hex": "0000000b005678deadbeef"},
+    {"name": "frame_s2c_empty", "kind": "frame", "direction": "s2c", "command_hex": "0102", "payload_hex": "", "hex": "00000007000102"}
+  ]
+}
