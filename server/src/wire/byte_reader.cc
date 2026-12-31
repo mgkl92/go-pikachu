@@ -22,7 +22,7 @@ size_t ByteReader::remaining() const noexcept {
   return data_.size() - position_;
 }
 
-bool ByteReader::CheckAvailable(
+bool ByteReader::CheckAvailableBytes(
     size_t count
 ) noexcept {
   if (!ok_) {
@@ -35,10 +35,23 @@ bool ByteReader::CheckAvailable(
   return true;
 }
 
+bool ByteReader::ReadPrefixU16(
+    size_t& start,
+    uint16_t& value
+) noexcept {
+  start = position_;
+  const uint64_t raw = ReadBigEndian(2);
+  if (!ok_) {
+    return false;
+  }
+  value = static_cast<uint16_t>(raw);
+  return true;
+}
+
 uint64_t ByteReader::ReadBigEndian(
     size_t byte_count
 ) noexcept {
-  if (!CheckAvailable(byte_count)) {
+  if (!CheckAvailableBytes(byte_count)) {
     return 0;
   }
   uint64_t value = 0;
@@ -67,7 +80,7 @@ uint64_t ByteReader::ReadU64() noexcept {
 }
 
 base::UInt128 ByteReader::ReadU128() noexcept {
-  if (!CheckAvailable(16)) {
+  if (!CheckAvailableBytes(16)) {
     return {};
   }
   const uint64_t high = ReadBigEndian(8);
@@ -75,13 +88,13 @@ base::UInt128 ByteReader::ReadU128() noexcept {
   return {high, low};
 }
 
-std::string_view ByteReader::ReadStrBe() noexcept {
-  const size_t start = position_;
-  const uint16_t length = static_cast<uint16_t>(ReadBigEndian(2));
-  if (!ok_) {
+std::string_view ByteReader::ReadStringBigEndian() noexcept {
+  size_t start = 0;
+  uint16_t length = 0;
+  if (!ReadPrefixU16(start, length)) {
     return {};
   }
-  if (!CheckAvailable(length)) {
+  if (!CheckAvailableBytes(length)) {
     position_ = start;
     return {};
   }
@@ -93,26 +106,29 @@ std::string_view ByteReader::ReadStrBe() noexcept {
 }
 
 uint8_t ByteReader::PeekU8() noexcept {
-  if (!CheckAvailable(1)) {
+  if (!CheckAvailableBytes(1)) {
     return 0;
   }
   return std::to_integer<uint8_t>(data_[position_]);
 }
 
 size_t ByteReader::ReadCount(
-    size_t min_element_bytes,
-    size_t max_count
+    CountLimits limits
 ) noexcept {
-  const size_t start = position_;
-  const uint64_t raw_count = ReadBigEndian(2);
-  if (!ok_) {
+  if (limits.min_element_bytes == 0) {
+    ok_ = false;
     return 0;
   }
-  const size_t count = static_cast<size_t>(raw_count);
+  size_t start = 0;
+  uint16_t raw_count = 0;
+  if (!ReadPrefixU16(start, raw_count)) {
+    return 0;
+  }
+  const size_t count = raw_count;
   const size_t remaining_bytes = data_.size() - position_;
   const bool exceeds_remaining =
-      min_element_bytes > 0 && count > remaining_bytes / min_element_bytes;
-  if (count > max_count || exceeds_remaining) {
+      count > remaining_bytes / limits.min_element_bytes;
+  if (count > limits.max_count || exceeds_remaining) {
     ok_ = false;
     position_ = start;
     return 0;
@@ -123,7 +139,7 @@ size_t ByteReader::ReadCount(
 void ByteReader::Skip(
     size_t count
 ) noexcept {
-  if (!CheckAvailable(count)) {
+  if (!CheckAvailableBytes(count)) {
     return;
   }
   position_ += count;

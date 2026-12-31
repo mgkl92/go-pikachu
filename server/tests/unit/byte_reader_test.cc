@@ -12,6 +12,7 @@ namespace {
 
 using mkgl::pkqgo::base::UInt128;
 using mkgl::pkqgo::wire::ByteReader;
+using mkgl::pkqgo::wire::CountLimits;
 
 std::array<std::byte, 15> MakeSample() {
   return {
@@ -154,7 +155,7 @@ TEST(ByteReaderTest, ReadU128TruncationFailsWithoutMoving) {
   EXPECT_EQ(reader.remaining(), 15);
 }
 
-TEST(ByteReaderTest, ReadStrBeReturnsZeroCopyView) {
+TEST(ByteReaderTest, ReadStringBigEndianReturnsZeroCopyView) {
   const std::array<std::byte, 12> bytes = {
       std::byte{0x00},
       std::byte{0x05},
@@ -171,32 +172,32 @@ TEST(ByteReaderTest, ReadStrBeReturnsZeroCopyView) {
   };
   ByteReader reader(bytes);
 
-  const std::string_view first = reader.ReadStrBe();
+  const std::string_view first = reader.ReadStringBigEndian();
   EXPECT_EQ(first, "hello");
   EXPECT_EQ(first.data(), reinterpret_cast<const char*>(bytes.data() + 2));
   EXPECT_EQ(reader.position(), 7);
 
-  const std::string_view second = reader.ReadStrBe();
+  const std::string_view second = reader.ReadStringBigEndian();
   EXPECT_EQ(second, "abc");
   EXPECT_EQ(reader.position(), 12);
   EXPECT_TRUE(reader.ok());
   EXPECT_EQ(reader.remaining(), 0);
 }
 
-TEST(ByteReaderTest, ReadStrBeHandlesEmptyString) {
+TEST(ByteReaderTest, ReadStringBigEndianHandlesEmptyString) {
   const std::array<std::byte, 2> bytes = {
       std::byte{0x00},
       std::byte{0x00},
   };
   ByteReader reader(bytes);
 
-  const std::string_view value = reader.ReadStrBe();
+  const std::string_view value = reader.ReadStringBigEndian();
   EXPECT_TRUE(value.empty());
   EXPECT_TRUE(reader.ok());
   EXPECT_EQ(reader.position(), 2);
 }
 
-TEST(ByteReaderTest, ReadStrBeTruncationSetsStickyError) {
+TEST(ByteReaderTest, ReadStringBigEndianTruncationSetsStickyError) {
   const std::array<std::byte, 5> bytes = {
       std::byte{0x00},
       std::byte{0x05},
@@ -206,7 +207,7 @@ TEST(ByteReaderTest, ReadStrBeTruncationSetsStickyError) {
   };
   ByteReader reader(bytes);
 
-  EXPECT_TRUE(reader.ReadStrBe().empty());
+  EXPECT_TRUE(reader.ReadStringBigEndian().empty());
   EXPECT_FALSE(reader.ok());
   EXPECT_EQ(reader.position(), 0);
   EXPECT_EQ(reader.remaining(), 5);
@@ -246,7 +247,9 @@ TEST(ByteReaderTest, ReadCountAcceptsValidCount) {
   };
   ByteReader reader(bytes);
 
-  EXPECT_EQ(reader.ReadCount(2, 10), 2);
+  EXPECT_EQ(
+      reader.ReadCount(CountLimits{.min_element_bytes = 2, .max_count = 10}), 2
+  );
   EXPECT_TRUE(reader.ok());
   EXPECT_EQ(reader.position(), 2);
   EXPECT_EQ(reader.remaining(), 4);
@@ -263,7 +266,12 @@ TEST(ByteReaderTest, ReadCountRejectsMalformedLargeCount) {
   };
   ByteReader reader(bytes);
 
-  EXPECT_EQ(reader.ReadCount(1, 100000), 0);
+  EXPECT_EQ(
+      reader.ReadCount(
+          CountLimits{.min_element_bytes = 1, .max_count = 100000}
+      ),
+      0
+  );
   EXPECT_FALSE(reader.ok());
   EXPECT_EQ(reader.position(), 0);
   EXPECT_EQ(reader.remaining(), 6);
@@ -278,7 +286,9 @@ TEST(ByteReaderTest, ReadCountRejectsExceedingMaxCount) {
   };
   ByteReader reader(bytes);
 
-  EXPECT_EQ(reader.ReadCount(0, 4), 0);
+  EXPECT_EQ(
+      reader.ReadCount(CountLimits{.min_element_bytes = 1, .max_count = 4}), 0
+  );
   EXPECT_FALSE(reader.ok());
   EXPECT_EQ(reader.position(), 0);
 }
@@ -293,7 +303,9 @@ TEST(ByteReaderTest, ReadCountRejectsInsufficientRemainingBytes) {
   };
   ByteReader reader(bytes);
 
-  EXPECT_EQ(reader.ReadCount(2, 10), 0);
+  EXPECT_EQ(
+      reader.ReadCount(CountLimits{.min_element_bytes = 2, .max_count = 10}), 0
+  );
   EXPECT_FALSE(reader.ok());
   EXPECT_EQ(reader.position(), 0);
 }
@@ -305,9 +317,49 @@ TEST(ByteReaderTest, ReadCountAllowsZero) {
   };
   ByteReader reader(bytes);
 
-  EXPECT_EQ(reader.ReadCount(4, 10), 0);
+  EXPECT_EQ(
+      reader.ReadCount(CountLimits{.min_element_bytes = 4, .max_count = 10}), 0
+  );
   EXPECT_TRUE(reader.ok());
   EXPECT_EQ(reader.position(), 2);
+}
+
+TEST(ByteReaderTest, ReadStringBigEndianRejectsTruncatedLengthPrefix) {
+  const std::array<std::byte, 1> bytes = {
+      std::byte{0x00},
+  };
+  ByteReader reader(bytes);
+
+  EXPECT_TRUE(reader.ReadStringBigEndian().empty());
+  EXPECT_FALSE(reader.ok());
+  EXPECT_EQ(reader.position(), 0);
+  EXPECT_EQ(reader.remaining(), 1);
+}
+
+TEST(ByteReaderTest, ReadCountRejectsTruncatedPrefix) {
+  const std::array<std::byte, 1> bytes = {
+      std::byte{0x00},
+  };
+  ByteReader reader(bytes);
+
+  const CountLimits limits{.min_element_bytes = 2, .max_count = 10};
+  EXPECT_EQ(reader.ReadCount(limits), 0);
+  EXPECT_FALSE(reader.ok());
+  EXPECT_EQ(reader.position(), 0);
+  EXPECT_EQ(reader.remaining(), 1);
+}
+
+TEST(ByteReaderTest, ReadCountRejectsZeroMinElementBytes) {
+  const std::array<std::byte, 2> bytes = {
+      std::byte{0x00},
+      std::byte{0x01},
+  };
+  ByteReader reader(bytes);
+
+  const CountLimits limits{.min_element_bytes = 0, .max_count = 10};
+  EXPECT_EQ(reader.ReadCount(limits), 0);
+  EXPECT_FALSE(reader.ok());
+  EXPECT_EQ(reader.position(), 0);
 }
 
 }  // namespace

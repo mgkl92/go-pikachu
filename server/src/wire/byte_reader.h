@@ -10,6 +10,11 @@
 
 namespace mkgl::pkqgo::wire {
 
+struct CountLimits {
+  size_t min_element_bytes = 1;
+  size_t max_count = 0;
+};
+
 class ByteReader {
 public:
   explicit ByteReader(
@@ -37,19 +42,25 @@ public:
   uint32_t ReadU32() noexcept;
   uint64_t ReadU64() noexcept;
   base::UInt128 ReadU128() noexcept;
-  std::string_view ReadStrBe() noexcept;
+  // Returned view aliases the input buffer and must not outlive it.
+  std::string_view ReadStringBigEndian() noexcept;
+  // Views the next byte without advancing; EOF sets the sticky error.
   uint8_t PeekU8() noexcept;
+  // Reads a u16 BE count with minimum-element and hard-limit checks.
   size_t ReadCount(
-      size_t min_element_bytes,
-      size_t max_count
+      CountLimits limits
   ) noexcept;
   void Skip(
       size_t count
   ) noexcept;
 
 private:
-  bool CheckAvailable(
+  bool CheckAvailableBytes(
       size_t count
+  ) noexcept;
+  bool ReadPrefixU16(
+      size_t& start,
+      uint16_t& value
   ) noexcept;
   uint64_t ReadBigEndian(
       size_t byte_count
