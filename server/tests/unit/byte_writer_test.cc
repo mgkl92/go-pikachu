@@ -15,8 +15,9 @@ using mkgl::pkqgo::base::UInt128;
 using mkgl::pkqgo::wire::ByteReader;
 using mkgl::pkqgo::wire::ByteWriter;
 
-TEST(ByteWriterTest, WritesGoldenBigEndianBytes) {
-  ByteWriter writer;
+void WriteScalarSample(
+    ByteWriter& writer
+) {
   writer.WriteU8(0x7f);
   writer.WriteU16(0x1234);
   writer.WriteU32(0x89abcdef);
@@ -27,6 +28,11 @@ TEST(ByteWriterTest, WritesGoldenBigEndianBytes) {
           .low = 0x99aabbccddeeff00ULL,
       }
   );
+}
+
+TEST(ByteWriterTest, WritesGoldenBigEndianBytes) {
+  ByteWriter writer;
+  WriteScalarSample(writer);
   const Status status = writer.WriteStringBigEndian("hello");
   ASSERT_TRUE(status.ok());
 
@@ -48,28 +54,19 @@ TEST(ByteWriterTest, WritesGoldenBigEndianBytes) {
 TEST(ByteWriterTest, RoundTripsWithByteReader) {
   ByteWriter writer;
   writer.Reserve(128);
-  writer.WriteU8(0xab);
-  writer.WriteU16(0x1234);
-  writer.WriteU32(0x89abcdef);
-  writer.WriteU64(0x0123456789abcdef);
-  writer.WriteU128(
-      UInt128{
-          .high = 0x0102030405060708ULL,
-          .low = 0x090a0b0c0d0e0f10ULL,
-      }
-  );
+  WriteScalarSample(writer);
   const Status status = writer.WriteStringBigEndian("hello");
   ASSERT_TRUE(status.ok());
 
   const std::vector<std::byte> bytes = writer.TakeBytes();
   ByteReader reader(bytes);
-  EXPECT_EQ(reader.ReadU8(), 0xab);
+  EXPECT_EQ(reader.ReadU8(), 0x7f);
   EXPECT_EQ(reader.ReadU16(), 0x1234);
   EXPECT_EQ(reader.ReadU32(), 0x89abcdef);
   EXPECT_EQ(reader.ReadU64(), 0x0123456789abcdef);
   const UInt128 read = reader.ReadU128();
-  EXPECT_EQ(read.high, 0x0102030405060708ULL);
-  EXPECT_EQ(read.low, 0x090a0b0c0d0e0f10ULL);
+  EXPECT_EQ(read.high, 0x1122334455667788ULL);
+  EXPECT_EQ(read.low, 0x99aabbccddeeff00ULL);
   EXPECT_EQ(reader.ReadStringBigEndian(), "hello");
   EXPECT_TRUE(reader.ok());
   EXPECT_EQ(reader.remaining(), 0);
@@ -109,6 +106,50 @@ TEST(ByteWriterTest, AcceptsMaximumLengthString) {
   EXPECT_EQ(bytes[1], std::byte{0xff});
   EXPECT_EQ(bytes[2], std::byte{0x7a});
   EXPECT_EQ(bytes.back(), std::byte{0x7a});
+}
+
+TEST(ByteWriterTest, WritesUtf8StringLengthInBytes) {
+  ByteWriter writer;
+  const Status status = writer.WriteStringBigEndian("中文");
+  ASSERT_TRUE(status.ok());
+  const std::vector<std::byte> expected = {
+      std::byte{0x00},
+      std::byte{0x06},
+      std::byte{0xe4},
+      std::byte{0xb8},
+      std::byte{0xad},
+      std::byte{0xe6},
+      std::byte{0x96},
+      std::byte{0x87},
+  };
+  EXPECT_EQ(writer.TakeBytes(), expected);
+}
+
+TEST(ByteWriterTest, ReserveKeepsWritesIntact) {
+  ByteWriter writer;
+  writer.Reserve(1024);
+  writer.WriteU16(0x1234);
+  const std::vector<std::byte> expected = {
+      std::byte{0x12},
+      std::byte{0x34},
+  };
+  EXPECT_EQ(writer.TakeBytes(), expected);
+}
+
+TEST(ByteWriterTest, TakeBytesEmptiesBufferForReuse) {
+  ByteWriter writer;
+  writer.WriteU16(0x1234);
+  const std::vector<std::byte> first = {
+      std::byte{0x12},
+      std::byte{0x34},
+  };
+  EXPECT_EQ(writer.TakeBytes(), first);
+  writer.WriteU16(0x5678);
+  const std::vector<std::byte> second = {
+      std::byte{0x56},
+      std::byte{0x78},
+  };
+  EXPECT_EQ(writer.TakeBytes(), second);
 }
 
 }  // namespace

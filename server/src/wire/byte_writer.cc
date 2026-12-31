@@ -21,39 +21,28 @@ void ByteWriter::Reserve(
   buffer_.reserve(capacity);
 }
 
-void ByteWriter::WriteBigEndian(
-    uint64_t value,
-    size_t byte_count
-) {
-  for (size_t i = byte_count; i > 0; --i) {
-    const size_t shift = (i - 1) * 8;
-    const uint8_t byte = static_cast<uint8_t>((value >> shift) & 0xff);
-    buffer_.push_back(static_cast<std::byte>(byte));
-  }
-}
-
 void ByteWriter::WriteU8(
     uint8_t value
 ) {
-  WriteBigEndian(value, 1);
+  WriteBigEndian(value);
 }
 
 void ByteWriter::WriteU16(
     uint16_t value
 ) {
-  WriteBigEndian(value, 2);
+  WriteBigEndian(value);
 }
 
 void ByteWriter::WriteU32(
     uint32_t value
 ) {
-  WriteBigEndian(value, 4);
+  WriteBigEndian(value);
 }
 
 void ByteWriter::WriteU64(
     uint64_t value
 ) {
-  WriteBigEndian(value, 8);
+  WriteBigEndian(value);
 }
 
 void ByteWriter::WriteU128(
@@ -79,7 +68,9 @@ base::Status ByteWriter::WriteStringBigEndian(
 }
 
 std::vector<std::byte> ByteWriter::TakeBytes() noexcept {
-  return std::move(buffer_);
+  std::vector<std::byte> bytes = std::move(buffer_);
+  buffer_.clear();
+  return bytes;
 }
 
 }  // namespace mkgl::pkqgo::wire

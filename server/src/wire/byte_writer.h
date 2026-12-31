@@ -11,6 +11,8 @@
 
 namespace mkgl::pkqgo::wire {
 
+// Storage growth may throw std::bad_alloc; only WriteStringBigEndian returns
+// Status for protocol-level length failures.
 class ByteWriter {
 public:
   ByteWriter() = default;
@@ -48,13 +50,20 @@ public:
   base::Status WriteStringBigEndian(
       std::string_view value
   );
+  // Moves out the buffer and leaves the writer empty for reuse.
   std::vector<std::byte> TakeBytes() noexcept;
 
 private:
+  template <typename T>
   void WriteBigEndian(
-      uint64_t value,
-      size_t byte_count
-  );
+      T value
+  ) {
+    for (size_t i = sizeof(T); i > 0; --i) {
+      const size_t shift = (i - 1) * 8;
+      const uint8_t byte = static_cast<uint8_t>((value >> shift) & 0xff);
+      buffer_.push_back(static_cast<std::byte>(byte));
+    }
+  }
 
   std::vector<std::byte> buffer_;
 };
