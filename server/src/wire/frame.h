@@ -1,0 +1,73 @@
+#ifndef PKQGO_SERVER_SRC_WIRE_FRAME_H_
+#define PKQGO_SERVER_SRC_WIRE_FRAME_H_
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+#include "base/result.h"
+
+namespace mkgl::pkqgo::wire {
+
+inline constexpr size_t kClientToServerHeaderSize = 5;
+inline constexpr size_t kServerToClientHeaderSize = 7;
+inline constexpr size_t kDefaultMaxFrameBytes = 256 * 1024;
+
+enum class FrameDirection {
+  kClientToServer,
+  kServerToClient,
+};
+
+struct Frame {
+  uint16_t command = 0;
+  std::vector<std::byte> payload;
+};
+
+base::Result<std::vector<std::byte>> EncodeFrame(
+    FrameDirection direction,
+    const Frame& frame,
+    size_t max_frame_bytes = kDefaultMaxFrameBytes
+);
+
+base::Result<Frame> DecodeFrame(
+    FrameDirection direction,
+    std::span<const std::byte> bytes,
+    size_t max_frame_bytes = kDefaultMaxFrameBytes
+);
+
+class FrameDecoder {
+public:
+  explicit FrameDecoder(
+      FrameDirection direction,
+      size_t max_frame_bytes = kDefaultMaxFrameBytes
+  );
+  FrameDecoder(
+      const FrameDecoder&
+  ) = default;
+  FrameDecoder& operator=(
+      const FrameDecoder&
+  ) = default;
+  FrameDecoder(
+      FrameDecoder&&
+  ) = default;
+  FrameDecoder& operator=(
+      FrameDecoder&&
+  ) = default;
+
+  base::Result<std::vector<Frame>> Feed(
+      std::span<const std::byte> bytes
+  );
+
+private:
+  void CompactBuffer();
+
+  FrameDirection direction_;
+  size_t max_frame_bytes_;
+  std::vector<std::byte> buffer_;
+  size_t read_offset_ = 0;
+};
+
+}  // namespace mkgl::pkqgo::wire
+
+#endif  // PKQGO_SERVER_SRC_WIRE_FRAME_H_
