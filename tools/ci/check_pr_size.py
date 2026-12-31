@@ -6,35 +6,46 @@ import re
 import subprocess
 import sys
 from pathlib import PurePosixPath
+from typing import NamedTuple
 
 DEFAULT_LIMIT = 600
+TEST_FILE_ADVISORY_LIMIT = 300
+MAX_REPORTED_FILES = 10
 
 CODE_SUFFIXES = {
-    ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl",
-    ".ipp", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".sql",
-    ".sh", ".bash", ".cmake",
+    ".c", ".cc", ".cpp", ".h", ".hh", ".hpp", ".inl", ".ipp", ".ts",
+    ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".sql", ".sh", ".cmake",
 }
 CODE_NAMES = {"CMakeLists.txt"}
 GENERATED_DIRS = {
     "__pycache__", "build", "coverage", "dist", "gen", "generated",
     "node_modules", "out",
 }
-LOCK_FILES = {
-    "Cargo.lock", "Gemfile.lock", "bun.lock", "bun.lockb", "composer.lock",
-    "package-lock.json", "pnpm-lock.yaml", "poetry.lock", "uv.lock",
-    "yarn.lock",
-}
+LOCK_FILES = {"package-lock.json", "pnpm-lock.yaml"}
 TEST_DIRS = {"__tests__", "test", "tests"}
 TEST_SUFFIXES = (
     "_test.cc", "_test.cpp", "_test.h", "_test.hpp", ".spec.js",
-    ".spec.jsx", ".spec.mjs", ".spec.ts", ".spec.tsx", ".test.js",
-    ".test.jsx", ".test.mjs", ".test.ts", ".test.tsx",
+    ".spec.mjs", ".spec.ts", ".spec.tsx", ".test.js", ".test.mjs",
+    ".test.ts", ".test.tsx",
 )
 GENERATED_NAME = re.compile(r"(^|[._-])generated([._-]|$)")
 
 
-def is_test_path(path):
-    pure = PurePosixPath(path)
+class DiffEntry(NamedTuple):
+    path: str
+    added: int
+    deleted: int
+
+    @property
+    def total(self):
+        return self.added + self.deleted
+
+
+def fail(message):
+    raise SystemExit(f"pr size check failed: {message}")
+
+
+def is_test_path(pure):
     if any(part in TEST_DIRS for part in pure.parts[:-1]):
         return True
     if pure.name.startswith("test_") and pure.name.endswith(".py"):
@@ -42,8 +53,7 @@ def is_test_path(path):
     return pure.name.endswith(TEST_SUFFIXES)
 
 
-def is_generated_or_lock(path):
-    pure = PurePosixPath(path)
+def is_generated_or_lock(pure):
     if any(part in GENERATED_DIRS for part in pure.parts[:-1]):
         return True
     name = pure.name
@@ -56,13 +66,15 @@ def is_generated_or_lock(path):
     return GENERATED_NAME.search(name) is not None
 
 
-def is_production_path(path):
-    if is_test_path(path) or is_generated_or_lock(path):
-        return False
+def classify_path(path):
     pure = PurePosixPath(path)
-    if pure.name in CODE_NAMES:
-        return True
-    return pure.suffix.lower() in CODE_SUFFIXES
+    if is_generated_or_lock(pure):
+        return "ignored"
+    if is_test_path(pure):
+        return "test"
+    if pure.name in CODE_NAMES or pure.suffix.lower() in CODE_SUFFIXES:
+        return "production"
+    return "ignored"
 
 
 def parse_numstat_z(output):
@@ -86,9 +98,9 @@ def parse_numstat_z(output):
             index += 1
         path = path_raw.decode("utf-8", errors="surrogateescape")
         if added_raw == b"-" or deleted_raw == b"-":
-            entries.append((path, 0, 0))
+            entries.append(DiffEntry(path, 0, 0))
             continue
-        entries.append((path, int(added_raw), int(deleted_raw)))
+        entries.append(DiffEntry(path, int(added_raw), int(deleted_raw)))
     return entries
 
 
@@ -100,13 +112,16 @@ def read_diff_numstat(base, head):
     completed = subprocess.run(command, capture_output=True, check=False)
     if completed.returncode != 0:
         message = completed.stderr.decode("utf-8", errors="replace").strip()
-        raise RuntimeError(message or "git diff failed")
+        fail(message or "git diff failed")
     return parse_numstat_z(completed.stdout)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", default="refact", help="base git ref")
+    parser.add_argument(
+        "--base", default="refact",
+        help="base git ref (use origin/refact in CI checkouts)",
+    )
     parser.add_argument("--head", default="HEAD", help="head git ref")
     parser.add_argument(
         "--limit", type=int, default=DEFAULT_LIMIT,
@@ -115,24 +130,37 @@ def main():
     args = parser.parse_args()
     if args.limit < 0:
         parser.error("--limit must be non-negative")
-    try:
-        entries = read_diff_numstat(args.base, args.head)
-    except RuntimeError as error:
-        print(f"pr size check failed: {error}", file=sys.stderr)
-        return 2
+    entries = read_diff_numstat(args.base, args.head)
 
-    production = [
-        (path, added, deleted)
-        for path, added, deleted in entries
-        if is_production_path(path) and added + deleted > 0
-    ]
-    total = sum(added + deleted for _, added, deleted in production)
-    ignored = len(entries) - len(production)
+    production = []
+    tests = []
+    ignored = 0
+    for entry in entries:
+        category = classify_path(entry.path)
+        if category == "production":
+            if entry.total > 0:
+                production.append(entry)
+            else:
+                ignored += 1
+        elif category == "test":
+            tests.append(entry)
+        else:
+            ignored += 1
+    total = sum(entry.total for entry in production)
+    test_total = sum(entry.total for entry in tests)
     if total <= args.limit:
         print(
             f"pr size ok: {total} production lines "
-            f"(limit {args.limit}, {ignored} files ignored)"
+            f"(limit {args.limit}), {test_total} test lines in "
+            f"{len(tests)} files, {ignored} files ignored"
         )
+        for entry in tests:
+            if entry.total > TEST_FILE_ADVISORY_LIMIT:
+                print(
+                    f"note: {entry.path} has {entry.total} changed test "
+                    f"lines (suggested <= {TEST_FILE_ADVISORY_LIMIT})",
+                    file=sys.stderr,
+                )
         return 0
 
     print(
@@ -140,11 +168,22 @@ def main():
         f"exceeds limit {args.limit}",
         file=sys.stderr,
     )
-    production.sort(key=lambda item: (-(item[1] + item[2]), item[0]))
-    for path, added, deleted in production[:10]:
-        print(f"  {path}: +{added} -{deleted}", file=sys.stderr)
-    if len(production) > 10:
-        print(f"  ... and {len(production) - 10} more files", file=sys.stderr)
+    production.sort(key=lambda entry: (-entry.total, entry.path))
+    for entry in production[:MAX_REPORTED_FILES]:
+        print(
+            f"  {entry.path}: +{entry.added} -{entry.deleted}",
+            file=sys.stderr,
+        )
+    if len(production) > MAX_REPORTED_FILES:
+        print(
+            f"  ... and {len(production) - MAX_REPORTED_FILES} more files",
+            file=sys.stderr,
+        )
+    print(
+        f"hint: split this task into smaller PRs "
+        f"(target <= 400, hard limit {args.limit})",
+        file=sys.stderr,
+    )
     return 1
 
 

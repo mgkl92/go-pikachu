@@ -5,6 +5,8 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "check_pr_size.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import check_pr_size  # noqa: E402
 
 
 class CheckPrSizeTest(unittest.TestCase):
@@ -50,6 +52,7 @@ class CheckPrSizeTest(unittest.TestCase):
         result = self._check()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("650", result.stderr)
+        self.assertIn("hint: split", result.stderr)
 
     def test_allows_650_line_test_diff(self):
         self._write("server/tests/unit/big_test.cc", "void Test() {}\n" * 650)
@@ -59,6 +62,8 @@ class CheckPrSizeTest(unittest.TestCase):
         self._commit("tests")
         result = self._check()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("test lines", result.stdout)
+        self.assertIn("note:", result.stderr)
 
     def test_allows_650_line_generated_and_lock_diff(self):
         self._write("server/src/tables/generated/big.cc", "int row;\n" * 650)
@@ -75,6 +80,15 @@ class CheckPrSizeTest(unittest.TestCase):
         result = self._check()
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_parse_numstat_z_handles_renames_and_binary(self):
+        output = b"5\t2\t\0old/path.cc\0new/path.cc\0-\t-\tassets/x.png\0"
+        self.assertEqual(
+            check_pr_size.parse_numstat_z(output),
+            [
+                check_pr_size.DiffEntry("new/path.cc", 5, 2),
+                check_pr_size.DiffEntry("assets/x.png", 0, 0),
+            ],
+        )
 
 if __name__ == "__main__":
     unittest.main()
