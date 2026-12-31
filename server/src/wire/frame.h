@@ -22,28 +22,30 @@ enum class FrameDirection {
   kServerToClient,
 };
 
+struct FrameLimits {
+  FrameDirection direction;
+  size_t max_frame_bytes = kDefaultMaxFrameBytes;
+};
+
 struct Frame {
   uint16_t command = 0;
   std::vector<std::byte> payload;
 };
 
 base::Result<std::vector<std::byte>> EncodeFrame(
-    FrameDirection direction,
     const Frame& frame,
-    size_t max_frame_bytes = kDefaultMaxFrameBytes
+    FrameLimits limits
 );
 
 base::Result<Frame> DecodeFrame(
-    FrameDirection direction,
     std::span<const std::byte> bytes,
-    size_t max_frame_bytes = kDefaultMaxFrameBytes
+    FrameLimits limits
 );
 
 class FrameDecoder {
 public:
   explicit FrameDecoder(
-      FrameDirection direction,
-      size_t max_frame_bytes = kDefaultMaxFrameBytes
+      FrameLimits limits
   );
   FrameDecoder(
       const FrameDecoder&
@@ -58,6 +60,9 @@ public:
       FrameDecoder&&
   ) = default;
 
+  // A malformed header or unsupported control byte makes Feed return an error,
+  // discard frames decoded earlier in the same call, and leave this decoder in
+  // a terminal failed state.
   base::Result<std::vector<Frame>> Feed(
       std::span<const std::byte> bytes
   );
@@ -65,8 +70,7 @@ public:
 private:
   void CompactBuffer();
 
-  FrameDirection direction_;
-  size_t max_frame_bytes_;
+  FrameLimits limits_;
   std::vector<std::byte> buffer_;
   size_t read_offset_ = 0;
 };

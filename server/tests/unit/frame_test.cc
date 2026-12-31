@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <span>
 #include <vector>
 
@@ -16,6 +17,21 @@ using mkgl::pkqgo::wire::EncodeFrame;
 using mkgl::pkqgo::wire::Frame;
 using mkgl::pkqgo::wire::FrameDecoder;
 using mkgl::pkqgo::wire::FrameDirection;
+using mkgl::pkqgo::wire::FrameLimits;
+
+constexpr FrameLimits kClientLimits{FrameDirection::kClientToServer};
+constexpr FrameLimits kServerLimits{FrameDirection::kServerToClient};
+
+std::vector<std::byte> MakeBytes(
+    std::initializer_list<uint8_t> values
+) {
+  std::vector<std::byte> bytes;
+  bytes.reserve(values.size());
+  for (const uint8_t value : values) {
+    bytes.push_back(static_cast<std::byte>(value));
+  }
+  return bytes;
+}
 
 void ExpectSameFrames(
     const std::vector<Frame>& actual,
@@ -45,12 +61,12 @@ std::vector<Frame> MakeFrames(
 }
 
 std::vector<std::byte> EncodeFrames(
-    FrameDirection direction,
+    FrameLimits limits,
     const std::vector<Frame>& frames
 ) {
   std::vector<std::byte> stream;
   for (const Frame& frame : frames) {
-    auto encoded = EncodeFrame(direction, frame);
+    auto encoded = EncodeFrame(frame, limits);
     EXPECT_TRUE(encoded.ok());
     if (!encoded.ok()) {
       return stream;
@@ -61,11 +77,11 @@ std::vector<std::byte> EncodeFrames(
 }
 
 std::vector<Frame> FeedInChunks(
-    FrameDirection direction,
+    FrameLimits limits,
     const std::vector<std::byte>& stream,
     const std::vector<size_t>& chunks
 ) {
-  FrameDecoder decoder(direction);
+  FrameDecoder decoder(limits);
   std::vector<Frame> frames;
   size_t offset = 0;
   size_t chunk_index = 0;
@@ -91,53 +107,34 @@ std::vector<Frame> FeedInChunks(
 TEST(FrameTest, EncodesClientToServerFrame) {
   Frame frame;
   frame.command = 0x1234;
-  frame.payload = {std::byte{0xaa}, std::byte{0xbb}};
-  const auto encoded = EncodeFrame(FrameDirection::kClientToServer, frame);
+  frame.payload = MakeBytes({0xaa, 0xbb});
+  const auto encoded = EncodeFrame(frame, kClientLimits);
   ASSERT_TRUE(encoded.ok());
-  const std::vector<std::byte> expected = {
-      std::byte{0x00},
-      std::byte{0x07},
-      std::byte{0x00},
-      std::byte{0x12},
-      std::byte{0x34},
-      std::byte{0xaa},
-      std::byte{0xbb},
-  };
-  EXPECT_EQ(*encoded, expected);
+  EXPECT_EQ(*encoded, MakeBytes({0x00, 0x07, 0x00, 0x12, 0x34, 0xaa, 0xbb}));
 }
 
 TEST(FrameTest, EncodesServerToClientFrame) {
   Frame frame;
   frame.command = 0x5678;
-  frame.payload = {
-      std::byte{0xde}, std::byte{0xad}, std::byte{0xbe}, std::byte{0xef}};
-  const auto encoded = EncodeFrame(FrameDirection::kServerToClient, frame);
+  frame.payload = MakeBytes({0xde, 0xad, 0xbe, 0xef});
+  const auto encoded = EncodeFrame(frame, kServerLimits);
   ASSERT_TRUE(encoded.ok());
-  const std::vector<std::byte> expected = {
-      std::byte{0x00},
-      std::byte{0x00},
-      std::byte{0x00},
-      std::byte{0x0b},
-      std::byte{0x00},
-      std::byte{0x56},
-      std::byte{0x78},
-      std::byte{0xde},
-      std::byte{0xad},
-      std::byte{0xbe},
-      std::byte{0xef},
-  };
-  EXPECT_EQ(*encoded, expected);
+  EXPECT_EQ(
+      *encoded,
+      MakeBytes(
+          {0x00, 0x00, 0x00, 0x0b, 0x00, 0x56, 0x78, 0xde, 0xad, 0xbe, 0xef}
+      )
+  );
 }
 
 TEST(FrameTest, DecodesRoundTripForBothDirections) {
-  for (FrameDirection direction :
-       {FrameDirection::kClientToServer, FrameDirection::kServerToClient}) {
+  for (const FrameLimits& limits : {kClientLimits, kServerLimits}) {
     Frame frame;
     frame.command = 0x0102;
-    frame.payload = {std::byte{0x01}, std::byte{0x02}, std::byte{0x03}};
-    const auto encoded = EncodeFrame(direction, frame);
+    frame.payload = MakeBytes({0x01, 0x02, 0x03});
+    const auto encoded = EncodeFrame(frame, limits);
     ASSERT_TRUE(encoded.ok());
-    const auto decoded = DecodeFrame(direction, *encoded);
+    const auto decoded = DecodeFrame(*encoded, limits);
     ASSERT_TRUE(decoded.ok());
     EXPECT_EQ((*decoded).command, frame.command);
     EXPECT_EQ((*decoded).payload, frame.payload);
@@ -145,134 +142,137 @@ TEST(FrameTest, DecodesRoundTripForBothDirections) {
 }
 
 TEST(FrameTest, RejectsInvalidHeadersAndLengths) {
-  Frame frame;
-  frame.command = 0x0001;
-
-  const std::vector<std::byte> bad_client_control = {std::byte{0x00},
-                                                     std::byte{0x05},
-                                                     std::byte{0x01},
-                                                     std::byte{0x00},
-                                                     std::byte{0x01}};
-  auto client_control =
-      DecodeFrame(FrameDirection::kClientToServer, bad_client_control);
+  const auto client_control =
+      DecodeFrame(MakeBytes({0x00, 0x05, 0x01, 0x00, 0x01}), kClientLimits);
   EXPECT_FALSE(client_control.ok());
   EXPECT_EQ(client_control.error().code(), ErrorCode::kInvalidArgument);
 
-  const std::vector<std::byte> bad_server_control = {std::byte{0x00},
-                                                     std::byte{0x00},
-                                                     std::byte{0x00},
-                                                     std::byte{0x07},
-                                                     std::byte{0x01},
-                                                     std::byte{0x00},
-                                                     std::byte{0x01}};
-  auto server_control =
-      DecodeFrame(FrameDirection::kServerToClient, bad_server_control);
+  const auto server_control = DecodeFrame(
+      MakeBytes({0x00, 0x00, 0x00, 0x07, 0x01, 0x00, 0x01}), kServerLimits
+  );
   EXPECT_FALSE(server_control.ok());
   EXPECT_EQ(server_control.error().code(), ErrorCode::kInvalidArgument);
 
-  const std::vector<std::byte> short_client = {std::byte{0x00},
-                                               std::byte{0x04},
-                                               std::byte{0x00},
-                                               std::byte{0x00},
-                                               std::byte{0x00}};
-  auto short_client_result =
-      DecodeFrame(FrameDirection::kClientToServer, short_client);
-  EXPECT_FALSE(short_client_result.ok());
+  const auto short_client =
+      DecodeFrame(MakeBytes({0x00, 0x04, 0x00, 0x00, 0x00}), kClientLimits);
+  EXPECT_FALSE(short_client.ok());
 
-  const std::vector<std::byte> oversized_server_header = {std::byte{0x00},
-                                                          std::byte{0x00},
-                                                          std::byte{0x00},
-                                                          std::byte{0x11},
-                                                          std::byte{0x00},
-                                                          std::byte{0x00},
-                                                          std::byte{0x01}};
-  FrameDecoder decoder(FrameDirection::kServerToClient, 16);
-  auto oversized = decoder.Feed(oversized_server_header);
-  EXPECT_FALSE(oversized.ok());
-  EXPECT_EQ(oversized.error().code(), ErrorCode::kInvalidArgument);
+  const auto oversized_server = DecodeFrame(
+      MakeBytes({0x00, 0x00, 0x00, 0x11, 0x00, 0x00, 0x01}),
+      FrameLimits{FrameDirection::kServerToClient, 16}
+  );
+  EXPECT_FALSE(oversized_server.ok());
+  EXPECT_EQ(oversized_server.error().code(), ErrorCode::kInvalidArgument);
 
   Frame small;
   small.payload.assign(6, std::byte{0x00});
-  auto too_large = EncodeFrame(FrameDirection::kClientToServer, small, 10);
+  const auto too_large =
+      EncodeFrame(small, FrameLimits{FrameDirection::kClientToServer, 10});
   EXPECT_FALSE(too_large.ok());
   EXPECT_EQ(too_large.error().code(), ErrorCode::kInvalidArgument);
 
   Frame boundary;
   boundary.payload.assign(5, std::byte{0x00});
-  auto fits = EncodeFrame(FrameDirection::kClientToServer, boundary, 10);
+  const auto fits =
+      EncodeFrame(boundary, FrameLimits{FrameDirection::kClientToServer, 10});
   EXPECT_TRUE(fits.ok());
 }
 
 TEST(FrameTest, RejectsClientFrameExceedingU16Length) {
   Frame frame;
   frame.payload.assign(65531, std::byte{0x00});
-  const auto encoded = EncodeFrame(FrameDirection::kClientToServer, frame);
+  const auto encoded = EncodeFrame(frame, kClientLimits);
   EXPECT_FALSE(encoded.ok());
   EXPECT_EQ(encoded.error().code(), ErrorCode::kInvalidArgument);
-}
-
-TEST(FrameStreamTest, RejectsFrameAboveDefaultMaximumFromHeader) {
-  FrameDecoder decoder(FrameDirection::kServerToClient);
-  const std::vector<std::byte> header = {std::byte{0x00},
-                                         std::byte{0x04},
-                                         std::byte{0x00},
-                                         std::byte{0x01},
-                                         std::byte{0x00},
-                                         std::byte{0x00},
-                                         std::byte{0x01}};
-  const auto result = decoder.Feed(header);
-  EXPECT_FALSE(result.ok());
-  EXPECT_EQ(result.error().code(), ErrorCode::kInvalidArgument);
 }
 
 TEST(FrameTest, RejectsTruncatedAndTrailingBytes) {
   Frame frame;
   frame.command = 0x1234;
-  frame.payload = {std::byte{0xaa}, std::byte{0xbb}};
-  const auto encoded = EncodeFrame(FrameDirection::kClientToServer, frame);
+  frame.payload = MakeBytes({0xaa, 0xbb});
+  const auto encoded = EncodeFrame(frame, kClientLimits);
   ASSERT_TRUE(encoded.ok());
 
-  const auto truncated = DecodeFrame(
-      FrameDirection::kClientToServer,
-      std::span<const std::byte>(*encoded).first(6)
-  );
+  const auto truncated =
+      DecodeFrame(std::span<const std::byte>(*encoded).first(6), kClientLimits);
   EXPECT_FALSE(truncated.ok());
   EXPECT_EQ(truncated.error().code(), ErrorCode::kInvalidArgument);
 
   std::vector<std::byte> trailing = *encoded;
   trailing.push_back(std::byte{0x00});
-  const auto with_trailing =
-      DecodeFrame(FrameDirection::kClientToServer, trailing);
+  const auto with_trailing = DecodeFrame(trailing, kClientLimits);
   EXPECT_FALSE(with_trailing.ok());
   EXPECT_EQ(with_trailing.error().code(), ErrorCode::kInvalidArgument);
 }
 
-TEST(FrameStreamTest, DecodingIsIndependentOfChunkBoundaries) {
+TEST(FrameTest, AcceptsFrameAtExactMaximumSize) {
+  Frame frame;
+  frame.command = 0x0007;
+  frame.payload = MakeBytes({0x01, 0x02, 0x03});
+  const FrameLimits limits{FrameDirection::kClientToServer, 8};
+  const auto encoded = EncodeFrame(frame, limits);
+  ASSERT_TRUE(encoded.ok());
+  EXPECT_EQ((*encoded).size(), 8);
+
+  const auto decoded = DecodeFrame(*encoded, limits);
+  ASSERT_TRUE(decoded.ok());
+  EXPECT_EQ((*decoded).command, frame.command);
+  EXPECT_EQ((*decoded).payload, frame.payload);
+
+  FrameDecoder decoder(limits);
+  const auto feed_result = decoder.Feed(*encoded);
+  ASSERT_TRUE(feed_result.ok());
+  ASSERT_EQ((*feed_result).size(), 1);
+  EXPECT_EQ((*feed_result)[0].command, frame.command);
+  EXPECT_EQ((*feed_result)[0].payload, frame.payload);
+}
+
+TEST(FrameTest, RejectsShortLengthAndOversizeInStream) {
+  FrameDecoder client_decoder(kClientLimits);
+  const auto short_result =
+      client_decoder.Feed(MakeBytes({0x00, 0x04, 0x00, 0x00, 0x00}));
+  EXPECT_FALSE(short_result.ok());
+  EXPECT_EQ(short_result.error().code(), ErrorCode::kInvalidArgument);
+
+  const FrameLimits small_client{FrameDirection::kClientToServer, 8};
+  FrameDecoder small_decoder(small_client);
+  const auto oversized_result =
+      small_decoder.Feed(MakeBytes({0x00, 0x09, 0x00, 0x00, 0x01}));
+  EXPECT_FALSE(oversized_result.ok());
+  EXPECT_EQ(oversized_result.error().code(), ErrorCode::kInvalidArgument);
+}
+
+TEST(FrameTest, RejectsFrameAboveDefaultMaximumFromHeader) {
+  FrameDecoder decoder(kServerLimits);
+  const auto result =
+      decoder.Feed(MakeBytes({0x00, 0x04, 0x00, 0x01, 0x00, 0x00, 0x01}));
+  EXPECT_FALSE(result.ok());
+  EXPECT_EQ(result.error().code(), ErrorCode::kInvalidArgument);
+}
+
+TEST(FrameTest, DecodingIsIndependentOfChunkBoundaries) {
   const std::vector<Frame> expected = MakeFrames(100);
-  for (FrameDirection direction :
-       {FrameDirection::kClientToServer, FrameDirection::kServerToClient}) {
-    const std::vector<std::byte> stream = EncodeFrames(direction, expected);
+  for (const FrameLimits& limits : {kClientLimits, kServerLimits}) {
+    const std::vector<std::byte> stream = EncodeFrames(limits, expected);
     const std::vector<std::vector<size_t>> patterns = {
         {1},
         {stream.size()},
         {4},
     };
     for (const std::vector<size_t>& pattern : patterns) {
-      const std::vector<Frame> actual =
-          FeedInChunks(direction, stream, pattern);
-      ExpectSameFrames(actual, expected);
+      ExpectSameFrames(FeedInChunks(limits, stream, pattern), expected);
     }
   }
 }
 
-TEST(FrameStreamTest, WaitsForCompleteHeaderAndPayload) {
+TEST(FrameTest, WaitsForCompleteHeaderAndPayload) {
   Frame frame;
   frame.command = 0x4242;
-  frame.payload = {std::byte{0xaa}, std::byte{0xbb}};
-  const auto encoded = EncodeFrame(FrameDirection::kClientToServer, frame);
+  frame.payload = MakeBytes({0xaa, 0xbb});
+  const auto encoded = EncodeFrame(frame, kClientLimits);
   ASSERT_TRUE(encoded.ok());
 
-  FrameDecoder decoder(FrameDirection::kClientToServer);
+  FrameDecoder decoder(kClientLimits);
   const auto first =
       decoder.Feed(std::span<const std::byte>(*encoded).first(4));
   ASSERT_TRUE(first.ok());

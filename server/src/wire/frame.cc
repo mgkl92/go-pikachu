@@ -15,12 +15,24 @@ namespace mkgl::pkqgo::wire {
 
 namespace {
 
-size_t HeaderSize(
+struct FrameLayout {
+  size_t header_size;
+  uint64_t max_total_size;
+};
+
+constexpr FrameLayout GetFrameLayout(
     FrameDirection direction
 ) {
-  return direction == FrameDirection::kClientToServer
-             ? kClientToServerHeaderSize
-             : kServerToClientHeaderSize;
+  if (direction == FrameDirection::kClientToServer) {
+    return FrameLayout{
+        kClientToServerHeaderSize,
+        std::numeric_limits<uint16_t>::max(),
+    };
+  }
+  return FrameLayout{
+      kServerToClientHeaderSize,
+      std::numeric_limits<uint32_t>::max(),
+  };
 }
 
 struct ParsedHeader {
@@ -29,18 +41,17 @@ struct ParsedHeader {
 };
 
 base::Result<ParsedHeader> ParseHeader(
-    FrameDirection direction,
     std::span<const std::byte> bytes,
-    size_t max_frame_bytes
+    FrameLimits limits
 ) {
-  const size_t header_size = HeaderSize(direction);
-  if (bytes.size() < header_size) {
+  const FrameLayout layout = GetFrameLayout(limits.direction);
+  if (bytes.size() < layout.header_size) {
     return base::Result<ParsedHeader>(base::Status(
         base::ErrorCode::kInvalidArgument, "truncated frame header"
     ));
   }
-  ByteReader reader(bytes.first(header_size));
-  const uint64_t total = direction == FrameDirection::kClientToServer
+  ByteReader reader(bytes.first(layout.header_size));
+  const uint64_t total = limits.direction == FrameDirection::kClientToServer
                              ? reader.ReadU16()
                              : reader.ReadU32();
   const uint8_t control = reader.ReadU8();
@@ -50,18 +61,19 @@ base::Result<ParsedHeader> ParseHeader(
         base::ErrorCode::kInvalidArgument, "truncated frame header"
     ));
   }
+  // The client flag and server kind share one reserved zero control byte.
   if (control != 0) {
     return base::Result<ParsedHeader>(base::Status(
         base::ErrorCode::kInvalidArgument,
         "reserved frame control byte must be zero"
     ));
   }
-  if (total < header_size) {
+  if (total < layout.header_size) {
     return base::Result<ParsedHeader>(base::Status(
         base::ErrorCode::kInvalidArgument, "frame length smaller than header"
     ));
   }
-  if (total > max_frame_bytes) {
+  if (total > limits.max_frame_bytes) {
     return base::Result<ParsedHeader>(base::Status(
         base::ErrorCode::kInvalidArgument, "frame length exceeds maximum"
     ));
@@ -73,34 +85,26 @@ base::Result<ParsedHeader> ParseHeader(
 }  // namespace
 
 base::Result<std::vector<std::byte>> EncodeFrame(
-    FrameDirection direction,
     const Frame& frame,
-    size_t max_frame_bytes
+    FrameLimits limits
 ) {
-  const size_t header_size = HeaderSize(direction);
-  if (frame.payload.size() > max_frame_bytes ||
-      header_size > max_frame_bytes - frame.payload.size()) {
+  const FrameLayout layout = GetFrameLayout(limits.direction);
+  if (frame.payload.size() > limits.max_frame_bytes ||
+      layout.header_size > limits.max_frame_bytes - frame.payload.size()) {
     return base::Result<std::vector<std::byte>>(base::Status(
         base::ErrorCode::kInvalidArgument, "frame exceeds maximum size"
     ));
   }
-  const size_t total_size = header_size + frame.payload.size();
-  if (direction == FrameDirection::kClientToServer &&
-      total_size > std::numeric_limits<uint16_t>::max()) {
+  const size_t total_size = layout.header_size + frame.payload.size();
+  if (static_cast<uint64_t>(total_size) > layout.max_total_size) {
     return base::Result<std::vector<std::byte>>(base::Status(
-        base::ErrorCode::kInvalidArgument, "client frame exceeds u16 length"
-    ));
-  }
-  if (direction == FrameDirection::kServerToClient &&
-      total_size > std::numeric_limits<uint32_t>::max()) {
-    return base::Result<std::vector<std::byte>>(base::Status(
-        base::ErrorCode::kInvalidArgument, "server frame exceeds u32 length"
+        base::ErrorCode::kInvalidArgument, "frame exceeds length field limit"
     ));
   }
 
   ByteWriter writer;
   writer.Reserve(total_size);
-  if (direction == FrameDirection::kClientToServer) {
+  if (limits.direction == FrameDirection::kClientToServer) {
     writer.WriteU16(static_cast<uint16_t>(total_size));
   } else {
     writer.WriteU32(static_cast<uint32_t>(total_size));
@@ -114,12 +118,11 @@ base::Result<std::vector<std::byte>> EncodeFrame(
 }
 
 base::Result<Frame> DecodeFrame(
-    FrameDirection direction,
     std::span<const std::byte> bytes,
-    size_t max_frame_bytes
+    FrameLimits limits
 ) {
-  const size_t header_size = HeaderSize(direction);
-  auto header = ParseHeader(direction, bytes, max_frame_bytes);
+  const FrameLayout layout = GetFrameLayout(limits.direction);
+  auto header = ParseHeader(bytes, limits);
   if (!header.ok()) {
     return base::Result<Frame>(header.error());
   }
@@ -137,29 +140,25 @@ base::Result<Frame> DecodeFrame(
 
   Frame frame;
   frame.command = parsed.command;
-  const auto payload = bytes.subspan(header_size);
+  const auto payload = bytes.subspan(layout.header_size);
   frame.payload.assign(payload.begin(), payload.end());
   return base::Result<Frame>(std::move(frame));
 }
 
 FrameDecoder::FrameDecoder(
-    FrameDirection direction,
-    size_t max_frame_bytes
-) : direction_(direction), max_frame_bytes_(max_frame_bytes) {}
+    FrameLimits limits
+) : limits_(limits) {}
 
 base::Result<std::vector<Frame>> FrameDecoder::Feed(
     std::span<const std::byte> bytes
 ) {
   buffer_.insert(buffer_.end(), bytes.begin(), bytes.end());
-  const size_t header_size = HeaderSize(direction_);
+  const size_t header_size = GetFrameLayout(limits_.direction).header_size;
   std::vector<Frame> frames;
   while (buffer_.size() - read_offset_ >= header_size) {
     const std::span<const std::byte> buffer_span(buffer_);
-    auto header = ParseHeader(
-        direction_,
-        buffer_span.subspan(read_offset_, header_size),
-        max_frame_bytes_
-    );
+    auto header =
+        ParseHeader(buffer_span.subspan(read_offset_, header_size), limits_);
     if (!header.ok()) {
       return base::Result<std::vector<Frame>>(header.error());
     }
@@ -168,7 +167,7 @@ base::Result<std::vector<Frame>> FrameDecoder::Feed(
       break;
     }
     const auto frame_span = buffer_span.subspan(read_offset_, total_size);
-    auto frame = DecodeFrame(direction_, frame_span, max_frame_bytes_);
+    auto frame = DecodeFrame(frame_span, limits_);
     if (!frame.ok()) {
       return base::Result<std::vector<Frame>>(frame.error());
     }
