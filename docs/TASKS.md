@@ -128,7 +128,7 @@
 | ID | 任务目标与内容 | 改动白名单 | 验收标准 | 依赖 | 预算 |
 |---|---|---|---|---|---|
 | `N-01` | 关联 FR-020/030：实现轻量 `Status` 与 `Result<T>`（`std::variant<T, Status>`，零异常）及基础 `ErrorCode` 枚举 | `src/base/result.h`、`tests/unit/result_test.cc`、`CMakeLists.txt`、`docs/CODING_STANDARDS.md`、`docs/TASKS.md` | 正常值、移动值、`Result<std::unique_ptr<T>>`、错误码透传单测通过；不抛异常；失败分支只接受非 ok `Status`（ok 属内部 bug） | `P0-03` | ≤ 120 行 |
-| `N-02` | 关联 FR-020：`ByteReader` 基础部分（`ok()` 粘性错误、`ReadU8/16/32/64`、`Skip`、剩余字节数） | `src/wire/byte_reader.h/.cc`、`byte_reader_test.cc` | 大端正确；截断后所有后续读取安全返回 0 且 `pos` 不越界；测试含逐字节截断参数化用例 | `N-01` | ≤ 180 行 |
+| `N-02` | 关联 FR-020：`ByteReader` 基础部分（`ok()` 粘性错误、`ReadU8/16/32/64`、`Skip`、剩余字节数） | `src/wire/byte_reader.h/.cc`、`byte_reader_test.cc`、`CMakeLists.txt`、`docs/TASKS.md` | 大端正确；截断后所有后续读取安全返回 0 且 `pos` 不越界；测试含逐字节截断参数化用例 | `N-01` | ≤ 180 行 |
 | `N-03` | 关联 FR-020：补齐 `ByteReader` 的 `ReadU128`、`ReadStrBe`（`string_view` 零拷贝）、`PeekU8`、`ReadCount`（校验最小元素字节数与硬上限） | `src/wire/byte_reader.h/.cc`（仅增量方法）、测试文件 | `u128` 高低 64 位无精度丢失；畸形超大 count（如 `0xFFFF` 配 4 字节余量）立即置错；peek 不移动游标 | `N-02` | ≤ 180 行 |
 | `N-04` | 关联 FR-020：`ByteWriter`（写原语、`u128`、`[u16 len]` 字符串、预分配 reserve、`TakeBytes`） | `src/wire/byte_writer.h/.cc`、测试文件 | 写超长字符串（>65535 字节）返回失败状态；与 `ByteReader` 往返一致；固定 hex golden 对拍通过 | `N-03` | ≤ 200 行 |
 | `N-05` | 关联 FR-020：双向帧编码/解码器（C→S `u16` 头、S→C `u32` 头、`kind==0` 明文；非 0 `kind` 明确拒绝）与 TCP 流式 `FrameDecoder`（处理半包/粘包/单帧上限） | `src/wire/frame.h/.cc`、测试文件 | 1 字节 1 字节喂入、一次喂 100 帧、头跨边界三种方式结果完全一致；`len` 小于头长或超上限时不分配大内存直接报错 | `N-04` | ≤ 300 行 |

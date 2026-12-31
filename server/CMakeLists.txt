@@ -43,7 +43,10 @@ if(PKQGO_ENABLE_SANITIZERS)
   )
 endif()
 
-add_library(pkqgo_server_app STATIC src/cli.cc)
+add_library(pkqgo_server_app STATIC
+  src/cli.cc
+  src/wire/byte_reader.cc
+)
 target_include_directories(pkqgo_server_app PUBLIC src)
 target_link_libraries(pkqgo_server_app PUBLIC pkqgo_project_options)
 target_compile_definitions(pkqgo_server_app PUBLIC
@@ -79,4 +82,11 @@ if(PKQGO_BUILD_TESTS)
     PRIVATE pkqgo_server_app GTest::gtest_main
   )
   gtest_discover_tests(pkqgo_result_test)
+
+  add_executable(pkqgo_byte_reader_test tests/unit/byte_reader_test.cc)
+  target_link_libraries(
+    pkqgo_byte_reader_test
+    PRIVATE pkqgo_server_app GTest::gtest_main
+  )
+  gtest_discover_tests(pkqgo_byte_reader_test)
 endif()

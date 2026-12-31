@@ -1,0 +1,42 @@
+#ifndef PKQGO_SERVER_SRC_WIRE_BYTE_READER_H_
+#define PKQGO_SERVER_SRC_WIRE_BYTE_READER_H_
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+namespace mkgl::pkqgo::wire {
+
+class ByteReader {
+public:
+  explicit ByteReader(
+      std::span<const std::byte> data
+  ) noexcept;
+
+  bool ok() const noexcept;
+  size_t position() const noexcept;
+  size_t remaining() const noexcept;
+
+  uint8_t ReadU8() noexcept;
+  uint16_t ReadU16() noexcept;
+  uint32_t ReadU32() noexcept;
+  uint64_t ReadU64() noexcept;
+  void Skip(
+      size_t count
+  ) noexcept;
+
+private:
+  bool Ensure(
+      size_t count
+  ) noexcept;
+  template <typename UInt>
+  UInt ReadBigEndian() noexcept;
+
+  std::span<const std::byte> data_;
+  size_t position_ = 0;
+  bool ok_ = true;
+};
+
+}  // namespace mkgl::pkqgo::wire
+
+#endif  // PKQGO_SERVER_SRC_WIRE_BYTE_READER_H_
