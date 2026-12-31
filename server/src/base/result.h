@@ -23,12 +23,12 @@ enum class ErrorCode {
 
 class Status {
 public:
-  Status() = default;
+  Status() noexcept = default;
 
   explicit Status(
       ErrorCode code,
       std::string message = {}
-  ) : code_(code), message_(std::move(message)) {}
+  ) noexcept : code_(code), message_(std::move(message)) {}
 
   bool ok() const noexcept {
     return code_ == ErrorCode::kOk;
@@ -50,14 +50,14 @@ class Result {
 public:
   explicit Result(
       T value
-  )
-    requires(!std::is_same_v<T, Status>)
+  ) noexcept(std::is_nothrow_move_constructible_v<T>)
+      requires(!std::is_same_v<T, Status>)
       : storage_(std::in_place_index<kValueIndex>, std::move(value)) {}
 
   explicit Result(
       Status error
-  ) : storage_(std::in_place_index<kErrorIndex>, std::move(error)) {
-    if (Access<kErrorIndex, Status>(storage_).ok()) {
+  ) noexcept : storage_(std::in_place_index<kErrorIndex>, std::move(error)) {
+    if (Access<kErrorIndex>(storage_).ok()) {
       std::abort();
     }
   }
@@ -67,40 +67,29 @@ public:
   }
 
   T& operator*() & noexcept {
-    return Access<kValueIndex, T>(storage_);
+    return Access<kValueIndex>(storage_);
   }
   const T& operator*() const& noexcept {
-    return Access<kValueIndex, T>(storage_);
+    return Access<kValueIndex>(storage_);
   }
   T&& operator*() && noexcept {
-    return std::move(Access<kValueIndex, T>(storage_));
+    return std::move(Access<kValueIndex>(storage_));
   }
 
   const Status& error() const noexcept {
-    return Access<kErrorIndex, Status>(storage_);
+    return Access<kErrorIndex>(storage_);
   }
 
 private:
   static constexpr std::size_t kValueIndex = 0;
   static constexpr std::size_t kErrorIndex = 1;
 
-  // Precondition: storage holds Alternative; misuse is an internal bug.
-  template <std::size_t Index, typename Alternative>
-  static Alternative& Access(
-      std::variant<T, Status>& storage
+  // Precondition: storage holds the selected alternative; misuse is internal.
+  template <std::size_t Index, typename Storage>
+  static auto& Access(
+      Storage& storage
   ) noexcept {
-    Alternative* value = std::get_if<Index>(&storage);
-    if (value == nullptr) {
-      std::abort();
-    }
-    return *value;
-  }
-
-  template <std::size_t Index, typename Alternative>
-  static const Alternative& Access(
-      const std::variant<T, Status>& storage
-  ) noexcept {
-    const Alternative* value = std::get_if<Index>(&storage);
+    auto* value = std::get_if<Index>(&storage);
     if (value == nullptr) {
       std::abort();
     }

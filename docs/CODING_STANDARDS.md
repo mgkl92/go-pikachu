@@ -131,6 +131,7 @@ Google 指南禁止用异常表达错误。本项目落地为：
 1. **项目代码禁止 `throw` 业务异常**。模块之间、handler、domain、repository 的错误通过返回值表达：
    - 只关心成败和错误码：`Status`（轻量值类型，含 `bool ok()`、`ErrorCode code()`、`std::string_view message()`）；
    - 关心返回值和错误：`Result<T>`（C++20 自实现约 60 行的小型值类型，内部封装 `std::variant<T, Status>`，失败分支保存非 ok 的 `Status`，提供 `ok()`、`*` 取值、`error()`；不可拷贝的类型用 `Result<std::unique_ptr<T>>`）；
+   - 基础 `ErrorCode`：`kOk`、`kInvalidArgument`、`kNotFound`、`kAlreadyExists`、`kPermissionDenied`、`kUnavailable`、`kInternal`；后续模块只能追加新值，不复用旧值含义；
    - 协议解包：`ByteReader` 的**粘性错误模式**（`reader.ok()` 变 false 后后续读取均为无副作用空操作），函数末尾统一 `if (!reader.ok()) return ...;`。
 2. **禁止在构造函数里做可能失败的工作**：构造函数保持 trivial 或只保存参数；需要资源/校验的对象使用静态工厂 `static Result<T> Create(...)` 或 `bool Init()`。析构函数绝不失败、绝不抛异常、绝不阻塞网络或写库。
 3. **第三方库边界的窄范围兜底**：仅允许在 `net/`（Beast/nlohmann 同步调用如不用 error_code 重载时）或 `main()` 最外层出现 `try { ... } catch (const std::exception& e)`，并立即转成 `Status` 或错误码日志；绝不让异常跨模块或跨线程传播。

@@ -1,11 +1,11 @@
 #include "base/result.h"
 
-#include <gtest/gtest.h>
-
 #include <memory>
 #include <string>
 #include <type_traits>
 #include <utility>
+
+#include <gtest/gtest.h>
 
 namespace {
 
@@ -15,6 +15,9 @@ using mkgl::pkqgo::base::Status;
 
 static_assert(
     std::is_nothrow_move_constructible_v<Result<std::unique_ptr<int>>>
+);
+static_assert(
+    std::is_nothrow_move_constructible_v<Status>
 );
 
 TEST(StatusTest, DefaultsToOk) {
