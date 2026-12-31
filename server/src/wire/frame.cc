@@ -61,13 +61,6 @@ base::Result<ParsedHeader> ParseHeader(
         base::ErrorCode::kInvalidArgument, "truncated frame header"
     ));
   }
-  // The client flag and server kind share one reserved zero control byte.
-  if (control != 0) {
-    return base::Result<ParsedHeader>(base::Status(
-        base::ErrorCode::kInvalidArgument,
-        "reserved frame control byte must be zero"
-    ));
-  }
   if (total < layout.header_size) {
     return base::Result<ParsedHeader>(base::Status(
         base::ErrorCode::kInvalidArgument, "frame length smaller than header"
@@ -76,6 +69,13 @@ base::Result<ParsedHeader> ParseHeader(
   if (total > limits.max_frame_bytes) {
     return base::Result<ParsedHeader>(base::Status(
         base::ErrorCode::kInvalidArgument, "frame length exceeds maximum"
+    ));
+  }
+  // The client flag and server kind share one reserved zero control byte.
+  if (control != 0) {
+    return base::Result<ParsedHeader>(base::Status(
+        base::ErrorCode::kInvalidArgument,
+        "reserved frame control byte must be zero"
     ));
   }
   return base::Result<ParsedHeader>(ParsedHeader{static_cast<size_t>(total),
