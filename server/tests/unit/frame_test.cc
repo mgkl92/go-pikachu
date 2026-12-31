@@ -158,17 +158,17 @@ TEST(FrameTest, RejectsInvalidHeadersAndLengths) {
   EXPECT_FALSE(client_control.ok());
   EXPECT_EQ(client_control.error().code(), ErrorCode::kInvalidArgument);
 
-  const std::vector<std::byte> bad_server_kind = {std::byte{0x00},
-                                                  std::byte{0x00},
-                                                  std::byte{0x00},
-                                                  std::byte{0x07},
-                                                  std::byte{0x01},
-                                                  std::byte{0x00},
-                                                  std::byte{0x01}};
-  auto server_kind =
-      DecodeFrame(FrameDirection::kServerToClient, bad_server_kind);
-  EXPECT_FALSE(server_kind.ok());
-  EXPECT_EQ(server_kind.error().code(), ErrorCode::kInvalidArgument);
+  const std::vector<std::byte> bad_server_control = {std::byte{0x00},
+                                                     std::byte{0x00},
+                                                     std::byte{0x00},
+                                                     std::byte{0x07},
+                                                     std::byte{0x01},
+                                                     std::byte{0x00},
+                                                     std::byte{0x01}};
+  auto server_control =
+      DecodeFrame(FrameDirection::kServerToClient, bad_server_control);
+  EXPECT_FALSE(server_control.ok());
+  EXPECT_EQ(server_control.error().code(), ErrorCode::kInvalidArgument);
 
   const std::vector<std::byte> short_client = {std::byte{0x00},
                                                std::byte{0x04},

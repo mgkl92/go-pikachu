@@ -14,6 +14,9 @@ inline constexpr size_t kClientToServerHeaderSize = 5;
 inline constexpr size_t kServerToClientHeaderSize = 7;
 inline constexpr size_t kDefaultMaxFrameBytes = 256 * 1024;
 
+// The protocol calls the reserved header byte `flag` for client-to-server
+// frames and `kind` for server-to-client frames. Both directions validate it
+// as a single zero `control` byte in this implementation.
 enum class FrameDirection {
   kClientToServer,
   kServerToClient,
