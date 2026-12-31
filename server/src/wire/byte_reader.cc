@@ -21,7 +21,7 @@ size_t ByteReader::remaining() const noexcept {
   return data_.size() - position_;
 }
 
-bool ByteReader::Ensure(
+bool ByteReader::CheckAvailable(
     size_t count
 ) noexcept {
   if (!ok_) {
@@ -34,40 +34,41 @@ bool ByteReader::Ensure(
   return true;
 }
 
-template <typename UInt>
-UInt ByteReader::ReadBigEndian() noexcept {
-  if (!Ensure(sizeof(UInt))) {
+uint64_t ByteReader::ReadBigEndian(
+    size_t byte_count
+) noexcept {
+  if (!CheckAvailable(byte_count)) {
     return 0;
   }
-  UInt value = 0;
-  for (size_t i = 0; i < sizeof(UInt); ++i) {
-    const UInt byte = std::to_integer<UInt>(data_[position_ + i]);
-    value = static_cast<UInt>((value << 8) | byte);
+  uint64_t value = 0;
+  for (size_t i = 0; i < byte_count; ++i) {
+    const uint64_t byte = std::to_integer<uint8_t>(data_[position_ + i]);
+    value = (value << 8) | byte;
   }
-  position_ += sizeof(UInt);
+  position_ += byte_count;
   return value;
 }
 
 uint8_t ByteReader::ReadU8() noexcept {
-  return ReadBigEndian<uint8_t>();
+  return static_cast<uint8_t>(ReadBigEndian(1));
 }
 
 uint16_t ByteReader::ReadU16() noexcept {
-  return ReadBigEndian<uint16_t>();
+  return static_cast<uint16_t>(ReadBigEndian(2));
 }
 
 uint32_t ByteReader::ReadU32() noexcept {
-  return ReadBigEndian<uint32_t>();
+  return static_cast<uint32_t>(ReadBigEndian(4));
 }
 
 uint64_t ByteReader::ReadU64() noexcept {
-  return ReadBigEndian<uint64_t>();
+  return ReadBigEndian(8);
 }
 
 void ByteReader::Skip(
     size_t count
 ) noexcept {
-  if (!Ensure(count)) {
+  if (!CheckAvailable(count)) {
     return;
   }
   position_ += count;

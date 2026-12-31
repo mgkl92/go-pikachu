@@ -11,29 +11,23 @@ namespace {
 
 using mkgl::pkqgo::wire::ByteReader;
 
-constexpr std::byte Byte(
-    uint8_t value
-) noexcept {
-  return static_cast<std::byte>(value);
-}
-
 std::array<std::byte, 15> MakeSample() {
   return {
-      Byte(0x12),
-      Byte(0x34),
-      Byte(0x56),
-      Byte(0x78),
-      Byte(0x9a),
-      Byte(0xbc),
-      Byte(0xde),
-      Byte(0x01),
-      Byte(0x23),
-      Byte(0x45),
-      Byte(0x67),
-      Byte(0x89),
-      Byte(0xab),
-      Byte(0xcd),
-      Byte(0xef),
+      std::byte{0x12},
+      std::byte{0x34},
+      std::byte{0x56},
+      std::byte{0x78},
+      std::byte{0x9a},
+      std::byte{0xbc},
+      std::byte{0xde},
+      std::byte{0x01},
+      std::byte{0x23},
+      std::byte{0x45},
+      std::byte{0x67},
+      std::byte{0x89},
+      std::byte{0xab},
+      std::byte{0xcd},
+      std::byte{0xef},
   };
 }
 
@@ -55,10 +49,10 @@ TEST(ByteReaderTest, ReadsBigEndianValues) {
 
 TEST(ByteReaderTest, SkipMovesPositionAndRejectsOversize) {
   const std::array<std::byte, 4> bytes = {
-      Byte(0x01),
-      Byte(0x02),
-      Byte(0x03),
-      Byte(0x04),
+      std::byte{0x01},
+      std::byte{0x02},
+      std::byte{0x03},
+      std::byte{0x04},
   };
   ByteReader reader(bytes);
 
@@ -107,6 +101,7 @@ TEST_P(ByteReaderTruncationTest, StickyErrorAndSafeReads) {
   EXPECT_EQ(reader.ReadU32(), 0);
   EXPECT_EQ(reader.ReadU64(), 0);
   reader.Skip(1);
+  EXPECT_FALSE(reader.ok());
   EXPECT_EQ(reader.position(), failure_position);
   EXPECT_EQ(reader.remaining(), prefix - failure_position);
 }

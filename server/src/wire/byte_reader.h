@@ -12,6 +12,18 @@ public:
   explicit ByteReader(
       std::span<const std::byte> data
   ) noexcept;
+  ByteReader(
+      const ByteReader&
+  ) = default;
+  ByteReader& operator=(
+      const ByteReader&
+  ) = default;
+  ByteReader(
+      ByteReader&&
+  ) = default;
+  ByteReader& operator=(
+      ByteReader&&
+  ) = default;
 
   bool ok() const noexcept;
   size_t position() const noexcept;
@@ -26,12 +38,14 @@ public:
   ) noexcept;
 
 private:
-  bool Ensure(
+  bool CheckAvailable(
       size_t count
   ) noexcept;
-  template <typename UInt>
-  UInt ReadBigEndian() noexcept;
+  uint64_t ReadBigEndian(
+      size_t byte_count
+  ) noexcept;
 
+  // Non-owning view; the buffer must outlive this reader.
   std::span<const std::byte> data_;
   size_t position_ = 0;
   bool ok_ = true;
