@@ -89,16 +89,16 @@ base::Result<std::vector<std::byte>> EncodeFrame(
     FrameLimits limits
 ) {
   const FrameLayout layout = GetFrameLayout(limits.direction);
-  if (frame.payload.size() > limits.max_frame_bytes ||
-      layout.header_size > limits.max_frame_bytes - frame.payload.size()) {
+  if (static_cast<uint64_t>(frame.payload.size()) >
+      layout.max_total_size - layout.header_size) {
     return base::Result<std::vector<std::byte>>(base::Status(
-        base::ErrorCode::kInvalidArgument, "frame exceeds maximum size"
+        base::ErrorCode::kInvalidArgument, "frame exceeds length field limit"
     ));
   }
   const size_t total_size = layout.header_size + frame.payload.size();
-  if (static_cast<uint64_t>(total_size) > layout.max_total_size) {
+  if (total_size > limits.max_frame_bytes) {
     return base::Result<std::vector<std::byte>>(base::Status(
-        base::ErrorCode::kInvalidArgument, "frame exceeds length field limit"
+        base::ErrorCode::kInvalidArgument, "frame exceeds maximum size"
     ));
   }
 

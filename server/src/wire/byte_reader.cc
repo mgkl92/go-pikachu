@@ -128,7 +128,7 @@ size_t ByteReader::ReadCount(
   const size_t remaining_bytes = data_.size() - position_;
   const bool exceeds_remaining =
       count > remaining_bytes / limits.min_element_bytes;
-  if (count > limits.max_count || exceeds_remaining) {
+  if (exceeds_remaining || count > limits.max_count) {
     ok_ = false;
     position_ = start;
     return 0;
