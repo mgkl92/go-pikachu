@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace mkgl::pkqgo::wire {
 
@@ -63,6 +64,60 @@ uint32_t ByteReader::ReadU32() noexcept {
 
 uint64_t ByteReader::ReadU64() noexcept {
   return ReadBigEndian(8);
+}
+
+base::UInt128 ByteReader::ReadU128() noexcept {
+  if (!CheckAvailable(16)) {
+    return {};
+  }
+  const uint64_t high = ReadBigEndian(8);
+  const uint64_t low = ReadBigEndian(8);
+  return {high, low};
+}
+
+std::string_view ByteReader::ReadStrBe() noexcept {
+  const size_t start = position_;
+  const uint16_t length = static_cast<uint16_t>(ReadBigEndian(2));
+  if (!ok_) {
+    return {};
+  }
+  if (!CheckAvailable(length)) {
+    position_ = start;
+    return {};
+  }
+  const std::string_view value(
+      reinterpret_cast<const char*>(data_.data() + position_), length
+  );
+  position_ += length;
+  return value;
+}
+
+uint8_t ByteReader::PeekU8() noexcept {
+  if (!CheckAvailable(1)) {
+    return 0;
+  }
+  return std::to_integer<uint8_t>(data_[position_]);
+}
+
+size_t ByteReader::ReadCount(
+    size_t min_element_bytes,
+    size_t max_count
+) noexcept {
+  const size_t start = position_;
+  const uint64_t raw_count = ReadBigEndian(2);
+  if (!ok_) {
+    return 0;
+  }
+  const size_t count = static_cast<size_t>(raw_count);
+  const size_t remaining_bytes = data_.size() - position_;
+  const bool exceeds_remaining =
+      min_element_bytes > 0 && count > remaining_bytes / min_element_bytes;
+  if (count > max_count || exceeds_remaining) {
+    ok_ = false;
+    position_ = start;
+    return 0;
+  }
+  return count;
 }
 
 void ByteReader::Skip(

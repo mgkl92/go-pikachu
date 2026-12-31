@@ -4,6 +4,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
+
+#include "base/uint128.h"
 
 namespace mkgl::pkqgo::wire {
 
@@ -33,6 +36,13 @@ public:
   uint16_t ReadU16() noexcept;
   uint32_t ReadU32() noexcept;
   uint64_t ReadU64() noexcept;
+  base::UInt128 ReadU128() noexcept;
+  std::string_view ReadStrBe() noexcept;
+  uint8_t PeekU8() noexcept;
+  size_t ReadCount(
+      size_t min_element_bytes,
+      size_t max_count
+  ) noexcept;
   void Skip(
       size_t count
   ) noexcept;
