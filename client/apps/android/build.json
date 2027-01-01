@@ -3,7 +3,16 @@
   "outputName": "android",
   "buildPath": "project://build",
   "debug": true,
-  "packageName": "com.mkgl.pkqgo",
-  "orientation": "portrait",
-  "startScene": "db://assets/scenes/main.scene"
+  "startScene": "7a3c2b9e-1f4d-4e8a-9b6c-2d5f7a8b9c0d",
+  "packages": {
+    "android": {
+      "packageName": "com.mkgl.pkqgo",
+      "orientation": {
+        "portrait": true,
+        "upsideDown": false,
+        "landscapeRight": false,
+        "landscapeLeft": false
+      }
+    }
+  }
 }

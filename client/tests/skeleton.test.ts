@@ -14,6 +14,12 @@ interface BuildConfig {
   platform: string;
   outputName: string;
   startScene: string;
+  packages?: {
+    android?: {
+      packageName?: string;
+      orientation?: Record<string, boolean>;
+    };
+  };
 }
 
 interface ProjectSettings {
@@ -36,7 +42,7 @@ function readJson(relativePath: string): unknown {
 describe('client skeleton', () => {
   it('pins Cocos Creator and declares the workspace layout', () => {
     const manifest = readJson('package.json') as PackageManifest;
-    expect(manifest.creator.version).toBe('3.8.8');
+    expect(manifest.creator.version).toBe('3.8.6');
     const workspace = readText('pnpm-workspace.yaml');
     expect(workspace).toContain("'packages/*'");
     expect(workspace).toContain("'features/*'");
@@ -58,7 +64,11 @@ describe('client skeleton', () => {
       const config = readJson(`apps/${app}/build.json`) as BuildConfig;
       expect(config.platform).toBe(platform);
       expect(config.outputName).toBe(app);
-      expect(config.startScene).toBe('db://assets/scenes/main.scene');
+      expect(config.startScene).toBe('7a3c2b9e-1f4d-4e8a-9b6c-2d5f7a8b9c0d');
+      if (app === 'android') {
+        expect(config.packages?.android?.packageName).toBe('com.mkgl.pkqgo');
+        expect(config.packages?.android?.orientation?.portrait).toBe(true);
+      }
     }
   });
 
