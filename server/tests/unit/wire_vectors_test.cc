@@ -1,7 +1,3 @@
-#include "wire/byte_reader.h"
-#include "wire/byte_writer.h"
-#include "wire/frame.h"
-
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -15,8 +11,15 @@
 
 #include <gtest/gtest.h>
 
+#include "base/result.h"
+#include "wire/byte_reader.h"
+#include "wire/byte_writer.h"
+#include "wire/frame.h"
+
 namespace {
 
+using mkgl::pkqgo::base::ErrorCode;
+using mkgl::pkqgo::base::Result;
 using mkgl::pkqgo::base::UInt128;
 using mkgl::pkqgo::wire::ByteReader;
 using mkgl::pkqgo::wire::ByteWriter;
@@ -26,15 +29,51 @@ using mkgl::pkqgo::wire::Frame;
 using mkgl::pkqgo::wire::FrameDirection;
 using mkgl::pkqgo::wire::FrameLimits;
 
+constexpr size_t kExpectedVectorCount = 18;
+
+enum class VectorKind {
+  kU8,
+  kU16,
+  kU32,
+  kU64,
+  kU128,
+  kString,
+  kFrame,
+  kFrameInvalid,
+  kUnknown,
+};
+
+const std::string_view kKindNames[] = {
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "u128",
+    "string",
+    "frame",
+    "frame_invalid",
+};
+
+VectorKind ParseKind(
+    std::string_view kind
+) {
+  for (size_t i = 0; i < std::size(kKindNames); ++i) {
+    if (kKindNames[i] == kind) {
+      return static_cast<VectorKind>(i);
+    }
+  }
+  return VectorKind::kUnknown;
+}
+
 std::string LoadFixture() {
   std::ifstream input(PKQGO_WIRE_VECTORS_PATH, std::ios::binary);
   EXPECT_TRUE(input.is_open());
   return std::string(std::istreambuf_iterator<char>(input), {});
 }
 
-// Fixture schema: flat objects, one per line, all values plain strings with
-// no JSON escape sequences.
-std::string Field(
+// The generated fixture keeps flat objects one per line with plain string
+// values; this constrained layout avoids a JSON dependency in the test.
+std::string ParseStringField(
     std::string_view line,
     std::string_view key
 ) {
@@ -57,7 +96,7 @@ uint64_t ParseHex(
     std::string_view hex
 ) {
   uint64_t value = 0;
-  const auto result =
+  const std::from_chars_result result =
       std::from_chars(hex.data(), hex.data() + hex.size(), value, 16);
   EXPECT_TRUE(result.ec == std::errc() && result.ptr == hex.data() + hex.size())
       << "invalid hex: " << hex;
@@ -73,7 +112,8 @@ std::vector<std::byte> HexBytes(
   for (size_t i = 0; i + 1 < hex.size(); i += 2) {
     unsigned int value = 0;
     const char* first = hex.data() + i;
-    const auto result = std::from_chars(first, first + 2, value, 16);
+    const std::from_chars_result result =
+        std::from_chars(first, first + 2, value, 16);
     EXPECT_TRUE(result.ec == std::errc() && result.ptr == first + 2)
         << "invalid hex: " << hex;
     bytes.push_back(static_cast<std::byte>(value));
@@ -81,41 +121,54 @@ std::vector<std::byte> HexBytes(
   return bytes;
 }
 
+using ScalarWriter = void (*)(ByteWriter&, uint64_t);
+using ScalarReader = uint64_t (*)(ByteReader&);
+
+struct ScalarCodec {
+  VectorKind kind;
+  ScalarWriter write;
+  ScalarReader read;
+};
+
+const ScalarCodec kScalarCodecs[] = {
+    {VectorKind::kU8,
+     [](ByteWriter& writer, uint64_t value) {
+       writer.WriteU8(static_cast<uint8_t>(value));
+     },
+     [](ByteReader& reader) -> uint64_t { return reader.ReadU8(); }},
+    {VectorKind::kU16,
+     [](ByteWriter& writer, uint64_t value) {
+       writer.WriteU16(static_cast<uint16_t>(value));
+     },
+     [](ByteReader& reader) -> uint64_t { return reader.ReadU16(); }},
+    {VectorKind::kU32,
+     [](ByteWriter& writer, uint64_t value) {
+       writer.WriteU32(static_cast<uint32_t>(value));
+     },
+     [](ByteReader& reader) -> uint64_t { return reader.ReadU32(); }},
+    {VectorKind::kU64,
+     [](ByteWriter& writer, uint64_t value) { writer.WriteU64(value); },
+     [](ByteReader& reader) -> uint64_t { return reader.ReadU64(); }},
+};
+
+const ScalarCodec* FindScalarCodec(
+    VectorKind kind
+) {
+  for (const ScalarCodec& codec : kScalarCodecs) {
+    if (codec.kind == kind) {
+      return &codec;
+    }
+  }
+  return nullptr;
+}
+
 void CheckScalar(
-    const std::string& kind,
+    VectorKind kind,
     const std::string& value_hex,
     const std::vector<std::byte>& bytes
 ) {
   ByteWriter writer;
-  if (kind == "u8") {
-    const uint64_t value = ParseHex(value_hex);
-    writer.WriteU8(static_cast<uint8_t>(value));
-    ByteReader reader(bytes);
-    EXPECT_EQ(reader.ReadU8(), value);
-    EXPECT_TRUE(reader.ok());
-    EXPECT_EQ(reader.remaining(), 0);
-  } else if (kind == "u16") {
-    const uint64_t value = ParseHex(value_hex);
-    writer.WriteU16(static_cast<uint16_t>(value));
-    ByteReader reader(bytes);
-    EXPECT_EQ(reader.ReadU16(), value);
-    EXPECT_TRUE(reader.ok());
-    EXPECT_EQ(reader.remaining(), 0);
-  } else if (kind == "u32") {
-    const uint64_t value = ParseHex(value_hex);
-    writer.WriteU32(static_cast<uint32_t>(value));
-    ByteReader reader(bytes);
-    EXPECT_EQ(reader.ReadU32(), value);
-    EXPECT_TRUE(reader.ok());
-    EXPECT_EQ(reader.remaining(), 0);
-  } else if (kind == "u64") {
-    const uint64_t value = ParseHex(value_hex);
-    writer.WriteU64(value);
-    ByteReader reader(bytes);
-    EXPECT_EQ(reader.ReadU64(), value);
-    EXPECT_TRUE(reader.ok());
-    EXPECT_EQ(reader.remaining(), 0);
-  } else if (kind == "u128") {
+  if (kind == VectorKind::kU128) {
     EXPECT_EQ(value_hex.size(), 32u);
     const UInt128 value{
         ParseHex(value_hex.substr(0, 16)),
@@ -129,30 +182,96 @@ void CheckScalar(
     EXPECT_TRUE(reader.ok());
     EXPECT_EQ(reader.remaining(), 0);
   } else {
-    FAIL() << "unknown scalar kind: " << kind;
+    const ScalarCodec* codec = FindScalarCodec(kind);
+    ASSERT_NE(codec, nullptr) << "unknown scalar kind";
+    const uint64_t value = ParseHex(value_hex);
+    codec->write(writer, value);
+    ByteReader reader(bytes);
+    EXPECT_EQ(codec->read(reader), value);
+    EXPECT_TRUE(reader.ok());
+    EXPECT_EQ(reader.remaining(), 0);
   }
   EXPECT_EQ(writer.TakeBytes(), bytes);
+}
+
+void CheckString(
+    std::string_view line,
+    const std::vector<std::byte>& bytes
+) {
+  const std::string text = ParseStringField(line, "text");
+  ByteWriter writer;
+  ASSERT_TRUE(writer.WriteStringBigEndian(text).ok());
+  EXPECT_EQ(writer.TakeBytes(), bytes);
+  ByteReader reader(bytes);
+  EXPECT_EQ(reader.ReadStringBigEndian(), text);
+  EXPECT_TRUE(reader.ok());
+  EXPECT_EQ(reader.remaining(), 0);
+}
+
+FrameLimits ParseFrameLimits(
+    std::string_view line
+) {
+  const std::string direction_name = ParseStringField(line, "direction");
+  const bool is_client = direction_name == "c2s";
+  EXPECT_TRUE(is_client || direction_name == "s2c");
+  return FrameLimits{is_client ? FrameDirection::kClientToServer
+                               : FrameDirection::kServerToClient};
 }
 
 void CheckFrame(
     std::string_view line,
     const std::vector<std::byte>& bytes
 ) {
-  const std::string direction_name = Field(line, "direction");
-  const bool is_client = direction_name == "c2s";
-  EXPECT_TRUE(is_client || direction_name == "s2c");
   Frame frame;
-  frame.command = static_cast<uint16_t>(ParseHex(Field(line, "command_hex")));
-  frame.payload = HexBytes(Field(line, "payload_hex"));
-  const FrameLimits limits{is_client ? FrameDirection::kClientToServer
-                                     : FrameDirection::kServerToClient};
-  const auto encoded = EncodeFrame(frame, limits);
+  frame.command =
+      static_cast<uint16_t>(ParseHex(ParseStringField(line, "command_hex")));
+  frame.payload = HexBytes(ParseStringField(line, "payload_hex"));
+  const FrameLimits limits = ParseFrameLimits(line);
+  const Result<std::vector<std::byte>> encoded = EncodeFrame(frame, limits);
   ASSERT_TRUE(encoded.ok());
   EXPECT_EQ(*encoded, bytes);
-  const auto decoded = DecodeFrame(bytes, limits);
+  const Result<Frame> decoded = DecodeFrame(bytes, limits);
   ASSERT_TRUE(decoded.ok());
   EXPECT_EQ((*decoded).command, frame.command);
   EXPECT_EQ((*decoded).payload, frame.payload);
+}
+
+void CheckInvalidFrame(
+    std::string_view line,
+    const std::vector<std::byte>& bytes
+) {
+  const Result<Frame> decoded = DecodeFrame(bytes, ParseFrameLimits(line));
+  ASSERT_FALSE(decoded.ok());
+  EXPECT_EQ(decoded.error().code(), ErrorCode::kInvalidArgument);
+}
+
+void CheckVector(
+    std::string_view line,
+    VectorKind kind,
+    std::string_view kind_name,
+    const std::vector<std::byte>& bytes
+) {
+  switch (kind) {
+    case VectorKind::kU8:
+    case VectorKind::kU16:
+    case VectorKind::kU32:
+    case VectorKind::kU64:
+    case VectorKind::kU128:
+      CheckScalar(kind, ParseStringField(line, "value_hex"), bytes);
+      break;
+    case VectorKind::kString:
+      CheckString(line, bytes);
+      break;
+    case VectorKind::kFrame:
+      CheckFrame(line, bytes);
+      break;
+    case VectorKind::kFrameInvalid:
+      CheckInvalidFrame(line, bytes);
+      break;
+    case VectorKind::kUnknown:
+      FAIL() << "unknown vector kind: " << kind_name;
+      break;
+  }
 }
 
 TEST(WireVectorsTest, MatchesGoldenFixture) {
@@ -168,26 +287,14 @@ TEST(WireVectorsTest, MatchesGoldenFixture) {
       continue;
     }
     ++vector_count;
-    const std::string name = Field(line, "name");
-    const std::string kind = Field(line, "kind");
+    const std::string name = ParseStringField(line, "name");
+    const std::string kind_name = ParseStringField(line, "kind");
     SCOPED_TRACE(name);
-    const std::vector<std::byte> bytes = HexBytes(Field(line, "hex"));
-    if (kind == "string") {
-      const std::string text = Field(line, "text");
-      ByteWriter writer;
-      ASSERT_TRUE(writer.WriteStringBigEndian(text).ok());
-      EXPECT_EQ(writer.TakeBytes(), bytes);
-      ByteReader reader(bytes);
-      EXPECT_EQ(reader.ReadStringBigEndian(), text);
-      EXPECT_TRUE(reader.ok());
-      EXPECT_EQ(reader.remaining(), 0);
-    } else if (kind == "frame") {
-      CheckFrame(line, bytes);
-    } else {
-      CheckScalar(kind, Field(line, "value_hex"), bytes);
-    }
+    const std::vector<std::byte> bytes =
+        HexBytes(ParseStringField(line, "hex"));
+    CheckVector(line, ParseKind(kind_name), kind_name, bytes);
   }
-  EXPECT_GE(vector_count, 17u);
+  EXPECT_EQ(vector_count, kExpectedVectorCount);
 }
 
 }  // namespace

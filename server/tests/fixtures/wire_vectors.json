@@ -1,5 +1,6 @@
 {
   "schema": "pkqgo-wire-vectors-v1",
+  "generator": "tests/fixtures/generate_wire_vectors.py",
   "vectors": [
     {"name": "u8_zero", "kind": "u8", "value_hex": "00", "hex": "00"},
     {"name": "u8_max", "kind": "u8", "value_hex": "ff", "hex": "ff"},
@@ -17,6 +18,7 @@
     {"name": "frame_c2s_payload", "kind": "frame", "direction": "c2s", "command_hex": "1234", "payload_hex": "aabb", "hex": "0007001234aabb"},
     {"name": "frame_c2s_empty", "kind": "frame", "direction": "c2s", "command_hex": "0007", "payload_hex": "", "hex": "0005000007"},
     {"name": "frame_s2c_payload", "kind": "frame", "direction": "s2c", "command_hex": "5678", "payload_hex": "deadbeef", "hex": "0000000b005678deadbeef"},
-    {"name": "frame_s2c_empty", "kind": "frame", "direction": "s2c", "command_hex": "0102", "payload_hex": "", "hex": "00000007000102"}
+    {"name": "frame_s2c_empty", "kind": "frame", "direction": "s2c", "command_hex": "0102", "payload_hex": "", "hex": "00000007000102"},
+    {"name": "frame_s2c_bad_control", "kind": "frame_invalid", "direction": "s2c", "command_hex": "0001", "payload_hex": "", "hex": "00000007010001"}
   ]
 }

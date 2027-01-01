@@ -149,7 +149,7 @@
 | `N-20` | 关联 FR-030：`Outbox`（命令级出站帧收集器，保持 pre-push 与 reply 严格顺序，仅在显式 `FlushAfterCommit()` 时投递） | `src/protocol/outbox.h/.cc`、测试 | 事务未提交时 Session 收不到任何帧；调用 flush 后按加入顺序发送；rollback 时清空 outbox | `N-14` | ≤ 140 行 |
 | `N-21` | 关联 FR-020/安全：libFuzzer 目标（帧流解码器、参数化随机消息 `ByteReader` 读取）+ seed corpus + 本地 30 秒 fuzz 脚本 | `tests/fuzz/`、`scripts/run_fuzz.sh` | ASan+UBSan 下连续跑 30 秒 0 crash、0 OOM、0 timeout；语料库入仓 | `N-05`、`N-19` | ≤ 150 行 |
 | `N-22` | 关联 FR-130：Prometheus 文本指标生成器（纯函数：连接数、活跃会话、unhandled cmd、协议错误、模块开关列表） | `src/admin/metrics.h/.cc`、测试 | 输出格式符合 Prometheus  exposition 文本规范（合法 label、计数器单调）；并发读取在逻辑线程快照下安全 | `N-10`、`N-19` | ≤ 200 行 |
-| `N-23` | C++ 与 TS 跨语言字节 Golden 对拍基线（Python 生成固定向量文件，C++ gtest 与后续 TS Vitest 读同一文件） | `tests/fixtures/wire_vectors.json`、C++ 测试读取器 | C++ 编码结果与文件内 hex 完全一致；解码结果与字段一致 | `N-05` | ≤ 100 行 |
+| `N-23` | C++ 与 TS 跨语言字节 Golden 对拍基线（Python 生成固定向量文件，C++ gtest 与后续 TS Vitest 读同一文件） | `tests/fixtures/wire_vectors.json`、`tests/fixtures/generate_wire_vectors.py`、C++ 测试读取器 | C++ 编码结果与文件内 hex 完全一致；解码结果与字段一致 | `N-05` | ≤ 100 行 |
 
 ---
 
