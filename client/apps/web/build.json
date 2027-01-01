@@ -1,0 +1,8 @@
+{
+  "platform": "web-mobile",
+  "outputName": "web",
+  "buildPath": "project://build",
+  "debug": true,
+  "sourceMaps": true,
+  "startScene": "db://assets/scenes/main.scene"
+}

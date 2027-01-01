@@ -1,0 +1,9 @@
+{
+  "platform": "android",
+  "outputName": "android",
+  "buildPath": "project://build",
+  "debug": true,
+  "packageName": "com.mkgl.pkqgo",
+  "orientation": "portrait",
+  "startScene": "db://assets/scenes/main.scene"
+}

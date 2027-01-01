@@ -1,0 +1,33 @@
+{
+  "name": "pkqgo-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.31.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "creator": {
+    "version": "3.8.8"
+  },
+  "scripts": {
+    "build:web": "node scripts/cocos-build.mjs web",
+    "build:android": "node scripts/cocos-build.mjs android",
+    "build:minigame": "node scripts/cocos-build.mjs minigame",
+    "verify:project": "node scripts/cocos-build.mjs --check",
+    "lint": "eslint .",
+    "format": "prettier --check .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@types/node": "^24.19.5",
+    "eslint": "^9.39.5",
+    "eslint-config-prettier": "^10.3.0",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.79.0",
+    "vitest": "^3.2.7"
+  }
+}

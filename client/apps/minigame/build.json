@@ -1,0 +1,7 @@
+{
+  "platform": "wechatgame",
+  "outputName": "minigame",
+  "buildPath": "project://build",
+  "debug": true,
+  "startScene": "db://assets/scenes/main.scene"
+}

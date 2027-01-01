@@ -1,0 +1,13 @@
+{
+  "general": {
+    "designResolution": {
+      "width": 640,
+      "height": 1222.5,
+      "fitWidth": true,
+      "fitHeight": false
+    }
+  },
+  "script": {
+    "loose": false
+  }
+}

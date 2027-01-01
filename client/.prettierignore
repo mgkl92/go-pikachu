@@ -1,0 +1,8 @@
+assets/
+build/
+coverage/
+library/
+native/
+node_modules/
+temp/
+pnpm-lock.yaml
